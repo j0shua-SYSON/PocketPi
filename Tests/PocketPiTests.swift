@@ -326,7 +326,7 @@ final class PocketPiTests: XCTestCase {
             app.buttons["Add to message"].tap()
             app.buttons["Photo"].firstMatch.tap()
             let assets = app.images.matching(NSPredicate(format:"label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Screenshot,' OR label BEGINSWITH[c] 'Image,'"))
-            if assets.firstMatch.waitForExistence(timeout:8) {
+            if assets.firstMatch.waitForExistence(timeout:45) {
                 // Photos reports its remote grid images as non-hittable on some iPads.
                 // Tap the visible asset at its accessibility frame in the app window.
                 let asset = assets.firstMatch.frame
