@@ -14,6 +14,7 @@
 #include "tools/fakefs.h"
 
 extern int do_wait(int, pid_t_, struct siginfo_ *, struct rusage_ *, int);
+extern const char *uname_hostname_override;
 static struct task *init_task;
 
 int pp_import(const char *archive, const char *destination, char *message, int size) {
@@ -45,6 +46,8 @@ static void configure_dns(void) {
 }
 
 int pp_boot(const char *root, const char *workspace, const char *state, const char *bridge) {
+    // The Linux UTS field is 65 bytes. Darwin host names can be longer.
+    uname_hostname_override = "pocketpi";
     int err = mount_root(&fakefs, root);
     if (!err) err = become_first_process();
     if (!err) err = do_mount(&procfs, "proc", "/proc", "", 0);

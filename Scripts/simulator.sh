@@ -27,7 +27,7 @@ diagnose() {
   if ! kill -0 "$pid" 2>/dev/null; then
     debug=$(xcrun simctl launch --wait-for-debugger "$device" "$bundle" | awk '/: [0-9]+$/ {print $NF}' | tail -1)
     if [[ -n "$debug" ]]; then
-      lldb -b -p "$debug" -o continue -o 'thread backtrace all' -k 'thread backtrace all' > "work/$family-debugger.log" 2>&1 &
+      lldb -b -p "$debug" -o continue -o 'bt' -o 'thread backtrace all' -k 'bt' > "work/$family-debugger.log" 2>&1 &
       debugger=$!
       for _ in {1..60}; do kill -0 "$debugger" 2>/dev/null || break; sleep 1; done
       kill "$debugger" 2>/dev/null || true
