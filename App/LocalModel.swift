@@ -31,12 +31,14 @@ enum LocalModel {
                 return ["name":name, "parameters":schema]
             }
             let schemaText = String(decoding: try JSONSerialization.data(withJSONObject: schemas), as: UTF8.self)
-            let prompt = String((json["instructions"] as? String ?? "").prefix(2000))
+            let prompt = json["instructions"] as? String ?? ""
             let turns = rows.map { ($0["role"] ?? "") + " " + ($0["body"] ?? "") }.joined(separator:"\n")
-            let instructions = prompt + "\nUse these Pi tools when needed. Provide the exact tool name and arguments as JSON.\n" + String(schemaText.prefix(3200))
+            let instructions = prompt + "\nUse these Pi tools when needed. Provide the exact tool name and arguments as JSON.\n" + schemaText
             let session = LanguageModelSession(instructions: instructions)
-            let reply = try await session.respond(to: String(turns.suffix(3500)), generating: DeviceReply.self).content
+            let reply = try await session.respond(to: turns, generating: DeviceReply.self).content
             return ["text":reply.text, "tool":reply.tool, "arguments":reply.arguments]
+        } catch LanguageModelSession.GenerationError.exceededContextWindowSize {
+            return ["error":"Prompt is too long for the on-device model. Compact the Pi session or start a new one."]
         } catch { return ["error":error.localizedDescription] }
     }
 }

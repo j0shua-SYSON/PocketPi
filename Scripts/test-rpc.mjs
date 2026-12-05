@@ -49,21 +49,25 @@ let diagnostics = "";
 child.stderr.on("data", bytes => { diagnostics = (diagnostics + bytes).slice(-5000); });
 const write = obj => child.stdin.write(JSON.stringify(obj) + "\n");
 const timeout = setTimeout(() => child.kill(), 90000);
-let localHandled = false;
+const deviceRequests = new Set();
+const localPrompt = "Test the device bridge. " + "Input ".repeat(410) + "Keep this final instruction.";
 const fakeDevice = setInterval(async () => {
-  if (localHandled) return;
-  const request = (await readdir(bridge)).find(file => file.endsWith(".request"));
-  if (!request || localHandled) return;
-  localHandled = true;
+  const request = (await readdir(bridge)).find(file => file.endsWith(".request") && !deviceRequests.has(file));
+  if (!request || deviceRequests.has(request)) return;
+  deviceRequests.add(request);
   const input = JSON.parse(await readFile(path.join(bridge,request),"utf8"));
   assert(input.tools.some(t => t.name === "read"));
-  assert(input.rows.some(row => row.body.includes("Test the device bridge")));
+  assert(input.rows.some(row => row.body === localPrompt));
+  const answer = deviceRequests.size === 1
+    ? {text:"",tool:"write",arguments:JSON.stringify({path:"local.txt",content:"On-device tool result."})}
+    : {text:"Device bridge checked.",tool:""};
+  if (deviceRequests.size > 1) assert(input.rows.some(row => row.role === "tool write"));
   const response = path.join(bridge,request.replace(".request",".reply"));
-  await writeFile(response + ".partial",JSON.stringify({text:"Device bridge checked.",tool:""}));
+  await writeFile(response + ".partial",JSON.stringify(answer));
   await rename(response + ".partial",response);
 },50);
 try {
-  write({type:"prompt",message:"Test the device bridge."});
+  write({type:"prompt",message:localPrompt});
   let finished = false;
   let localSettled = false;
   for await (const line of createInterface({input:child.stdout})) {
@@ -85,7 +89,8 @@ try {
       write({type:"prompt",message:"Write result.txt."});
     } else if (event.type === "agent_settled") {
       if (!localSettled) {
-        assert(localHandled,"Pi did not invoke the Foundation Models extension");
+        assert.equal(deviceRequests.size, 2, "Pi did not complete the local tool turn");
+        assert.equal(await readFile(path.join(run,"local.txt"),"utf8"),"On-device tool result.");
         localSettled = true;
         write({type:"get_available_models"});
         continue;

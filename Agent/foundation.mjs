@@ -13,8 +13,14 @@ function streamLocal(model, context, options) {
     const base = join(process.env.POCKETPI_BRIDGE_DIR ?? "/bridge", randomUUID());
     try {
       const tools = getCurrentTools(context.messages) ?? [];
-      const rows = context.messages.filter(m => m.role !== "system").slice(-12).map(m => ({
-        role: m.role, body: (typeof m.content === "string" ? m.content : JSON.stringify(m.content)).slice(0, 2200)
+      const rows = context.messages.filter(m => m.role !== "system").map(m => ({
+        role: m.role === "toolResult" ? "tool " + m.toolName : m.role,
+        body: typeof m.content === "string" ? m.content : m.content.map(block => {
+          if (block.type === "text") return block.text;
+          if (block.type === "toolCall") return JSON.stringify({tool:block.name, arguments:block.arguments});
+          if (block.type === "image") return "[Image attachment]";
+          return "";
+        }).filter(Boolean).join("\n")
       }));
       const payload = {instructions: getCurrentSystemPrompt(context.messages), tools, rows};
       await writeFile(base + ".tmp", JSON.stringify(payload));
