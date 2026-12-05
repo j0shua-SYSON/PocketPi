@@ -38,3 +38,15 @@ PY
 unzip -tq work/PocketPi-unsigned.ipa
 unzip -Z1 work/PocketPi-unsigned.ipa | grep -Fx Payload/PocketPi.app/root.tar.gz
 xcrun assetutil --info work/package/Payload/PocketPi.app/Assets.car > work/icon-renditions.json
+python3 - <<'PY'
+import json
+from pathlib import Path
+assets = json.loads(Path("work/icon-renditions.json").read_bytes())
+for idiom in ["phone", "pad"]:
+    icons = [a["RenditionName"] for a in assets if a.get("AssetType") == "Icon Image"
+             and a.get("Name") == "PocketPi" and a.get("Idiom") == idiom]
+    for appearance in ["UIAppearanceAny", "UIAppearanceDark", "ISAppearanceTintable"]:
+        assert any(appearance in name for name in icons), (idiom, appearance)
+names = {a.get("Name") for a in assets}
+assert {"PocketPi/Front pocket", "PocketPi/Pi", "PocketPi/Pocket opening"} <= names
+PY

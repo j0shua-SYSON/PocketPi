@@ -54,10 +54,14 @@ jobs:
           name: PocketPi-unsigned
           path: work/PocketPi-unsigned.ipa
           if-no-files-found: error
+      - name: Export system icon appearances
+        run: bash Scripts/icon-previews.sh
       - uses: actions/upload-artifact@v4
         with:
           name: PocketPi-icon-renditions
-          path: work/icon-renditions.json
+          path: |
+            work/icon-renditions.json
+            work/icon-previews/
       - name: Exercise Pi on iPad
         run: bash Scripts/simulator.sh iPad
       - name: Exercise Pi on iPhone
