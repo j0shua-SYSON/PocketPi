@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { readFile, writeFile, rename, unlink } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
@@ -9,7 +10,7 @@ function streamLocal(model, context, options) {
   const message = { role: "assistant", api: model.api, model: model.id, provider: model.provider,
     content: [], usage: {...cost, totalTokens: 0, cost}, timestamp: Date.now(), stopReason: "pending" };
   (async () => {
-    const base = "/bridge/" + randomUUID();
+    const base = join(process.env.POCKETPI_BRIDGE_DIR ?? "/bridge", randomUUID());
     try {
       const tools = getCurrentTools(context.messages) ?? [];
       const rows = context.messages.filter(m => m.role !== "system").slice(-12).map(m => ({
@@ -57,7 +58,7 @@ function streamLocal(model, context, options) {
 export default function(pi) {
   pi.registerCommand("pocketpi-refresh", {
     description: "Reload Pi providers after editing credentials in PocketPi",
-    handler: async (_args, ctx) => { await ctx.reload(); }
+    handler: async (_args, ctx) => { await ctx.modelRegistry.refresh({allowNetwork:false}); }
   });
   pi.registerProvider("apple", {baseUrl:"local://device", apiKey:"on-device", api:"apple-foundation",
     models:[{id:"system",name:"Apple Foundation Models",reasoning:false,input:["text"],cost,

@@ -13,12 +13,13 @@ struct Workspace {
     var state: URL { support.appendingPathComponent("Pi") }
     var bridge: URL { support.appendingPathComponent("Bridge") }
 
-    func boot() throws {
+    func boot(progress: (String) -> Void) throws {
         for directory in [support, documents, state, bridge] {
             try files.createDirectory(at: directory, withIntermediateDirectories: true)
         }
         let root = support.appendingPathComponent("Linux-1.0.2-v1")
         if !files.fileExists(atPath: root.path) {
+            progress("Installing Linux and Pi…")
             guard let archive = Bundle.main.url(forResource: "root.tar", withExtension: "gz") else {
                 throw PocketError("The bundled Linux filesystem is missing.")
             }
@@ -30,6 +31,7 @@ struct Workspace {
             }
             try files.moveItem(at: stage, to: root)
         }
+        progress("Starting the Linux workspace…")
         let status = pp_boot(root.appendingPathComponent("data").path, documents.path, state.path, bridge.path)
         if status != 0 { throw PocketError("Linux could not start (\(status)).") }
     }

@@ -17,8 +17,8 @@ npm ci --prefix work/guest/opt/pi --ignore-scripts --no-fund --no-audit --os=lin
 pi=work/guest/opt/pi/node_modules/@earendil-works/pi-coding-agent
 node "$pi/dist/bundle/cli.js" --version | grep '1.0.2'
 cp Agent/foundation.mjs work/guest/opt/pi/
+node Scripts/test-rpc.mjs
 cp work/pi/LICENSE work/guest/opt/pi/Pi-LICENSE.txt
-cp work/vdso-src/scripts/guest/pi work/guest/opt/pi/pi
 mkdir -p work/guest/usr/local/bin
 cp work/vdso-src/scripts/guest/pi work/guest/usr/local/bin/pi
 chmod 755 work/guest/usr/local/bin/pi

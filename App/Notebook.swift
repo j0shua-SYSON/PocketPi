@@ -71,6 +71,7 @@ final class Notebook: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        rpc.status = { [weak self] phase in DispatchQueue.main.async { self?.status = phase } }
         rpc.record = { [weak self] item in DispatchQueue.main.async { self?.receive(item) } }
         rpc.failed = { [weak self] error in DispatchQueue.main.async {
             self?.ready = false; self?.busy = false; self?.status = "Pi stopped"; self?.problem = error
@@ -132,6 +133,9 @@ final class Notebook: ObservableObject {
             if item["success"] as? Bool == false { problem = item["error"] as? String; busy = false; return }
             switch item["command"] as? String {
             case "get_state":
+                #if DEBUG && targetEnvironment(simulator)
+                if !ready { FileHandle.standardError.write(Data("PocketPi received Pi RPC state\n".utf8)) }
+                #endif
                 ready = true
                 model = (data["model"] as? [String:Any]).flatMap(ModelChoice.init)
                 busy = data["isStreaming"] as? Bool ?? false

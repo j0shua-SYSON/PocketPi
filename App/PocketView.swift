@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct PocketView: View {
     @EnvironmentObject var book: Notebook
@@ -58,12 +59,13 @@ struct PocketView: View {
                     Button { showModels = true } label: { Label(book.model?.name ?? "Models",systemImage:"cpu") }
                         .accessibilityLabel("Choose model")
                 }
-                ToolbarItem(placement:.secondaryAction) {
-                    Toggle("Shell command", systemImage:"terminal", isOn:$shell).disabled(book.busy)
-                }
-                ToolbarItem(placement:.secondaryAction) {
-                    Button("New session",systemImage:"square.and.pencil") { book.send("new_session") }
-                        .disabled(!book.ready || book.busy).keyboardShortcut("n")
+                ToolbarItem(placement:.topBarTrailing) {
+                    Menu {
+                        Button(shell ? "Message Pi" : "Shell command", systemImage:"terminal") { shell.toggle() }
+                        Button("New session",systemImage:"square.and.pencil") { book.send("new_session") }
+                            .keyboardShortcut("n")
+                    } label: { Label("Conversation actions",systemImage:"ellipsis.circle") }
+                    .disabled(!book.ready || book.busy)
                 }
             }
             .safeAreaInset(edge:.bottom) {
@@ -114,6 +116,7 @@ private struct ModelsView: View {
     @State private var key = ""
     @State private var search = ""
     @State private var feedback = ""
+    @State private var importing = false
     var body: some View {
         NavigationStack {
             List {
@@ -144,8 +147,25 @@ private struct ModelsView: View {
                 } header: { Text("Connect an API provider") } footer: {
                     Text("Use a Pi provider ID such as anthropic, openai, google, or openrouter. API models receive the conversation and tool results. Apple Foundation Models runs on this device.")
                 }
+                Section {
+                    Button("Import models.json",systemImage:"square.and.arrow.down") { importing = true }
+                        .disabled(!book.ready || book.busy)
+                } footer: { Text("Use Pi’s models.json format for custom providers and compatible endpoints.") }
             }.navigationTitle("Models").searchable(text:$search)
                 .toolbar { Button("Done") { dismiss() } }
+                .fileImporter(isPresented:$importing, allowedContentTypes:[.json]) { result in
+                    do {
+                        let url = try result.get()
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        let config = try Data(contentsOf:url)
+                        let json = try JSONSerialization.jsonObject(with:config) as? [String:Any]
+                        guard json?["providers"] is [String:Any] else { throw PocketError("Choose a Pi models.json file with a providers object.") }
+                        try config.write(to:book.rpc.workspace.state.appendingPathComponent("models.json"),options:[.atomic,.completeFileProtection])
+                        book.send("prompt",["message":"/pocketpi-refresh"])
+                        feedback = "Pi is reloading its models."
+                    } catch { feedback = error.localizedDescription }
+                }
         }
     }
 }

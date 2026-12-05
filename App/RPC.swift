@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 // Pi owns the agent session. Read complete UTF-8 JSONL records off the UI thread.
 final class RPC {
@@ -10,16 +11,23 @@ final class RPC {
     private let modelQueue = DispatchQueue(label: "PocketPi.Models")
     var record: ([String: Any]) -> Void = { _ in }
     var failed: (String) -> Void = { _ in }
+    var status: (String) -> Void = { _ in }
+    private let log = Logger(subsystem:"io.github.j0shua-SYSON.PocketPi", category:"Startup")
 
     func launch() {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                try self.workspace.boot()
+                try self.workspace.boot { phase in
+                    self.log.info("\(phase, privacy:.public)")
+                    self.status(phase)
+                }
                 try self.watchModelRequests()
+                self.status("Loading Pi…")
                 let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
                 let pid = pp_start(stdin.fileHandleForReading.fileDescriptor, stdout.fileHandleForWriting.fileDescriptor,
                                    stderr.fileHandleForWriting.fileDescriptor)
                 guard pid > 0 else { throw PocketError("Pi failed to launch (\(pid)).") }
+                self.log.info("Started Pi guest process \(pid)")
                 try stdin.fileHandleForReading.close()
                 try stdout.fileHandleForWriting.close()
                 try stderr.fileHandleForWriting.close()
@@ -36,7 +44,11 @@ final class RPC {
                     }
                     let status = pp_wait(pid)
                     self.writer.async { self.input = nil }
-                    self.failed("Pi exited (wait status \(status)). " + String(decoding: tail, as: UTF8.self))
+                    let reason = "Pi exited (wait status \(status)). " + String(decoding: tail, as: UTF8.self)
+                    #if DEBUG && targetEnvironment(simulator)
+                    FileHandle.standardError.write(Data(reason.utf8))
+                    #endif
+                    self.failed(reason)
                 }
                 self.send(["type":"get_state"])
                 self.send(["type":"get_messages"])

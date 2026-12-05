@@ -8,6 +8,8 @@ Open **Models** to select Apple Foundation Models or enter an API key for a Pi p
 
 The workspace appears in **Files → On My iPhone/iPad → PocketPi**. Pi’s read, write, edit and shell tools work in that folder. Choose **Shell command** in the conversation toolbar to run a command through Pi. Sending a message during a turn steers the agent, and Stop sends Pi’s abort command. The iPad sidebar lists saved Pi sessions. The compact layout exposes the same list through navigation.
 
+To use an OpenAI-compatible server or another custom provider, choose **Models → Import models.json** and select your Pi configuration in Files. Imports replace the local model configuration. Credentials stay in Pi’s private agent directory, separate from the workspace exposed in Files.
+
 ## Build
 
 The **Build PocketPi** GitHub Actions workflow produces an unsigned device IPA for signing and a simulator test run. Local project checkouts, tool installations, generated Xcode projects, caches, build products and downloaded artifacts belong in the ignored paths. The Windows development host needs Git and an authenticated GitHub CLI.
