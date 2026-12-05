@@ -16,7 +16,7 @@ final class RPC {
     var failed: (String) -> Void = { _ in }
     var status: (String) -> Void = { _ in }
     var configurable: () -> Void = {}
-    private let log = Logger(subsystem: "io.github.j0shua-SYSON.PocketPi", category: "Startup")
+    private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.j0shua.PocketPi", category: "Startup")
 
     func launch() { control.async { self.startIfConfigured() } }
 

@@ -11,7 +11,7 @@ from pathlib import Path
 app = Path("work/package/Payload/PocketPi.app")
 with (app / "Info.plist").open("rb") as stream:
     info = plistlib.load(stream)
-assert info["CFBundleIdentifier"] == "io.github.j0shua-SYSON.PocketPi"
+assert info["CFBundleIdentifier"] == "com.j0shua.PocketPi"
 assert set(info["UIDeviceFamily"]) == {1, 2}
 assert info["UIFileSharingEnabled"] and info["LSSupportsOpeningDocumentsInPlace"]
 for key in ["CFBundleIcons", "CFBundleIcons~ipad"]:

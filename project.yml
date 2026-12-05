@@ -39,7 +39,7 @@ targets:
         buildPhase: resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.j0shua-SYSON.PocketPi
+        PRODUCT_BUNDLE_IDENTIFIER: com.j0shua.PocketPi
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -60,7 +60,7 @@ targets:
       - target: PocketPi
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: io.github.j0shua-SYSON.PocketPi.Tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.j0shua.PocketPi.Tests
         GENERATE_INFOPLIST_FILE: YES
 schemes:
   PocketPi:
