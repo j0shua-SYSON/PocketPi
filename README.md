@@ -12,6 +12,8 @@ To use an OpenAI-compatible server or another custom provider, choose **Models â
 
 ### Folders and browser
 
+The composerâ€™s **+** menu attaches a workspace file, adds a photo for a model that accepts images, or inserts a skill or command reported by Pi. The model sheet shows thinking effort when the selected model offers multiple levels. PocketPi resizes photos on device before passing them to Pi.
+
 In **Folders**, choose **Mount folder** and select a directory in Files. Pi switches its working directory to that folder and opens its session there. Its file and shell tools operate on the selected files in place. Bookmarks restore folder access on the next launch. Select another working folder before swiping to unmount a directory.
 
 **Browser** opens a persistent native WebKit tab. You and Pi use the same page and website data. Ask Pi to open an HTTP or HTTPS address, inspect a page, fill a field, click a control or take a screenshot. The browser tool returns a document ID and element references with each snapshot. Navigation invalidates references to the previous page. Page content returned to a model goes to the provider selected in Pi.

@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import PhotosUI
 
 struct PocketView: View {
     @EnvironmentObject var book: Notebook
@@ -31,12 +32,18 @@ private struct PiMark: View {
 
 private struct ConversationView: View {
     @ObservedObject var book: Notebook
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var draft = ""
     @State private var search = ""
     @State private var showModels = false
     @State private var shell = false
     @State private var column: NavigationSplitViewColumn = .detail
     @State private var dialogText = ""
+    @State private var showCommands = false
+    @State private var showPhoto = false
+    @State private var showFile = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var photoData: Data?
     @FocusState private var writing: Bool
     private var activeFolder: String { book.folders.first(where: { $0.id == book.currentFolder })?.name ?? "PocketPi" }
     var body: some View {
@@ -79,7 +86,9 @@ private struct ConversationView: View {
                                 Color.clear.frame(height:1).id("bottom")
                             }.frame(maxWidth:720).padding(20).frame(maxWidth:.infinity)
                         }.scrollDismissesKeyboard(.interactively)
-                        .onChange(of:book.lines.count) { proxy.scrollTo("bottom",anchor:.bottom) }
+                        .onChange(of:book.lines.count) {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration:0.2)) { proxy.scrollTo("bottom",anchor:.bottom) }
+                        }
                     }
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -87,8 +96,33 @@ private struct ConversationView: View {
             .navigationTitle(activeFolder).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.primaryAction) { actions } }
             .safeAreaInset(edge:.bottom) { composer }
+            .toolbar(writing ? .hidden : .visible, for:.tabBar)
         }
-        .sheet(isPresented:$showModels) { ModelsView(book:book) }
+        .sheet(isPresented:$showModels) { ModelsView(book:book).presentationDetents([.medium,.large]).presentationDragIndicator(.visible) }
+        .sheet(isPresented:$showCommands) {
+            CommandsView(commands:book.commands) { command in
+                draft = "/" + command.name + " "; showCommands = false; writing = true
+            }.presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
+        }
+        .photosPicker(isPresented:$showPhoto, selection:$photoItem, matching:.images)
+        .task(id:photoItem) {
+            guard let photoItem else { return }
+            do {
+                guard let data = try await photoItem.loadTransferable(type:Data.self) else { throw PocketError("The photo could not be loaded.") }
+                let resized = try await Task.detached { try ComposerInputs.photo(data) }.value
+                try Task.checkCancellation()
+                photoData = resized
+            } catch { if !Task.isCancelled { book.problem=error.localizedDescription } }
+        }
+        .fileImporter(isPresented:$showFile,allowedContentTypes:[.item]) { result in
+            Task {
+                do {
+                    let url = try result.get()
+                    let path = try await Task.detached { try ComposerInputs.importFile(url) }.value
+                    draft += (draft.isEmpty ? "" : "\n") + path
+                } catch { if (error as NSError).code != NSUserCancelledError { book.problem = error.localizedDescription } }
+            }
+        }
         .sheet(item:$book.dialog) { dialog in
             NavigationStack {
                 Form {
@@ -120,11 +154,24 @@ private struct ConversationView: View {
     }
     private var composer: some View {
         VStack(alignment:.leading,spacing:5) {
+            if let photoData, let image = UIImage(data:photoData) {
+                HStack {
+                    Image(uiImage:image).resizable().scaledToFill().frame(width:42,height:42).clipShape(RoundedRectangle(cornerRadius:8))
+                    Button("Remove photo",systemImage:"xmark.circle.fill") { self.photoData=nil; photoItem=nil }.labelStyle(.iconOnly)
+                }.padding(.horizontal,8)
+                    .transition(reduceMotion ? .identity : .opacity.combined(with:.move(edge:.bottom)))
+            }
             TextField(shell ? "Shell command" : (book.busy ? "Steer Pi" : "Ask Pi"),text:$draft,axis:.vertical)
                 .focused($writing).lineLimit(1...7).font(.body).padding(.horizontal,8).padding(.top,5)
                 .autocorrectionDisabled(shell).textInputAutocapitalization(shell ? .never : .sentences)
                 .accessibilityIdentifier("composer")
             HStack(spacing:6) {
+                Menu {
+                    Button("Photo",systemImage:"photo") { showPhoto=true }.disabled(book.model?.acceptsImages != true || shell)
+                    Button("File",systemImage:"doc") { showFile=true }.disabled(shell)
+                    Button("Skills and commands",systemImage:"command") { showCommands=true }.disabled(shell)
+                } label: { Image(systemName:"plus.circle").font(.title2).frame(minWidth:44,minHeight:44) }
+                .accessibilityLabel("Add to message")
                 Button { showModels = true } label: {
                     HStack(spacing:5) { Text(book.model?.name ?? "Models").lineLimit(1); Image(systemName:"chevron.down").font(.caption2) }
                 }.buttonStyle(.bordered).buttonBorderShape(.capsule).accessibilityLabel("Choose model")
@@ -132,17 +179,20 @@ private struct ConversationView: View {
                 Spacer()
                 if book.busy { Button("Stop",systemImage:"stop.fill") { book.send("abort") }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44) }
                 Button {
-                    if shell { book.send("bash",["command":draft]) } else { book.submit(draft) }
+                    if shell { book.send("bash",["command":draft]) } else { book.submit(draft,photo:photoData); photoData=nil; photoItem=nil }
                     draft = ""; writing = false
                 } label: { Image(systemName:"arrow.up.circle.fill").font(.title).frame(minWidth:44,minHeight:44) }
                     .accessibilityLabel("Send message")
                     .keyboardShortcut(.return,modifiers:.command)
-                    .disabled(!book.ready || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    .disabled(!book.ready || (draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && (photoData == nil || shell))
+                              || (photoData != nil && !shell && book.model?.acceptsImages != true))
             }
         }.padding(.horizontal,9).padding(.vertical,5)
         .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:23,style:.continuous))
         .overlay { RoundedRectangle(cornerRadius:23,style:.continuous).strokeBorder(.quaternary) }
         .frame(maxWidth:720).padding(.horizontal,12).padding(.bottom,6)
+        .animation(reduceMotion ? nil : .spring(response:0.26,dampingFraction:0.9),value:photoData != nil)
+        .animation(reduceMotion ? nil : .easeOut(duration:0.2),value:book.busy)
     }
 }
 
@@ -161,7 +211,8 @@ private struct TranscriptLine: View {
             }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
                 .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:14))
         } else {
-            Text(verbatim:line.text).lineSpacing(3).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+            let body = (try? AttributedString(markdown:line.text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(line.text)
+            Text(body).lineSpacing(3).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
         }
     }
 }
@@ -177,6 +228,13 @@ private struct ModelsView: View {
     var body: some View {
         NavigationStack {
             List {
+                if book.effortLevels.count > 1 {
+                    Section {
+                        Picker("Thinking effort",selection:Binding(get:{book.effort},set:{book.send("set_thinking_level",["level":$0])})) {
+                            ForEach(book.effortLevels,id:\.self) { Text($0.capitalized).tag($0) }
+                        }.pickerStyle(.navigationLink).disabled(book.busy)
+                    }
+                }
                 Section("Available models") {
                     ForEach(book.models.filter { search.isEmpty || $0.id.localizedCaseInsensitiveContains(search) }) { choice in
                         Button {

@@ -6,7 +6,14 @@ import { pathToFileURL } from "node:url";
 
 export async function startFixture() {
   let requests = 0;
-  const endpoint = createServer(async (req, res) => {
+  const endpoint = createServer((req, res) => {
+    respond(req, res).catch(error => {
+      console.error("Fixture rejected request:", error.message);
+      if (!res.headersSent) res.writeHead(400, {"Content-Type":"application/json"});
+      res.end(JSON.stringify({error:{message:error.message}}));
+    });
+  });
+  async function respond(req, res) {
     if (req.method === "GET") {
       res.writeHead(200, {"Content-Type":"text/html;charset=utf-8"});
       res.end('<!doctype html><title>Pi browser fixture</title><h1>Workspace preview</h1><label>Project<input id="project"></label><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">Save</button><output></output>');
@@ -34,9 +41,9 @@ export async function startFixture() {
         if (action === "open") args.url = "http://localhost:" + endpoint.address().port + "/preview";
         if (action === "fill" || action === "click") {
           const snap = JSON.parse(results[1].content);
-          const name = action === "fill" ? "Project" : "Save";
-          const ref = snap.content.split("\n").find(s => s.includes('"'+name+'"'))?.match(/ref=(@\d+)/)?.[1];
-          assert(ref, "Missing WebKit reference for " + name);
+          const target = action === "fill" ? 'input "Project"' : 'button "Save"';
+          const ref = snap.content.split("\n").find(s => s.trimStart().startsWith(target))?.match(/ref=(@\d+)/)?.[1];
+          assert(ref, "Missing " + target + " in WebKit snapshot: " + snap.content);
           Object.assign(args,{document:snap.document,ref});
           if (action === "fill") args.text = "Browser proof";
         }
@@ -45,7 +52,7 @@ export async function startFixture() {
         assert(JSON.parse(results.at(-1).content).text.includes("Browser proof"));
         answer = "Browser verified.";
       }
-    } else if (requests === 1) {
+    } else if (!history.some(m => m.role === "tool")) {
       call = {id:"file1",name:"write",args:{path:"result.txt",content:"Pi wrote this."}};
     } else assert(history.some(m => m.role === "tool"));
     const delta = call ? {role:"assistant",tool_calls:[{index:0,id:call.id,type:"function",
@@ -56,7 +63,7 @@ export async function startFixture() {
         choices:[{index:0,delta:d,finish_reason:finish}]}) + "\n\n");
     }
     res.end("data: [DONE]\n\n");
-  });
+  }
   endpoint.listen(0, "127.0.0.1");
   await once(endpoint,"listening");
   const customModels = JSON.stringify({providers:{fixture:{

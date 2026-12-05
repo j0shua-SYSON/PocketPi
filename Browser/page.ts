@@ -35,7 +35,7 @@ function snapshot() {
   nodes = live;
   const lines = refs.map(r => `  ${r.role} "${r.name}" [ref=@${r.refId}]`).join("\n");
   return {url:location.href,title:document.title,document:documentId,
-    content:compactSnapshotContent("document\n"+lines),text:(document.body?.innerText||"").slice(0,12000)};
+    content:compactSnapshotContent("root\n"+lines),text:(document.body?.innerText||"").slice(0,12000)};
 }
 function perform(q) {
   if (q.action === "snapshot") return snapshot();

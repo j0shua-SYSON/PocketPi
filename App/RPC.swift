@@ -95,7 +95,7 @@ final class RPC {
                     }
                 }
             }
-            for type in ["get_state", "get_messages", "get_available_models"] { send(["type": type]) }
+            for type in ["get_state","get_messages","get_available_models","get_available_thinking_levels","get_commands"] { send(["type":type]) }
         } catch {
             reportFailure(error.localizedDescription)
         }

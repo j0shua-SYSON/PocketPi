@@ -15,7 +15,10 @@ bundle=io.github.j0shua-SYSON.PocketPi
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 state="$data/Library/Application Support/Pi"
 mkdir -p "$state"
-node Scripts/fixture.mjs "$state/models.json" &
+mount_fixture="$data/Documents/Mount fixture"
+mkdir -p "$mount_fixture"
+echo 'Folder-mounted.' > "$mount_fixture/source.txt"
+node Scripts/fixture.mjs "$state/models.json" > "work/$family-provider.log" 2>&1 &
 fixture=$!
 trap 'kill "$fixture" 2>/dev/null || true' EXIT
 for _ in {1..120}; do [[ -s "$state/models.json" ]] && break; kill -0 "$fixture" || exit 1; sleep 0.5; done
@@ -66,4 +69,5 @@ if ! xcodebuild "${settings[@]}" -resultBundlePath "work/$family.xcresult" -para
   diagnose
   exit 1
 fi
+test "$(cat "$mount_fixture/guest-proof.txt")" = 'Folder-mounted.'
 xcrun simctl shutdown "$device"

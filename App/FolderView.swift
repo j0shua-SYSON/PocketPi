@@ -30,6 +30,7 @@ struct FolderView: View {
                 do { let url = try result.get(); book.rpc.editFolders { try $0.add(url) } }
                 catch { if (error as NSError).code != NSUserCancelledError { book.problem = error.localizedDescription } }
             }
+            .fileDialogDefaultDirectory(book.rpc.workspace.documents)
         }
     }
     private func folderRow(_ name:String, icon:String, id:UUID?) -> some View {
