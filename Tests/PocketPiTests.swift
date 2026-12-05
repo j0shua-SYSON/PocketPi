@@ -151,7 +151,7 @@ final class PocketPiTests: XCTestCase {
         XCTAssertTrue(sources.label.contains("1 source"),sources.label)
         sources.tap()
         XCTAssertTrue(app.navigationBars["Search sources"].waitForExistence(timeout:6))
-        XCTAssertEqual(app.buttons["source-https://example.org/search-proof"].count,1)
+        XCTAssertEqual(app.buttons.matching(identifier:"source-https://example.org/search-proof").count,1)
         capture(app,"Reply sources")
         app.navigationBars["Search sources"].buttons["Done"].tap()
         app.buttons["Browser"].firstMatch.tap()
