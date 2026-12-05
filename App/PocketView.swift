@@ -5,11 +5,7 @@ import PhotosUI
 struct PocketView: View {
     @EnvironmentObject var book: Notebook
     var body: some View {
-        TabView {
-            ConversationView(book:book).tabItem { Label("Chat",systemImage:"bubble.left.and.bubble.right") }
-            BrowserView(browser:book.browser).tabItem { Label("Browser",systemImage:"safari") }
-            FolderView(book:book).tabItem { Label("Folders",systemImage:"folder") }
-        }
+        ConversationView(book:book)
         .task { book.start() }
     }
 }
@@ -30,9 +26,25 @@ private struct PiMark: View {
     }
 }
 
+private enum Destination: String, CaseIterable {
+    case chat = "Chat", browser = "Browser", folders = "Folders"
+
+    var symbol: String {
+        switch self {
+        case .chat: return "bubble.left.and.bubble.right"
+        case .browser: return "safari"
+        case .folders: return "folder"
+        }
+    }
+}
+
 private struct ConversationView: View {
     @ObservedObject var book: Notebook
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @State private var destination = Destination.chat
+    @State private var visibility: NavigationSplitViewVisibility = .all
+    @ScaledMetric(relativeTo:.body) private var readingWidth: CGFloat = 680
     @State private var draft = ""
     @State private var search = ""
     @State private var showModels = false
@@ -47,56 +59,27 @@ private struct ConversationView: View {
     @FocusState private var writing: Bool
     private var activeFolder: String { book.folders.first(where: { $0.id == book.currentFolder })?.name ?? "PocketPi" }
     var body: some View {
-        NavigationSplitView(preferredCompactColumn:$column) {
-            List {
-                Section("Recents") {
-                    ForEach(book.sessions.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { session in
-                        Button {
-                            book.send("switch_session",["sessionPath":session.id]); column = .detail
-                        } label: {
-                            VStack(alignment:.leading,spacing:4) {
-                                Text(session.name).lineLimit(2).foregroundStyle(.primary)
-                                Text(session.date,style:.date).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
+        Group {
+            if widthClass == .regular {
+                NavigationSplitView(columnVisibility:$visibility,preferredCompactColumn:$column) {
+                    sidebar.navigationSplitViewColumnWidth(min:220,ideal:270,max:335)
+                } detail: {
+                    switch destination {
+                    case .chat: conversation
+                    case .browser: BrowserView(browser:book.browser)
+                    case .folders: FolderView(book:book)
                     }
-                    if book.sessions.isEmpty { Text("No conversations yet").foregroundStyle(.secondary) }
+                }.navigationSplitViewStyle(.balanced)
+            } else {
+                TabView(selection:$destination) {
+                    NavigationSplitView(preferredCompactColumn:$column) { sidebar } detail: { conversation }
+                        .tabItem { Label("Chat",systemImage:Destination.chat.symbol) }.tag(Destination.chat)
+                    BrowserView(browser:book.browser)
+                        .tabItem { Label("Browser",systemImage:Destination.browser.symbol) }.tag(Destination.browser)
+                    FolderView(book:book)
+                        .tabItem { Label("Folders",systemImage:Destination.folders.symbol) }.tag(Destination.folders)
                 }
-            }.listStyle(.sidebar).navigationTitle("PocketPi")
-            .searchable(text:$search,prompt:"Find a conversation")
-            .toolbar { Button("New chat",systemImage:"square.and.pencil") { newChat() }.disabled(!book.ready || book.busy) }
-        } detail: {
-            ZStack {
-                if book.lines.isEmpty && book.draftReply.isEmpty {
-                    VStack(spacing:16) {
-                        PiMark().frame(width:43,height:43)
-                        Text(book.ready ? "What are we building?" : book.status)
-                            .font(.system(.title,design:.serif).weight(.semibold)).multilineTextAlignment(.center)
-                        if !book.ready && book.canConfigure {
-                            Button("Connect a provider") { showModels = true }.buttonStyle(.bordered)
-                        } else if !book.ready { ProgressView().controlSize(.small) }
-                    }.padding().frame(maxWidth:420)
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(alignment:.leading,spacing:22) {
-                                ForEach(book.lines) { line in TranscriptLine(line:line) }
-                                if !book.draftReply.isEmpty { Text(verbatim:book.draftReply).textSelection(.enabled) }
-                                if book.busy { ProgressView().accessibilityLabel("Pi is working") }
-                                Color.clear.frame(height:1).id("bottom")
-                            }.frame(maxWidth:720).padding(20).frame(maxWidth:.infinity)
-                        }.scrollDismissesKeyboard(.interactively)
-                        .onChange(of:book.lines.count) {
-                            withAnimation(reduceMotion ? nil : .easeOut(duration:0.2)) { proxy.scrollTo("bottom",anchor:.bottom) }
-                        }
-                    }
-                }
-            }.frame(maxWidth:.infinity,maxHeight:.infinity)
-            .background(Color(uiColor:.systemBackground))
-            .navigationTitle(activeFolder).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.primaryAction) { actions } }
-            .safeAreaInset(edge:.bottom) { composer }
-            .toolbar(writing ? .hidden : .visible, for:.tabBar)
+            }
         }
         .sheet(isPresented:$showModels) { ModelsView(book:book).presentationDetents([.medium,.large]).presentationDragIndicator(.visible) }
         .sheet(isPresented:$showCommands) {
@@ -142,8 +125,74 @@ private struct ConversationView: View {
             Button("OK") { book.problem = nil }
         } message: { Text(book.problem ?? "") }
     }
+    private var sidebar: some View {
+        List {
+            if widthClass == .regular {
+                Section {
+                    ForEach(Destination.allCases,id:\.self) { item in
+                        Button {
+                            destination = item
+                            writing = false
+                        } label: {
+                            Label(item.rawValue,systemImage:item.symbol)
+                                .foregroundStyle(item == destination ? Color.accentColor : .primary)
+                        }
+                        .accessibilityAddTraits(item == destination ? .isSelected : [])
+                    }
+                }
+            }
+            Section("Recents") {
+                ForEach(book.sessions.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { session in
+                    Button {
+                        book.send("switch_session",["sessionPath":session.id]); destination = .chat; column = .detail
+                    } label: {
+                        VStack(alignment:.leading,spacing:4) {
+                            Text(session.name).lineLimit(2).foregroundStyle(.primary)
+                            Text(session.date,style:.date).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if book.sessions.isEmpty { Text("No conversations yet").foregroundStyle(.secondary) }
+            }
+        }.listStyle(.sidebar).navigationTitle("PocketPi")
+        .searchable(text:$search,prompt:"Find a conversation")
+        .toolbar { Button("New chat",systemImage:"square.and.pencil") { newChat() }.keyboardShortcut("n",modifiers:.command).disabled(!book.ready || book.busy) }
+    }
+    private var conversation: some View {
+        ZStack {
+            if book.lines.isEmpty && book.draftReply.isEmpty {
+                VStack(spacing:16) {
+                    PiMark().frame(width:43,height:43)
+                    Text(book.ready ? "What are we building?" : book.status)
+                        .font(.system(.title,design:.serif).weight(.semibold)).multilineTextAlignment(.center)
+                    if !book.ready && book.canConfigure {
+                        Button("Connect a provider") { showModels = true }.buttonStyle(.bordered)
+                    } else if !book.ready { ProgressView().controlSize(.small) }
+                }.padding().frame(maxWidth:420)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment:.leading,spacing:22) {
+                            ForEach(book.lines) { line in TranscriptLine(line:line) }
+                            if !book.draftReply.isEmpty { Text(verbatim:book.draftReply).textSelection(.enabled) }
+                            if book.busy { ProgressView().accessibilityLabel("Pi is working") }
+                            Color.clear.frame(height:1).id("bottom")
+                        }.frame(maxWidth:min(readingWidth,800)).padding(20).frame(maxWidth:.infinity)
+                    }.scrollDismissesKeyboard(.interactively)
+                    .onChange(of:book.lines.count) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration:0.2)) { proxy.scrollTo("bottom",anchor:.bottom) }
+                    }
+                }
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        .background(Color(uiColor:.systemBackground))
+        .navigationTitle(activeFolder).navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement:.primaryAction) { actions } }
+        .safeAreaInset(edge:.bottom) { composer }
+        .toolbar(writing ? .hidden : .visible, for:.tabBar)
+    }
     private func newChat() {
-        book.send("new_session"); column = .detail; draft = ""; shell = false
+        book.send("new_session"); destination = .chat; column = .detail; draft = ""; shell = false
     }
     private var actions: some View {
         Menu {
@@ -190,7 +239,7 @@ private struct ConversationView: View {
         }.padding(.horizontal,9).padding(.vertical,5)
         .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:23,style:.continuous))
         .overlay { RoundedRectangle(cornerRadius:23,style:.continuous).strokeBorder(.quaternary) }
-        .frame(maxWidth:720).padding(.horizontal,12).padding(.bottom,6)
+        .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.bottom,6)
         .animation(reduceMotion ? nil : .spring(response:0.26,dampingFraction:0.9),value:photoData != nil)
         .animation(reduceMotion ? nil : .easeOut(duration:0.2),value:book.busy)
     }
@@ -266,7 +315,7 @@ private struct ModelsView: View {
                     Button("Import models.json",systemImage:"square.and.arrow.down") { importing = true }
                         .disabled(!book.canConfigure || book.busy)
                 } footer: { Text("Use Pi’s models.json format for custom providers and compatible endpoints.") }
-            }.navigationTitle("Models").searchable(text:$search)
+            }.navigationTitle("Models").searchable(text:$search,prompt:"Search models")
                 .toolbar { Button("Done") { dismiss() } }
                 .fileImporter(isPresented:$importing, allowedContentTypes:[.json]) { result in
                     do {

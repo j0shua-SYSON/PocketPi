@@ -1,15 +1,29 @@
 import XCTest
 
 final class PocketPiTests: XCTestCase {
+    private func capture(_ app:XCUIApplication,_ name:String) {
+        let shot = XCTAttachment(screenshot:app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     func testPiProviderSelectionAndShellCommand() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.activate()
+        if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
         let picker = app.buttons["Choose model"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout:30))
+        capture(app,"Chat")
         picker.tap()
         let model = app.buttons["model-fixture/offline-test"]
-        XCTAssertTrue(model.waitForExistence(timeout:300), app.debugDescription)
+        if !model.waitForExistence(timeout:8) {
+            let search = app.searchFields["Search models"].firstMatch
+            if search.exists { search.tap(); search.typeText("offline-test") }
+        }
+        capture(app,"Models")
+        XCTAssertTrue(model.waitForExistence(timeout:60), app.debugDescription)
         model.tap()
         let composer = app.descendants(matching:.any)["composer"].firstMatch
         composer.tap()
@@ -28,8 +42,10 @@ final class PocketPiTests: XCTestCase {
         composer.typeText("Browse the fixture.")
         app.buttons["Send message"].tap()
         XCTAssertTrue(app.staticTexts["Browser verified."].waitForExistence(timeout:160), app.debugDescription)
+        capture(app,"Conversation")
         app.buttons["Browser"].firstMatch.tap()
         XCTAssertTrue(app.webViews.staticTexts["Browser proof"].firstMatch.waitForExistence(timeout:30), app.debugDescription)
+        capture(app,"Shared browser")
         app.buttons["Folders"].firstMatch.tap()
         app.buttons["Mount folder"].tap()
         let fixture = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@", "Mount fixture")).firstMatch
@@ -60,9 +76,6 @@ final class PocketPiTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:180),.completed,app.debugDescription)
         send.tap()
         XCTAssertTrue(app.staticTexts["Folder-mounted."].firstMatch.waitForExistence(timeout:60),app.debugDescription)
-        let screenshot = XCTAttachment(screenshot:app.screenshot())
-        screenshot.name = "PocketPi workspace"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
+        capture(app,"Mounted workspace")
     }
 }

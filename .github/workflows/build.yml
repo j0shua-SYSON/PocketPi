@@ -48,6 +48,8 @@ jobs:
           selected=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           test -d "$selected/Contents/Developer"
           echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Start the simulator
+        run: bash Scripts/simulator.sh "${{ matrix.family }}" --boot
       - name: Prepare pinned dependencies and test Pi
         run: bash Scripts/prepare.sh
       - name: Build device runtime
@@ -78,6 +80,10 @@ jobs:
             work/icon-previews/
       - name: Exercise upstream Pi
         run: bash Scripts/simulator.sh "${{ matrix.family }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.family }}-screenshots
+          path: work/${{ matrix.family }}-screenshots/
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

@@ -5,6 +5,10 @@ family=${1:?iPad or iPhone}
 device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys
 families = [(k,v) for k,v in json.load(sys.stdin)["devices"].items() if ".iOS-26-" in k]
 print(next(d["udid"] for _,devices in sorted(families,reverse=True) for d in devices if d["name"].startswith(sys.argv[1])))' "$family")
+if [[ ${2:-} == --boot ]]; then
+  xcrun simctl bootstatus "$device" -b > "work/$family-boot.log" 2>&1 &
+  exit 0
+fi
 settings=(-project PocketPi.xcodeproj -scheme PocketPi -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath work/simulator)
 xcodebuild -quiet "${settings[@]}" build-for-testing
 xcrun simctl bootstatus "$device" -b
@@ -70,4 +74,5 @@ if ! xcodebuild "${settings[@]}" -resultBundlePath "work/$family.xcresult" -para
   exit 1
 fi
 test "$(cat "$mount_fixture/guest-proof.txt")" = 'Folder-mounted.'
+xcrun xcresulttool export attachments --path "work/$family.xcresult" --output-path "work/$family-screenshots"
 xcrun simctl shutdown "$device"

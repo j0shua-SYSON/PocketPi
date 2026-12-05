@@ -72,6 +72,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                     throw PocketError("Expired or unreadable browser request.")
                 }
                 let result = try await perform(args)
+                guard JSONSerialization.isValidJSONObject(result) else { throw PocketError("WebKit returned an unreadable result.") }
                 if files.fileExists(atPath:file.path) { try JSONSerialization.data(withJSONObject:result).write(to:reply,options:.atomic) }
             } catch {
                 if files.fileExists(atPath:file.path) {
@@ -109,9 +110,11 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             return ["image":bytes.base64EncodedString()]
         case "snapshot","click","fill":
             guard let scheme = web.url?.scheme, ["https","http"].contains(scheme), script != nil else { throw PocketError("Open a web page first.") }
-            let result = try await web.callAsyncJavaScript("return globalThis.pocketBrowser.perform(request)",
-                arguments:["request":args], in:nil, in:world)
-            return ["result":result ?? NSNull()]
+            let result: Any = try await withCheckedThrowingContinuation { continuation in
+                web.callAsyncJavaScript("return globalThis.pocketBrowser.perform(request)",
+                    arguments:["request":args], in:nil, in:world) { reply in continuation.resume(with:reply) }
+            }
+            return ["result":result]
         default: throw PocketError("Unknown browser operation.")
         }
         let limit = Date().addingTimeInterval(25)
