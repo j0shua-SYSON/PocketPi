@@ -34,7 +34,7 @@ jobs:
         family: [iPad, iPhone]
     concurrency:
       group: pocketpi-${{ github.ref }}-${{ matrix.family }}
-      cancel-in-progress: true
+      cancel-in-progress: false
     runs-on: macos-15
     timeout-minutes: 45
     steps:

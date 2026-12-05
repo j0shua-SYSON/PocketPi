@@ -6,7 +6,7 @@ PocketPi runs the upstream Pi coding agent on iPhone and iPad. Its SwiftUI clien
 
 On first launch, open **Models** and enter an API key for a Pi provider, or import a Pi model configuration. PocketPi starts Pi with that configuration and lists the models Pi makes available. API models send prompts and tool results to the selected service. The agent, files and session history live on the device. Pi starts with its offline flag to suppress startup downloads.
 
-The workspace appears in **Files → On My iPhone/iPad → PocketPi**. Pi’s read, write, edit and shell tools work in that folder. Choose **Shell command** in the conversation toolbar to run a command through Pi. Sending a message during a turn steers the agent, and Stop sends Pi’s abort command. The iPad sidebar lists saved Pi sessions. The compact layout exposes the same list through navigation.
+The workspace appears in **Files → On My iPhone/iPad → PocketPi**. Pi’s read, write, edit and shell tools work in that folder. The guest includes `rg` and `fd` for offline searches. Choose **Shell command** in the conversation toolbar to run a command through Pi. Sending a message during a turn steers the agent, and Stop sends Pi’s abort command. On iPad, the sidebar keeps saved sessions, the browser and folders beside the conversation. Narrow windows use compact navigation.
 
 To use an OpenAI-compatible server or another custom provider, choose **Models → Import models.json** and select your Pi configuration in Files. Imports replace the local model configuration. Credentials stay in Pi’s private agent directory, separate from the workspace exposed in Files.
 

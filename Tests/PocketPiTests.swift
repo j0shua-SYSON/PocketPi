@@ -12,9 +12,16 @@ final class PocketPiTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.activate()
-        if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        if tablet { XCUIDevice.shared.orientation = .portrait }
         let picker = app.buttons["Choose model"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout:30))
+        if tablet {
+            capture(app,"Portrait chat")
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(app.buttons["Folders"].firstMatch.waitForExistence(timeout:10))
+            XCTAssertTrue(picker.isHittable)
+        }
         capture(app,"Chat")
         picker.tap()
         let model = app.buttons["model-fixture/offline-test"]
@@ -70,12 +77,13 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Conversation actions"].tap()
         app.buttons["Shell command"].tap()
         composer.tap()
-        composer.typeText("cat source.txt | tee guest-proof.txt")
+        composer.typeText("fd -j 1 -t f source.txt | xargs rg -j 1 --no-filename Folder-mounted | tee guest-proof.txt")
         let send = app.buttons["Send message"]
         let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"enabled == true"),object:send)
         XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:180),.completed,app.debugDescription)
         send.tap()
-        XCTAssertTrue(app.staticTexts["Folder-mounted."].firstMatch.waitForExistence(timeout:60),app.debugDescription)
+        let output = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "Folder-mounted.")).firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout:60),app.debugDescription)
         capture(app,"Mounted workspace")
     }
 }

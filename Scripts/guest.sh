@@ -41,6 +41,20 @@ cp work/vdso-src/scripts/guest/pi work/guest/usr/local/bin/pi
 chmod 755 work/guest/usr/local/bin/pi
 cp Browser/pocketpi-browser-mcp work/guest/usr/local/bin/
 chmod 755 work/guest/usr/local/bin/pocketpi-browser-mcp
+# Pi discovers its search tools on PATH when startup downloads are disabled.
+fd_archive=fd-v10.5.2-aarch64-unknown-linux-musl
+rg_archive=ripgrep-16.0.0-aarch64-unknown-linux-musl
+curl -fLsS --retry 3 "https://github.com/sharkdp/fd/releases/download/v10.5.2/$fd_archive.tar.gz" -o work/fd.tar.gz
+curl -fLsS --retry 3 "https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/$rg_archive.tar.gz" -o work/rg.tar.gz
+echo '63ea52cb31586e6d98efa2f06d73d542f16c7d0c4af0f07b579aaf9714cf907a  work/fd.tar.gz' | sha256sum -c -
+echo '374f1886be881e8e8683d7107278f7af1b6017fda75eb97de71f5783f42b0110  work/rg.tar.gz' | sha256sum -c -
+tar -xzOf work/fd.tar.gz "$fd_archive/fd" > work/guest/usr/local/bin/fd
+tar -xzOf work/rg.tar.gz "$rg_archive/rg" > work/guest/usr/local/bin/rg
+chmod 755 work/guest/usr/local/bin/{fd,rg}
+licenses=work/guest/opt/pi/search-licenses
+mkdir -p "$licenses"
+for file in LICENSE-APACHE LICENSE-MIT; do tar -xzOf work/fd.tar.gz "$fd_archive/$file" > "$licenses/fd-$file"; done
+for file in LICENSE-MIT UNLICENSE COPYING; do tar -xzOf work/rg.tar.gz "$rg_archive/$file" > "$licenses/rg-$file"; done
 base=https://dl-cdn.alpinelinux.org/alpine/v3.24
 curl -fLsS --retry 3 "$base/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz" -o work/base.tar.gz
 curl -fLsS --retry 3 https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-aarch64-musl.zip -o work/bun.zip
@@ -53,6 +67,7 @@ gzip -dc work/bun-root.tar.gz > work/root.tar
 # fakefs expects ordinary ustar/GNU entries. Preserve Alpine's own metadata.
 tar --create --file=work/pi.tar --format=gnu --owner=0 --group=0 -C work/guest \
   --no-recursion opt opt/pi --recursion opt/pi/node_modules opt/pi/package.json \
-  opt/pi/package-lock.json opt/pi/Pi-LICENSE.txt opt/pi/stdio.mjs opt/pi/browser usr/local/bin/pi usr/local/bin/pocketpi-browser-mcp
+  opt/pi/package-lock.json opt/pi/Pi-LICENSE.txt opt/pi/stdio.mjs opt/pi/browser opt/pi/search-licenses \
+  usr/local/bin/pi usr/local/bin/pocketpi-browser-mcp usr/local/bin/fd usr/local/bin/rg
 tar --concatenate --file=work/root.tar work/pi.tar
 gzip -1c work/root.tar > work/resources/root.tar.gz
