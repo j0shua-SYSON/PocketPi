@@ -9,6 +9,7 @@
 #include "kernel/calls.h"
 #include "kernel/init.h"
 #include "fs/devices.h"
+#include "fs/path.h"
 #include "fs/real.h"
 #include "tools/fakefs.h"
 
