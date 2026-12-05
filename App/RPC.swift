@@ -18,7 +18,10 @@ final class RPC {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try self.workspace.boot { phase in
-                    self.log.info("\(phase, privacy:.public)")
+                    self.log.notice("\(phase, privacy:.public)")
+                    #if DEBUG && targetEnvironment(simulator)
+                    FileHandle.standardError.write(Data((phase + "\n").utf8))
+                    #endif
                     self.status(phase)
                 }
                 try self.watchModelRequests()
@@ -27,7 +30,10 @@ final class RPC {
                 let pid = pp_start(stdin.fileHandleForReading.fileDescriptor, stdout.fileHandleForWriting.fileDescriptor,
                                    stderr.fileHandleForWriting.fileDescriptor)
                 guard pid > 0 else { throw PocketError("Pi failed to launch (\(pid)).") }
-                self.log.info("Started Pi guest process \(pid)")
+                self.log.notice("Started Pi guest process \(pid)")
+                #if DEBUG && targetEnvironment(simulator)
+                FileHandle.standardError.write(Data("Started guest PID \(pid)\n".utf8))
+                #endif
                 try stdin.fileHandleForReading.close()
                 try stdout.fileHandleForWriting.close()
                 try stderr.fileHandleForWriting.close()
@@ -53,7 +59,13 @@ final class RPC {
                 self.send(["type":"get_state"])
                 self.send(["type":"get_messages"])
                 self.send(["type":"get_available_models"])
-            } catch { self.failed(error.localizedDescription) }
+            } catch {
+                self.log.error("Pi startup failed: \(error.localizedDescription, privacy:.public)")
+                #if DEBUG && targetEnvironment(simulator)
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                #endif
+                self.failed(error.localizedDescription)
+            }
         }
     }
     private func readOutput(_ pipe: FileHandle) {

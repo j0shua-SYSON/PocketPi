@@ -11,14 +11,29 @@ xcrun simctl bootstatus "$device" -b
 app=work/simulator/Build/Products/Debug-iphonesimulator/PocketPi.app
 xcrun simctl install "$device" "$app"
 log="$PWD/work/$family-stderr.log"
-launch=$(xcrun simctl launch --stderr="$log" "$device" io.github.j0shua-SYSON.PocketPi)
-pid=${launch##*: }
+bundle=io.github.j0shua-SYSON.PocketPi
+launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")
+pid=$(echo "$launch" | awk '/: [0-9]+$/ {print $NF}' | tail -1)
+echo "Simulator $device launched $bundle as $pid"
 diagnose() {
   tail -c 8000 "$log" || true
   xcrun simctl io "$device" screenshot "work/$family-failure.png" || true
   sample "$pid" 1 -file "work/$family-sample.txt" >/dev/null 2>&1 || true
-  find "$HOME/Library/Logs/DiagnosticReports" -name 'PocketPi*.ips' -exec cp {} work/ \; || true
-  xcrun simctl spawn "$device" log show --last 6m --style compact --predicate 'subsystem == "io.github.j0shua-SYSON.PocketPi"' | tail -30 || true
+  data=$(xcrun simctl get_app_container "$device" "$bundle" data)
+  du -h -d 2 "$data/Library/Application Support" 2>/dev/null | tail -15 || true
+  xcrun simctl spawn "$device" log show --info --debug --last 6m --style compact --predicate 'process == "PocketPi" OR eventMessage CONTAINS[c] "PocketPi"' > "work/$family-system.log" || true
+  grep -Ei 'error|dyld|termination|watchdog|crash|killed|fault' "work/$family-system.log" | tail -30 || true
+  find "$HOME/Library/Logs/DiagnosticReports" "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Library/Logs" -iname '*PocketPi*ips' -exec cp {} work/ \; || true
+  if ! kill -0 "$pid" 2>/dev/null; then
+    debug=$(xcrun simctl launch --wait-for-debugger "$device" "$bundle" | awk '/: [0-9]+$/ {print $NF}' | tail -1)
+    if [[ -n "$debug" ]]; then
+      lldb -b -p "$debug" -o continue -o 'thread backtrace all' -k 'thread backtrace all' > "work/$family-debugger.log" 2>&1 &
+      debugger=$!
+      for _ in {1..60}; do kill -0 "$debugger" 2>/dev/null || break; sleep 1; done
+      kill "$debugger" 2>/dev/null || true
+      head -80 "work/$family-debugger.log" || true
+    fi
+  fi
 }
 for _ in {1..150}; do
   if grep -q 'PocketPi received Pi RPC state' "$log" 2>/dev/null; then break; fi

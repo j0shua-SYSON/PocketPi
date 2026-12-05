@@ -66,6 +66,6 @@ jobs:
             work/*.xcresult
             work/*-failure.png
             work/*-sample.txt
-            work/*-stderr.log
+            work/*.log
             work/PocketPi*.ips
           retention-days: 3

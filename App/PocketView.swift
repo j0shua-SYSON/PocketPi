@@ -72,6 +72,8 @@ struct PocketView: View {
                 HStack(alignment:.bottom) {
                     TextField(shell ? "Shell command…" : (book.busy ? "Steer Pi…" : "Message Pi…"), text:$draft, axis:.vertical)
                         .lineLimit(1...7).textFieldStyle(.roundedBorder).focused($writing)
+                        .autocorrectionDisabled(shell).textInputAutocapitalization(shell ? .never : .sentences)
+                        .accessibilityIdentifier("composer")
                     if book.busy {
                         Button("Stop",systemImage:"stop.circle") { book.send("abort") }
                             .labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
@@ -133,7 +135,7 @@ private struct ModelsView: View {
                                 Spacer()
                                 if book.model == choice { Image(systemName:"checkmark").accessibilityLabel("Selected") }
                             }
-                        }.disabled(book.busy)
+                        }.disabled(book.busy).accessibilityIdentifier("model-" + choice.id)
                     }
                 }
                 Section {
