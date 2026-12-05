@@ -12,11 +12,18 @@ app=work/simulator/Build/Products/Debug-iphonesimulator/PocketPi.app
 xcrun simctl install "$device" "$app"
 log="$PWD/work/$family-stderr.log"
 bundle=io.github.j0shua-SYSON.PocketPi
-launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")
+data=$(xcrun simctl get_app_container "$device" "$bundle" data)
+state="$data/Library/Application Support/Pi"
+mkdir -p "$state"
+cp Scripts/trace-start.mjs "$state/trace.mjs"
+launch=$(SIMCTL_CHILD_POCKETPI_TRACE_START=1 xcrun simctl launch --stderr="$log" "$device" "$bundle")
 pid=$(echo "$launch" | awk '/: [0-9]+$/ {print $NF}' | tail -1)
 echo "Simulator $device launched $bundle as $pid"
 diagnose() {
   tail -c 8000 "$log" || true
+  for trace in "$state/guest-stderr.log" "$state/trace.log"; do
+    if [[ -f "$trace" ]]; then tail -c 10000 "$trace" | tee "work/$family-$(basename "$trace")"; fi
+  done
   xcrun simctl io "$device" screenshot "work/$family-failure.png" || true
   sample "$pid" 1 -file "work/$family-sample.txt" >/dev/null 2>&1 || true
   data=$(xcrun simctl get_app_container "$device" "$bundle" data)

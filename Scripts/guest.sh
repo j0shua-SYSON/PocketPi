@@ -18,6 +18,8 @@ pi=work/guest/opt/pi/node_modules/@earendil-works/pi-coding-agent
 node "$pi/dist/bundle/cli.js" --version | grep '1.0.2'
 cp Agent/foundation.mjs work/guest/opt/pi/
 node Scripts/test-rpc.mjs
+npm install --prefix work/bun-host --no-save --ignore-scripts --no-fund --no-audit @oven/bun-linux-x64@1.4.4
+work/bun-host/node_modules/@oven/bun-linux-x64/bin/bun Scripts/test-rpc.mjs
 cp work/pi/LICENSE work/guest/opt/pi/Pi-LICENSE.txt
 mkdir -p work/guest/usr/local/bin
 cp work/vdso-src/scripts/guest/pi work/guest/usr/local/bin/pi

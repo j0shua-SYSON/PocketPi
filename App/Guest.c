@@ -1,5 +1,6 @@
 #include "Guest.h"
 #include <arpa/inet.h>
+#include <TargetConditionals.h>
 #include <netdb.h>
 #include <resolv.h>
 #include <stdio.h>
@@ -94,7 +95,16 @@ int pp_start(int input, int output, int error) {
         "PI_CODING_AGENT_DIR=/state\0PI_OFFLINE=1\0DO_NOT_TRACK=1\0TMPDIR=/tmp\0"
         "BUN_JSC_useJIT=0\0BUN_JSC_numberOfGCMarkers=1\0BUN_JSC_useConcurrentGC=0\0"
         "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0\0";
-    if (!err) err = do_execve("/bin/sh", 3, argv, env);
+    const char *arguments = argv;
+#if DEBUG && TARGET_OS_SIMULATOR
+    if (getenv("POCKETPI_TRACE_START")) {
+        arguments = "sh\0-c\0cd /workspace && exec /usr/local/bin/bun --preload /state/trace.mjs "
+            "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
+            "-e /opt/pi/foundation.mjs --provider apple --model system --session-dir /state/sessions --continue "
+            "2>/state/guest-stderr.log\0";
+    }
+#endif
+    if (!err) err = do_execve("/bin/sh", 3, arguments, env);
     if (!err) err = task_start(child);
     if (err < 0) task_discard_unstarted(child);
     current = NULL;
