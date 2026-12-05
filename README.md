@@ -8,7 +8,7 @@ On first launch, open **Models → Connect a provider → Add provider**. Pick a
 
 The workspace appears in **Files → On My iPhone/iPad → PocketPi**. Pi’s read, write, edit and shell tools work in that folder. The guest includes `rg` and `fd` for offline searches. Choose **Shell command** in the conversation toolbar to run a command through Pi. Sending a message during a turn steers the agent, and Stop sends Pi’s abort command. On iPad, the sidebar keeps saved sessions, the browser and folders beside the conversation. Narrow windows use compact navigation.
 
-For an OpenAI-compatible server, Ollama or LM Studio, add an endpoint under **Custom endpoints**. Enter the server’s base URL and model IDs. **Manage providers** lets you edit or remove a connection. Importing a Pi models.json merges provider definitions by ID. Credentials stay in the private Pi directory. The model picker searches model names, identifiers and providers.
+For an OpenAI-compatible server, Ollama or LM Studio, add an endpoint under **Custom endpoints**. Enter the base URL and model IDs, and mark any models that accept photos. **Manage providers** lets you edit or remove a connection. Imports merge providers and models by ID. Open a provider to see its current picks, then **More models** for the rest. New imports, Pi’s provider default and the active selection guide the short list. Search covers the entire catalog. PocketPi remembers your explicit selection across launches and asks for a new choice if it becomes unavailable.
 
 Open **Settings** from the conversation menu or sidebar to change how Pi handles steering, follow-up messages, skills, context compaction, retries and images. Saving applies those choices to Pi’s settings file and reloads the agent. Project-specific Pi settings can override global defaults.
 
@@ -27,6 +27,8 @@ In **Folders**, choose **Mount folder** and select a directory in Files. Pi swit
 **Browser** opens a persistent native WebKit tab. You and Pi use the same page and website data. Ask Pi to open an HTTP or HTTPS address, inspect a page, fill a field, click a control or take a screenshot. The browser tool returns a document ID and element references with each snapshot. Navigation invalidates references to the previous page. Page content returned to a model goes to the provider selected in Pi.
 
 The in-guest command `pocketpi-browser-mcp` also exposes the shared tab to local MCP clients over standard input and output. Its `browser` tool supports `open`, `snapshot`, `click`, `fill`, `back`, `forward` and `screenshot`. Pi registers the same operations directly. Both clients communicate with the native tab through the app’s private directory.
+
+Pi and MCP also expose `web_search`. It sends a query through the native networking stack and returns titles, URLs and snippets while the browser keeps its current page. Open **Settings → Web search** to choose the keyless Wiby independent-web index, Brave Search with your API key, a JSON-enabled SearXNG instance, or Off. [Wiby](https://wiby.me/about/) · [Brave Search API](https://api-dashboard.search.brave.com/documentation/services/web-search) · [SearXNG Search API](https://docs.searxng.org/dev/search_api.html)
 
 ## Build
 

@@ -5,6 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
 export async function startFixture() {
+  const ids = ["offline-test","preview-2","utility-1","archived-1","legacy-1"];
   let requests = 0;
   const endpoint = createServer((req, res) => {
     respond(req, res).catch(error => {
@@ -15,6 +16,14 @@ export async function startFixture() {
   });
   async function respond(req, res) {
     if (req.method === "GET") {
+      const address = new URL(req.url,"http://localhost");
+      if (address.pathname === "/search") {
+        assert.equal(address.searchParams.get("q"),"PocketPi native search");
+        assert.equal(address.searchParams.get("format"),"json");
+        res.writeHead(200,{"Content-Type":"application/json"});
+        res.end(JSON.stringify({results:[{title:"Search proof",url:"https://example.org/search-proof",content:"Native search reached its endpoint."}]}));
+        return;
+      }
       res.writeHead(200, {"Content-Type":"text/html;charset=utf-8"});
       res.end('<!doctype html><title>Pi browser fixture</title><h1>Workspace preview</h1><label>Project<input id="project"></label><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">Save</button><output></output>');
       return;
@@ -24,7 +33,7 @@ export async function startFixture() {
     const body = JSON.parse(raw);
     assert.equal(req.url, "/v1/chat/completions");
     assert.equal(req.headers.authorization, "Bearer test-only");
-    assert.equal(body.model, "offline-test");
+    assert(ids.includes(body.model));
     assert(body.tools.some(tool => tool.function.name === "write"));
     requests++;
     const history = body.messages;
@@ -36,6 +45,13 @@ export async function startFixture() {
       const bytes = Buffer.from(image.image_url.url.split(",")[1],"base64");
       assert(image.image_url.url.startsWith("data:image/jpeg;base64,") && bytes[0] === 255 && bytes[1] === 216 && bytes.length > 100);
       answer = JSON.stringify(latest.content).includes("Caption proof") ? "Caption and photo received." : "Photo received.";
+    } else if (JSON.stringify(latest.content).includes("Search the index")) {
+      assert(body.tools.some(t=>t.function.name==="web_search"));
+      const reply = history.slice(history.lastIndexOf(latest)+1).find(m=>m.role==="tool");
+      if (!reply) { call = {id:"search1",name:"web_search",args:{query:"PocketPi native search",count:3}}; }
+      else { assert.equal(JSON.parse(reply.content).results[0].title,"Search proof"); answer = "Native search verified."; }
+    } else if (JSON.stringify(latest.content).includes("Model identity")) {
+      answer = "Serving " + body.model;
     } else if (browserTask) {
       assert(body.tools.some(t => t.function.name === "browser"));
       const last = history.findLastIndex(m => m.role === "user");
@@ -74,7 +90,7 @@ export async function startFixture() {
   await once(endpoint,"listening");
   const customModels = JSON.stringify({providers:{fixture:{
     baseUrl:"http://127.0.0.1:" + endpoint.address().port + "/v1",api:"openai-completions",authHeader:true,
-    models:[{id:"offline-test",reasoning:false,input:["text","image"]}]}}});
+    models:ids.map(id=>({id,reasoning:false,input:["text","image"]}))}}});
   return {endpoint, customModels, requests:() => requests};
 }
 

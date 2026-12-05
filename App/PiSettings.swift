@@ -40,7 +40,9 @@ struct PiSettingsView: View {
     @State private var loaded = false
     @State private var showModels = false
     @State private var showBackground = false
-    @AppStorage("duringTurn") private var duringTurn = "steer"
+    @State private var duringTurn = UserDefaults.standard.string(forKey:"duringTurn") ?? "steer"
+    @State private var initialDuringTurn = UserDefaults.standard.string(forKey:"duringTurn") ?? "steer"
+    private var modified:Bool { !changes.isEmpty || duringTurn != initialDuringTurn }
 
     var body: some View {
         NavigationStack {
@@ -48,6 +50,7 @@ struct PiSettingsView: View {
                 Section {
                     Button { showModels = true } label: { Label("Models and providers",systemImage:"cpu") }
                     Button { showBackground = true } label: { Label("Background activity",systemImage:"moon") }
+                    NavigationLink { SearchSettingsView() } label: { Label("Web search",systemImage:"magnifyingglass") }
                 }
                 Section {
                     Picker("Send during a turn",selection:$duringTurn) {
@@ -82,11 +85,14 @@ struct PiSettingsView: View {
                 if !error.isEmpty { Text(error).foregroundStyle(.red) }
             }.navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
              .toolbar {
-                 ToolbarItem(placement:.cancellationAction) { Button(changes.isEmpty ? "Done" : "Cancel") { dismiss() } }
-                 if !changes.isEmpty {
+                 ToolbarItem(placement:.cancellationAction) { Button(modified ? "Cancel" : "Done") { dismiss() } }
+                 if modified {
                      ToolbarItem(placement:.confirmationAction) {
-                         Button("Save") { book.applySettings(changes); dismiss() }
-                             .disabled(!loaded || !book.canConfigure || book.shellRunning || book.busy)
+                         Button("Save") {
+                             UserDefaults.standard.set(duringTurn,forKey:"duringTurn")
+                             if !changes.isEmpty { book.applySettings(changes) }
+                             dismiss()
+                         }.disabled(!changes.isEmpty && (!loaded || !book.canConfigure || book.shellRunning || book.busy))
                      }
                  }
              }

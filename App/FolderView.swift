@@ -5,7 +5,6 @@ struct FolderView: View {
     @ObservedObject var book: Notebook
     @State private var picking = false
     var body: some View {
-        NavigationStack {
             List {
                 Section("Working folder") {
                     folderRow("PocketPi", icon:"internaldrive", id:nil)
@@ -31,7 +30,6 @@ struct FolderView: View {
                 catch { if (error as NSError).code != NSUserCancelledError { book.problem = error.localizedDescription } }
             }
             .fileDialogDefaultDirectory(book.rpc.workspace.documents)
-        }
     }
     private func folderRow(_ name:String, icon:String, id:UUID?) -> some View {
         Button { book.rpc.editFolders { try $0.select(id) } } label: {

@@ -35,6 +35,8 @@ cp Browser/package*.json Browser/server.mjs Browser/commands.mjs work/browser-bu
 npm ci --prefix work/browser-build --ignore-scripts --no-audit --no-fund
 "$bun" build work/browser-build/server.mjs --target=bun --format=esm --outfile=work/guest/opt/pi/browser/server.mjs
 cp Browser/{pi,commands}.mjs work/guest/opt/pi/browser/
+mkdir -p work/NativeTools
+cp work/guest/opt/pi/browser/{pi,commands,server}.mjs work/NativeTools/
 node Scripts/test-browser.mjs "$bun"
 cp work/pi/LICENSE work/guest/opt/pi/Pi-LICENSE.txt
 mkdir -p work/guest/usr/local/bin

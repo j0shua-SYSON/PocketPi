@@ -45,7 +45,8 @@ struct Workspace {
             try files.moveItem(at: stage, to: root)
         }
         progress("Starting the Linux workspace…")
-        let status = pp_boot(root.appendingPathComponent("data").path, documents.path, state.path)
+        guard let tools = Bundle.main.url(forResource:"NativeTools",withExtension:nil) else { throw PocketError("The bundled Pi tools are missing.") }
+        let status = pp_boot(root.appendingPathComponent("data").path, documents.path, state.path, tools.path)
         if status != 0 { throw PocketError("Linux could not start (\(status)).") }
     }
 }

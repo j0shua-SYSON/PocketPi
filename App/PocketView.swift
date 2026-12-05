@@ -86,22 +86,25 @@ private struct ConversationView: View {
                 NavigationSplitView(columnVisibility:$visibility,preferredCompactColumn:$column) {
                     sidebar.navigationSplitViewColumnWidth(min:238,ideal:min(320,max(262,windowSize.width * 0.235)),max:356)
                 } detail: {
-                    TabView(selection:$destination) {
-                        NavigationStack { conversation }
-                            .tag(Destination.chat).toolbar(.hidden,for:.tabBar)
-                        BrowserView(browser:book.browser)
-                            .tag(Destination.browser).toolbar(.hidden,for:.tabBar)
-                        FolderView(book:book)
-                            .tag(Destination.folders).toolbar(.hidden,for:.tabBar)
-                    }.tabViewStyle(.automatic)
+                    ZStack {
+                        conversation.opacity(destination == .chat ? 1 : 0)
+                            .accessibilityHidden(destination != .chat).allowsHitTesting(destination == .chat)
+                        if destination == .browser { BrowserView(browser:book.browser) }
+                        if destination == .folders { FolderView(book:book) }
+                    }.navigationTitle(destination == .chat ? activeFolder : destination.rawValue)
+                     .navigationBarTitleDisplayMode(.inline)
+                     .toolbar { if destination == .chat { ToolbarItem(placement:.primaryAction) { actions } } }
                 }.navigationSplitViewStyle(.balanced)
             } else {
                 TabView(selection:$destination) {
-                    NavigationSplitView(preferredCompactColumn:$column) { sidebar } detail: { conversation }
+                    NavigationSplitView(preferredCompactColumn:$column) { sidebar } detail: {
+                        conversation.navigationTitle(activeFolder).navigationBarTitleDisplayMode(.inline)
+                            .toolbar { ToolbarItem(placement:.primaryAction) { actions } }
+                    }
                         .tabItem { Label("Chat",systemImage:Destination.chat.symbol) }.tag(Destination.chat)
-                    BrowserView(browser:book.browser)
+                    NavigationStack { BrowserView(browser:book.browser) }
                         .tabItem { Label("Browser",systemImage:Destination.browser.symbol) }.tag(Destination.browser)
-                    FolderView(book:book)
+                    NavigationStack { FolderView(book:book) }
                         .tabItem { Label("Folders",systemImage:Destination.folders.symbol) }.tag(Destination.folders)
                 }
             }
@@ -203,20 +206,21 @@ private struct ConversationView: View {
                                 }
                             }
                             Color.clear.frame(height:1).id("bottom")
-                                .onAppear { if destination == .chat { followsTail = true } }
-                                .onDisappear { if destination == .chat { followsTail = false } }
+                                .onAppear { if #unavailable(iOS 18.0), destination == .chat { followsTail = true } }
+                                .onDisappear { if #unavailable(iOS 18.0), destination == .chat { followsTail = false } }
                         }.frame(maxWidth:min(readingWidth,800)).padding(20).frame(maxWidth:.infinity)
-                    }.initialChatAnchor().scrollDismissesKeyboard(.interactively)
+                    }.chatScroll(followsTail:$followsTail).scrollDismissesKeyboard(.interactively)
+                    .onChange(of:book.draftReply.utf8.count / 128) {
+                        if destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) }
+                    }
                     .onChange(of:book.lines.count + book.pending.count) {
                         guard destination == .chat, followsTail else { return }
                         withAnimation(reduceMotion ? nil : .easeOut(duration:0.2)) { proxy.scrollTo("bottom",anchor:.bottom) }
                     }
-                }.id(book.transcriptIdentity)
+                }.id(book.transcriptIdentity).onChange(of:book.transcriptIdentity) { followsTail = true }
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
         .background(colorScheme == .dark && contrast == .standard ? Color(white:0.10) : Color(uiColor:.systemBackground))
-        .navigationTitle(activeFolder).navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement:.primaryAction) { actions } }
         .safeAreaInset(edge:.bottom) { composer }
         .toolbar(writing || widthClass == .regular ? .hidden : .visible, for:.tabBar)
     }
@@ -265,14 +269,14 @@ private struct ConversationView: View {
                 }
                 Button { showModels = true } label: {
                     HStack(spacing:7) {
-                        Text(book.model?.name ?? "Models").lineLimit(1).font(.subheadline.weight(.semibold))
+                        Text(book.model?.name ?? (book.unavailableModel == nil ? "Models" : "Choose a model")).lineLimit(1).font(.subheadline.weight(.semibold))
                         if usePopover && book.effort != "off" && book.effortLevels.count > 1 {
                             Text(book.effort.capitalized).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                         }
                         Image(systemName:"chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     }.padding(.horizontal,13).padding(.vertical,8).background(controlSurface,in:Capsule())
                      .foregroundStyle(.primary).frame(minHeight:44)
-                }.buttonStyle(.plain).accessibilityLabel("Choose model")
+                }.buttonStyle(.plain).accessibilityLabel("Choose model").accessibilityValue(book.model?.id ?? "")
                 .composerPicker(isPresented:$showModels,anchored:usePopover,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
                                 height:min(460,max(240,windowSize.height-80))) { ModelsView(book:book) }
                 if shell { Label("Shell",systemImage:"terminal").font(.caption).foregroundStyle(.secondary) }
@@ -284,6 +288,7 @@ private struct ConversationView: View {
                     }.buttonStyle(.plain).accessibilityLabel("Stop")
                 }
                 Button {
+                    followsTail = true
                     if shell { book.send("bash",["command":draft]) } else { book.submit(draft,photo:photoData); photoData=nil }
                     draft = ""; writing = false
                 } label: {
@@ -308,8 +313,16 @@ private struct ConversationView: View {
 }
 
 private extension View {
-    @ViewBuilder func initialChatAnchor() -> some View {
-        if #available(iOS 18.0, *) { defaultScrollAnchor(.bottom,for:.initialOffset) }
+    @ViewBuilder func chatScroll(followsTail:Binding<Bool>) -> some View {
+        if #available(iOS 18.0, *) {
+            defaultScrollAnchor(.bottom,for:.initialOffset)
+                .onScrollPhaseChange { old,new,context in
+                    if new == .interacting { followsTail.wrappedValue = false }
+                    if new == .idle && (old == .decelerating || old == .interacting || old == .tracking) {
+                        followsTail.wrappedValue = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 72
+                    }
+                }
+        }
         else { defaultScrollAnchor(.bottom) }
     }
     @ViewBuilder

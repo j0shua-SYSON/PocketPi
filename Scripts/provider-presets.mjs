@@ -1,4 +1,5 @@
 import { builtinProviders } from "../work/guest/opt/pi/node_modules/@earendil-works/pi-ai/dist/providers/all.js";
+import { defaultModelPerProvider } from "../work/guest/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/core/model-resolver.js";
 import { writeFile } from "node:fs/promises";
 
 // Derive the fields and credential keys from the pinned Pi provider's own login
@@ -30,7 +31,7 @@ for (const provider of builtinProviders()) {
   }
   if (provider.id === "azure-openai-responses") fields.push({key:"AZURE_OPENAI_RESOURCE_NAME",label:"Azure resource name",secret:false});
   if (provider.id === "amazon-bedrock") fields.push({key:"AWS_REGION",label:"AWS region",secret:false});
-  if (fields.length) presets.push({id:provider.id,name:provider.name,fields});
+  if (fields.length) presets.push({id:provider.id,name:provider.name,fields,defaultModel:defaultModelPerProvider[provider.id]});
 }
 if (!presets.some(p=>p.id==="google") || !presets.some(p=>p.id==="openai")) throw Error("Incomplete Pi catalog");
 await writeFile("work/resources/ProviderPresets.json",JSON.stringify(presets));

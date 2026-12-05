@@ -46,7 +46,7 @@ static void configure_dns(void) {
     res_ndestroy(&resolver);
 }
 
-int pp_boot(const char *root, const char *workspace, const char *state) {
+int pp_boot(const char *root, const char *workspace, const char *state, const char *tools) {
     // The Linux UTS field is 65 bytes. Darwin host names can be longer.
     uname_hostname_override = "pocketpi";
     int err = mount_root(&fakefs, root);
@@ -63,6 +63,8 @@ int pp_boot(const char *root, const char *workspace, const char *state) {
             generic_mkdirat(AT_PWD, points[i], 0755);
             err = do_mount(&realfs, sources[i], points[i], "", 0);
         }
+        // Update bundled native tool adapters on each app launch while preserving the installed guest.
+        if (!err) err = do_mount(&realfs, tools, "/opt/pi/browser", "", MS_READONLY_);
     }
     if (!err) { configure_dns(); init_task = current; }
     current = NULL;

@@ -32,6 +32,9 @@ targets:
       - path: work/runtime/tools/fakefs.c
       - path: work/resources
         buildPhase: resources
+      - path: work/NativeTools
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.j0shua-SYSON.PocketPi

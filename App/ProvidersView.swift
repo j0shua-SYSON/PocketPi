@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 private enum ProviderRoute: Hashable {
     case providers, add, preset(String), endpoint(String, Bool)
+    case models(String), more(String)
 }
 
 struct ModelsView: View {
@@ -10,7 +11,6 @@ struct ModelsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var path = [ProviderRoute]()
     @State private var query = ""
-    @State private var expanded = Set<String>()
 
     var body: some View {
         NavigationStack(path:$path) {
@@ -18,6 +18,10 @@ struct ModelsView: View {
                 Button { path.append(.providers) } label: {
                     Label(book.configuredProviders.isEmpty ? "Connect a provider" : "Manage providers",systemImage:"key")
                 }.accessibilityIdentifier("manage-providers")
+                if let missing = book.unavailableModel {
+                    Text("Your selected model, " + missing + ", is unavailable. Choose a model to continue.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 if book.effortLevels.count > 1 {
                     Picker("Thinking effort",selection:Binding(get:{book.effort},set:{book.send("set_thinking_level",["level":$0])})) {
                         ForEach(book.effortLevels,id:\.self) { Text($0.capitalized).tag($0) }
@@ -27,20 +31,27 @@ struct ModelsView: View {
                     query.isEmpty || [model.id,model.name,book.providers.name(model.provider)].contains { $0.localizedCaseInsensitiveContains(query) }
                 }
                 let groups = Dictionary(grouping:filtered,by:\.provider)
-                let recent = book.recentModels.compactMap { id in book.models.first { $0.id == id } }
-                if groups.count > 1 && query.isEmpty && !recent.isEmpty {
-                    Section("Recently used") { ForEach(recent) { choice in modelRow(choice) } }
-                }
-                ForEach(groups.keys.sorted(),id:\.self) { provider in
-                    let items = groups[provider] ?? []
-                    if groups.count == 1 || !query.isEmpty {
-                        Section(book.providers.name(provider)) { ForEach(items) { choice in modelRow(choice) } }
-                    } else {
-                        DisclosureGroup(isExpanded:Binding(get:{ expanded.contains(provider) },set:{ open in
-                            if open { expanded.insert(provider) } else { expanded.remove(provider) }
-                        })) {
-                            ForEach(items) { choice in modelRow(choice) }
-                        } label: { LabeledContent(book.providers.name(provider),value:String(items.count)) }
+                if query.isEmpty {
+                    Section("Providers") {
+                        ForEach(Set(groups.keys).union(book.configuredProviders).sorted { book.providers.name($0).localizedStandardCompare(book.providers.name($1)) == .orderedAscending },id:\.self) { provider in
+                            NavigationLink(value:ProviderRoute.models(provider)) {
+                                HStack(spacing:12) {
+                                    Image(systemName:"cpu").foregroundStyle(.secondary)
+                                    VStack(alignment:.leading,spacing:3) {
+                                        Text(book.providers.name(provider))
+                                        if let active = book.model, active.provider == provider {
+                                            Text(active.name).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    Text(String(groups[provider]?.count ?? 0)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                            }.accessibilityIdentifier("models-provider-" + provider)
+                        }
+                    }
+                } else {
+                    ForEach(groups.keys.sorted(),id:\.self) { provider in
+                        Section(book.providers.name(provider)) { ForEach(groups[provider] ?? []) { choice in modelRow(choice) } }
                     }
                 }
                 if filtered.isEmpty && !query.isEmpty { ContentUnavailableView.search(text:query) }
@@ -50,6 +61,8 @@ struct ModelsView: View {
              .toolbar { Button("Done") { dismiss() } }
              .navigationDestination(for:ProviderRoute.self) { route in
                  switch route {
+                 case let .models(provider): ProviderModelsView(book:book,provider:provider,showMore:false,choose:{ book.select($0); dismiss() })
+                 case let .more(provider): ProviderModelsView(book:book,provider:provider,showMore:true,choose:{ book.select($0); dismiss() })
                  case .providers: ProvidersView(book:book,path:$path)
                  case .add: AddProviderView(book:book,path:$path)
                  case let .preset(id):
@@ -76,6 +89,48 @@ struct ModelsView: View {
                 if book.model?.id == model.id { Image(systemName:"checkmark").accessibilityLabel("Selected") }
             }
         }.disabled(book.busy).accessibilityIdentifier("model-" + model.id)
+    }
+}
+
+private struct ProviderModelsView:View {
+    @ObservedObject var book:Notebook
+    let provider:String
+    let showMore:Bool
+    let choose:(ModelChoice) -> Void
+    @State private var query = ""
+    var body:some View {
+        let items = book.models.filter { $0.provider == provider }
+        let byID = Dictionary(items.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
+        let active = book.model.flatMap { $0.provider == provider ? $0.id : nil }
+        let featured = (book.featuredModels[provider] ?? []).map { provider + "/" + $0 }
+        let priorities = [active].compactMap { $0 } + featured + book.recentModels
+        var seen = Set<String>()
+        let first = Array(priorities.compactMap { seen.insert($0).inserted ? byID[$0] : nil }.prefix(5))
+        let firstIDs = Set(first.map(\.id))
+        let more = items.filter { !firstIDs.contains($0.id) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let rows = query.isEmpty ? (showMore ? more : first) : items.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.model.localizedCaseInsensitiveContains(query) }
+        return List {
+            ForEach(rows) { item in
+                Button { choose(item) } label: {
+                    HStack {
+                        VStack(alignment:.leading,spacing:3) {
+                            Text(item.name).foregroundStyle(.primary)
+                            if item.name != item.model { Text(item.model).font(.caption).foregroundStyle(.secondary) }
+                        }
+                        Spacer()
+                        if book.model?.id == item.id { Image(systemName:"checkmark").accessibilityLabel("Selected") }
+                    }
+                }.disabled(book.busy).accessibilityIdentifier("model-" + item.id)
+            }
+            if !showMore && !more.isEmpty && query.isEmpty {
+                NavigationLink(value:ProviderRoute.more(provider)) {
+                    LabeledContent("More models",value:String(more.count))
+                }.accessibilityIdentifier("more-models")
+            }
+            if items.isEmpty { Text("Pi has no available models for this provider. Check its credentials and configuration.").foregroundStyle(.secondary) }
+            else if !query.isEmpty && rows.isEmpty { ContentUnavailableView.search(text:query) }
+        }.navigationTitle(showMore ? "More models" : book.providers.name(provider)).navigationBarTitleDisplayMode(.inline)
+         .searchable(text:$query,prompt:"Search this provider")
     }
 }
 

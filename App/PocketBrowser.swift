@@ -71,7 +71,12 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                       deadline > Date().timeIntervalSince1970 * 1000, let args = req["args"] as? [String:Any] else {
                     throw PocketError("Expired or unreadable browser request.")
                 }
-                let result = try await perform(args)
+                let result:[String:Any]
+                switch req["tool"] as? String ?? "browser" {
+                case "browser": result = try await perform(args)
+                case "web_search": result = ["result":try await WebSearch.run(args)]
+                default: throw PocketError("Unknown native tool.")
+                }
                 guard JSONSerialization.isValidJSONObject(result) else { throw PocketError("WebKit returned an unreadable result.") }
                 if files.fileExists(atPath:file.path) { try JSONSerialization.data(withJSONObject:result).write(to:reply,options:.atomic) }
             } catch {
@@ -166,7 +171,6 @@ struct BrowserView: View {
     @State private var address = ""
     @FocusState private var editing: Bool
     var body: some View {
-        NavigationStack {
             ZStack {
                 WebPage(web:browser.web)
                 if browser.location.isEmpty && !browser.loading {
@@ -192,6 +196,5 @@ struct BrowserView: View {
             }
             .onAppear { address=browser.location }
             .onChange(of:browser.location) { if !editing { address=browser.location } }
-        }
     }
 }

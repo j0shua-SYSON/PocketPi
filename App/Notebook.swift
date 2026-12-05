@@ -68,7 +68,12 @@ final class Notebook: ObservableObject {
     @Published var effortLevels: [String] = []
     @Published var commands: [PiCommand] = []
     private var started = false
-    private var restoreModel = true
+    private var preferredModel = UserDefaults.standard.string(forKey:"model")
+    private var reportedModel:ModelChoice?
+    private var modelRequest:String?
+    private var catalogLoaded = false
+    @Published private(set) var unavailableModel:String?
+    @Published private(set) var featuredModels:[String:[String]] = [:]
     @Published private(set) var pinnedSessions = Set(UserDefaults.standard.stringArray(forKey:"pinnedSessions") ?? [])
     private let sessionIndex = SessionIndex()
     private var scanGeneration = 0
@@ -83,6 +88,7 @@ final class Notebook: ObservableObject {
             if self.currentFolder != id {
                 self.ready = false
                 self.canConfigure = false
+                self.resetModelState()
                 self.sessions = []
                 self.lines = []
                 self.transcriptIdentity = UUID()
@@ -112,7 +118,57 @@ final class Notebook: ObservableObject {
         rpc.send(message)
     }
     func select(_ choice: ModelChoice) {
-        send("set_model", ["provider":choice.provider, "modelId":choice.model])
+        preferredModel = choice.id
+        UserDefaults.standard.set(choice.id,forKey:"model")
+        recentModels = Array(([choice.id] + recentModels.filter { $0 != choice.id }).prefix(8))
+        UserDefaults.standard.set(recentModels,forKey:"recentModels")
+        requestModel(choice)
+    }
+    private func requestModel(_ choice:ModelChoice) {
+        model = nil; unavailableModel = nil
+        let id = UUID().uuidString
+        modelRequest = id
+        rpc.send(["id":id,"type":"set_model","provider":choice.provider,"modelId":choice.model])
+    }
+    private func resetModelState() {
+        catalogLoaded = false; modelRequest = nil; reportedModel = nil
+        model = nil; models = []; effortLevels = []; unavailableModel = nil
+    }
+    private func matchModel() {
+        guard catalogLoaded, modelRequest == nil else { return }
+        if let preferredModel {
+            guard let saved = models.first(where:{ $0.id == preferredModel }) else {
+                model = nil; unavailableModel = preferredModel; return
+            }
+            if reportedModel?.id == preferredModel { model = saved; unavailableModel = nil }
+            else { requestModel(saved) }
+        } else if let reportedModel, models.contains(where:{ $0.id == reportedModel.id }) { model = reportedModel }
+        else if let first = models.first { requestModel(first) } else { model = nil }
+    }
+    private func updateModelMenus() {
+        let defaults = UserDefaults.standard
+        var seen = defaults.dictionary(forKey:"knownProviderModels") as? [String:[String]] ?? [:]
+        var additions = defaults.dictionary(forKey:"latestProviderModels") as? [String:[String]] ?? [:]
+        let custom = (try? providers.configurations()) ?? [:]
+        var featured:[String:[String]] = [:]
+        for (provider,items) in Dictionary(grouping:models,by:\.provider) {
+            let keys = items.map(\.model)
+            if let previous = seen[provider] {
+                let known = Set(previous)
+                let new = keys.filter { !known.contains($0) }
+                if !new.isEmpty { additions[provider] = new }
+            }
+            seen[provider] = keys
+            let imported = ((custom[provider] as? ProviderLibrary.Object)?["models"] as? [ProviderLibrary.Object])?.compactMap { $0["id"] as? String } ?? []
+            let upstream = providers.presets.first { $0.id == provider }?.defaultModel
+            var candidates = additions[provider] ?? []
+            if let upstream { candidates.append(upstream) }
+            if candidates.isEmpty { candidates = Array((imported.isEmpty ? keys : imported).prefix(3)) }
+            featured[provider] = candidates
+        }
+        defaults.set(seen,forKey:"knownProviderModels")
+        defaults.set(additions,forKey:"latestProviderModels")
+        featuredModels = featured
     }
     func refreshProviders() {
         do { configuredProviders = try providers.configured() } catch { problem = error.localizedDescription }
@@ -123,10 +179,7 @@ final class Notebook: ObservableObject {
         refreshProviders()
         ready = false
         canConfigure = false
-        restoreModel = true
-        model = nil
-        models = []
-        effortLevels = []
+        resetModelState()
         status = "Loading Pi providers…"
         rpc.reload()
     }
@@ -134,10 +187,12 @@ final class Notebook: ObservableObject {
         guard canConfigure && !busy && !shellRunning else { problem = "Wait for Pi to finish before saving settings."; return }
         let file = settings
         ready = false; canConfigure = false
+        resetModelState()
         status = "Applying Pi settings…"
         rpc.reload { try file.apply(changes) }
     }
     func submit(_ text: String, photo: Data? = nil) {
+        guard ready, let model, photo == nil || model.acceptsImages else { problem = "Choose an available model for this message."; return }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photo == nil { return }
         let mode = UserDefaults.standard.string(forKey:"duringTurn") == "followUp" ? "followUp" : "steer"
         var args: [String:Any] = ["message":text, "streamingBehavior":mode]
@@ -172,6 +227,11 @@ final class Notebook: ObservableObject {
         case "response":
             if item["command"] as? String == "bash" { shellRunning = false }
             if item["success"] as? Bool == false {
+                if item["command"] as? String == "set_model" {
+                    guard let id = item["id"] as? String, modelRequest == id else { return }
+                    modelRequest = nil
+                    unavailableModel = preferredModel
+                }
                 problem = item["error"] as? String
                 if item["command"] as? String == "prompt" {
                     busy = false
@@ -190,25 +250,22 @@ final class Notebook: ObservableObject {
                 canConfigure = true
                 refreshProviders()
                 effort = data["thinkingLevel"] as? String ?? "off"
-                model = (data["model"] as? [String:Any]).flatMap(ModelChoice.init)
+                reportedModel = (data["model"] as? [String:Any]).flatMap(ModelChoice.init)
+                matchModel()
                 busy = data["isStreaming"] as? Bool ?? false
                 sessionPath = data["sessionFile"] as? String
                 refreshSessions()
             case "get_messages": lines = (data["messages"] as? [[String:Any]] ?? []).reduce(into:[Line]()) { Line.add($1,to:&$0) }
             case "get_available_models":
                 models = (data["models"] as? [[String:Any]] ?? []).compactMap(ModelChoice.init)
-                if restoreModel {
-                    restoreModel = false
-                    if let found = models.first(where: { $0.id == UserDefaults.standard.string(forKey:"model") }) { select(found) }
-                    else if let first = models.first, !models.contains(where:{ $0.id == model?.id }) { select(first) }
-                }
+                catalogLoaded = true
+                updateModelMenus()
+                matchModel()
             case "set_model":
-                model = ModelChoice(data)
-                UserDefaults.standard.set(model?.id, forKey:"model")
-                if let id = model?.id {
-                    recentModels = Array(([id] + recentModels.filter { $0 != id }).prefix(5))
-                    UserDefaults.standard.set(recentModels,forKey:"recentModels")
-                }
+                guard let id = item["id"] as? String, modelRequest == id else { return }
+                modelRequest = nil
+                reportedModel = ModelChoice(data)
+                matchModel()
                 send("get_available_thinking_levels")
                 send("get_state")
             case "get_available_thinking_levels": effortLevels = data["levels"] as? [String] ?? []

@@ -14,6 +14,7 @@ struct ToolCall {
         case "write": return "Write file"
         case "edit": return "Edit file"
         case "browser": return "Browser · " + ((arguments["action"] as? String)?.capitalized ?? "Page")
+        case "web_search": return "Web search"
         default: return name.capitalized
         }
     }
@@ -21,13 +22,14 @@ struct ToolCall {
         switch name {
         case "bash": return "terminal"
         case "browser": return "safari"
+        case "web_search": return "magnifyingglass"
         case "read": return "doc.text"
         case "edit","write": return "square.and.pencil"
         default: return "wrench.and.screwdriver"
         }
     }
     var summary: String {
-        for key in ["command","path","url","pattern","ref"] {
+        for key in ["command","path","query","url","pattern","ref"] {
             if let value = arguments[key] as? String { return value }
         }
         return ""
@@ -146,8 +148,7 @@ private struct ToolRow: View {
                 Spacer()
                 if tool.failed { Image(systemName:"exclamationmark.circle").foregroundStyle(.red).accessibilityLabel("Failed") }
             }.contentShape(Rectangle())
-        }.tint(.secondary).padding(.horizontal,12).padding(.vertical,9)
-         .accessibilityIdentifier("tool-" + tool.name)
+        }.disclosureGroupStyle(TranscriptDisclosure(id:"tool-" + tool.name)).padding(.horizontal,12).padding(.vertical,3)
          .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:12))
     }
 }
@@ -222,9 +223,29 @@ private struct OutputDisclosure: View {
                 let count = text.split(separator:"\n",omittingEmptySubsequences:false).count - (text.hasSuffix("\n") ? 1 : 0)
                 Text(count == 1 ? "1 line" : "\(count) lines").font(.caption).foregroundStyle(.secondary)
             }
-        }.padding(.horizontal,12).padding(.vertical,9).tint(.secondary)
-         .accessibilityIdentifier(title == "Shell output" ? "shell-output" : "code-output")
+        }.disclosureGroupStyle(TranscriptDisclosure(id:title == "Shell output" ? "shell-output" : "code-output"))
+         .padding(.horizontal,12).padding(.vertical,3)
          .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:12))
+    }
+}
+
+private struct TranscriptDisclosure:DisclosureGroupStyle {
+    let id:String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration:Configuration) -> some View {
+        VStack(alignment:.leading,spacing:0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration:0.18)) { configuration.isExpanded.toggle() }
+            } label: {
+                HStack(spacing:8) {
+                    configuration.label
+                    Image(systemName:"chevron.right").font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary).rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                }.frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier(id)
+             .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
+            if configuration.isExpanded { configuration.content.padding(.bottom,8) }
+        }
     }
 }
 
@@ -232,6 +253,7 @@ private struct OutputText: View {
     let label:String
     let text:String
     @ScaledMetric(relativeTo:.callout) private var lineHeight:CGFloat = 22
+    @State private var limit = 12000
     var body: some View {
         VStack(alignment:.leading,spacing:5) {
             HStack {
@@ -242,10 +264,12 @@ private struct OutputText: View {
             }
             if text.isEmpty { Text("No output").font(.caption).foregroundStyle(.secondary) }
             else {
-                let rows = text.split(separator:"\n",omittingEmptySubsequences:false).prefix(12).count
+                let preview = text.prefix(limit)
+                let rows = preview.split(separator:"\n",maxSplits:11,omittingEmptySubsequences:false).count
                 ScrollView([.horizontal,.vertical]) {
-                    Text(verbatim:text).font(.system(.callout,design:.monospaced)).fixedSize().textSelection(.enabled)
+                    Text(verbatim:String(preview)).font(.system(.callout,design:.monospaced)).fixedSize().textSelection(.enabled)
                 }.frame(height:min(260,CGFloat(max(1,rows))*lineHeight+4)).frame(maxWidth:.infinity,alignment:.leading)
+                if preview.endIndex != text.endIndex { Button("Show more output") { limit += 12000 }.font(.caption) }
             }
         }
     }

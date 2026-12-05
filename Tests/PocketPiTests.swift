@@ -1,6 +1,16 @@
 import XCTest
 
 final class PocketPiTests: XCTestCase {
+    private func launchChat(_ app:XCUIApplication) {
+        app.launch()
+        let pill = app.buttons["Choose model"].firstMatch
+        let available = NSPredicate { _,_ in pill.exists && !(pill.value as? String ?? "").isEmpty }
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:available,object:nil)],timeout:170),.completed,app.debugDescription)
+    }
+    private func flip(_ toggle:XCUIElement,in app:XCUIApplication) {
+        if !toggle.isHittable || toggle.frame.midY > app.frame.height-80 { app.swipeUp() }
+        toggle.coordinate(withNormalizedOffset:CGVector(dx:0.91,dy:0.5)).tap()
+    }
     private func visibleFolder(_ name:String,in app:XCUIApplication) -> XCUIElement? {
         let query = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@ AND label CONTAINS[c] %@",name+",","item"))
         var match: XCUIElement?
@@ -40,6 +50,9 @@ final class PocketPiTests: XCTestCase {
         capture(app,"Chat")
         let modelAnchor = picker.frame
         picker.tap()
+        let provider = app.buttons["models-provider-fixture"].firstMatch
+        XCTAssertTrue(provider.waitForExistence(timeout:60),app.debugDescription)
+        provider.tap()
         let model = app.buttons["model-fixture/offline-test"]
         if !model.waitForExistence(timeout:8) {
             let search = app.searchFields["Search models"].firstMatch
@@ -61,7 +74,7 @@ final class PocketPiTests: XCTestCase {
         XCTAssertTrue(code.waitForExistence(timeout:8))
         XCTAssertFalse(app.staticTexts["let proof = 42"].exists)
         code.tap()
-        XCTAssertTrue(app.staticTexts["let proof = 42"].waitForExistence(timeout:5))
+        XCTAssertTrue(app.staticTexts["let proof = 42"].waitForExistence(timeout:8),app.debugDescription)
         code.tap()
         let write = app.descendants(matching:.any)["tool-write"].firstMatch
         XCTAssertTrue(write.waitForExistence(timeout:8))
@@ -96,6 +109,12 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Chat"].firstMatch.tap()
         XCTAssertTrue(visibleRow.isHittable,app.debugDescription)
         XCTAssertEqual(visibleRow.frame.midY,before,accuracy:28,"Returning from Browser moved the conversation.")
+        composer.tap(); composer.typeText("Search the index.")
+        app.buttons["Send message"].tap()
+        XCTAssertTrue(app.staticTexts["Native search verified."].waitForExistence(timeout:90),app.debugDescription)
+        app.buttons["Browser"].firstMatch.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Browser proof"].firstMatch.waitForExistence(timeout:8),app.debugDescription)
+        app.buttons["Chat"].firstMatch.tap()
         if tablet {
             app.buttons["Find a conversation"].tap()
             let search = app.textFields["Find a conversation"]
@@ -128,7 +147,7 @@ final class PocketPiTests: XCTestCase {
     func testProviderManagementAndSettings() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.activate()
+        launchChat(app)
         app.buttons["Choose model"].firstMatch.tap()
         app.buttons["manage-providers"].firstMatch.tap()
         let add = app.buttons["add-provider"].firstMatch
@@ -156,17 +175,44 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Settings"].firstMatch.tap()
         let retry = app.switches["retry-enabled"].firstMatch
         XCTAssertTrue(retry.waitForExistence(timeout:8),app.debugDescription)
-        retry.tap()
+        flip(retry,in:app)
         let save = app.buttons["Save"].firstMatch
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:save)],timeout:160),.completed)
         capture(app,"Settings")
         save.tap()
     }
 
+    func testRestoredModelAndMoreModels() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        launchChat(app)
+        let pill = app.buttons["Choose model"].firstMatch
+        pill.tap()
+        let provider = app.buttons["models-provider-fixture"].firstMatch
+        XCTAssertTrue(provider.waitForExistence(timeout:120),app.debugDescription)
+        provider.tap()
+        let more = app.buttons["more-models"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout:10),app.debugDescription)
+        more.tap()
+        let archived = app.buttons["model-fixture/legacy-1"].firstMatch
+        XCTAssertTrue(archived.waitForExistence(timeout:8),app.debugDescription)
+        archived.tap()
+        app.terminate()
+        app.launch()
+        let restored = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@","fixture/legacy-1"),object:pill)
+        XCTAssertEqual(XCTWaiter.wait(for:[restored],timeout:180),.completed,app.debugDescription)
+        let composer = app.descendants(matching:.any)["composer"].firstMatch
+        composer.tap(); composer.typeText("Model identity")
+        app.buttons["Send message"].tap()
+        XCTAssertTrue(app.staticTexts["Serving legacy-1"].waitForExistence(timeout:90),app.debugDescription)
+        pill.tap(); provider.tap()
+        app.buttons["model-fixture/offline-test"].firstMatch.tap()
+    }
+
     func testSelectedPhotosReachPi() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.activate()
+        launchChat(app)
         let ready = NSPredicate(format:"enabled == true AND exists == true")
         app.buttons["Conversation actions"].firstMatch.tap()
         let fresh = app.buttons["New chat"].firstMatch
@@ -194,13 +240,13 @@ final class PocketPiTests: XCTestCase {
     func testTurnInBackground() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.activate()
+        launchChat(app)
         app.buttons["Conversation actions"].firstMatch.tap()
         app.buttons["Settings"].firstMatch.tap()
         app.buttons["Background activity"].firstMatch.tap()
         let toggle = app.switches["Use location during Pi tasks"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout:8),app.debugDescription)
-        if toggle.value as? String != "1" { toggle.tap() }
+        if toggle.value as? String != "1" { flip(toggle,in:app) }
         app.navigationBars["Background activity"].buttons["Done"].tap()
         app.navigationBars["Settings"].buttons["Done"].tap()
         app.buttons["Conversation actions"].firstMatch.tap()

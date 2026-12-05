@@ -25,6 +25,7 @@ jobs:
             work/resources/PocketBrowser.js
             work/resources/ProviderPresets.json
             work/resources/Ego-LICENSE.txt
+            work/NativeTools/
           retention-days: 1
   ios:
     needs: vdso

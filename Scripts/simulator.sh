@@ -39,6 +39,13 @@ fixture=$!
 trap 'kill "$fixture" 2>/dev/null || true' EXIT
 for _ in {1..120}; do [[ -s "$state/models.json" ]] && break; kill -0 "$fixture" || exit 1; sleep 0.5; done
 test -s "$state/models.json"
+python3 - "$state" <<'PY'
+from pathlib import Path
+import json,sys
+state=Path(sys.argv[1])
+endpoint=json.loads((state/'models.json').read_bytes())['providers']['fixture']['baseUrl'].removesuffix('/v1')
+(state.parent/'WebSearch.json').write_text(json.dumps({'engine':'SearXNG','server':endpoint,'key':''}))
+PY
 echo '{"fixture":{"type":"api_key","key":"test-only"}}' > "$state/auth.json"
 cp Scripts/trace-start.mjs "$state/trace.mjs"
 launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")

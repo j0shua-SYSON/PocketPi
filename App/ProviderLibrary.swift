@@ -10,6 +10,7 @@ struct ProviderPreset: Decodable, Identifiable {
     let id: String
     let name: String
     let fields: [Field]
+    let defaultModel:String?
 }
 
 struct EndpointDraft {
@@ -113,7 +114,26 @@ final class ProviderLibrary {
               let values = root["providers"] as? Object, !values.isEmpty, values.values.allSatisfy({ $0 is Object }) else {
             throw PocketError("Choose a Pi models.json file with provider definitions.")
         }
-        try change(auth:[:],custom:values)
+        var updates:Object = [:]
+        let current = try configurations()
+        for (id,value) in values {
+            guard let incoming = value as? Object else { continue }
+            let previous = current[id] as? Object ?? [:]
+            var merged = previous.merging(incoming) { _,new in new }
+            if let entries = incoming["models"] as? [Object] {
+                let older = previous["models"] as? [Object] ?? []
+                var seen = Set<String>()
+                var result = [Object]()
+                for model in entries {
+                    guard let modelID = model["id"] as? String, !modelID.isEmpty, seen.insert(modelID).inserted else { throw PocketError("Each imported model needs a unique ID.") }
+                    let old = older.first { $0["id"] as? String == modelID } ?? [:]
+                    result.append(old.merging(model) { _,new in new })
+                }
+                merged["models"] = result + older.filter { !seen.contains($0["id"] as? String ?? "") }
+            }
+            updates[id] = merged
+        }
+        try change(auth:[:],custom:updates)
     }
     // Replay only the affected providers if iOS terminates between the two atomic writes.
     private func change(auth:Object,custom:Object) throws {

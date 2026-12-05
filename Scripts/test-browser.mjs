@@ -14,6 +14,7 @@ try {
     env:{POCKETPI_BROWSER_DIR:dir,BUN_RUNTIME_TRANSPILER_CACHE_PATH:"0"},stderr:"inherit"}));
   const tools = await client.listTools();
   assert(tools.tools.some(t=>t.name==="browser" && t.inputSchema.properties.action.enum.includes("snapshot")));
+  assert(tools.tools.some(t=>t.name==="web_search" && t.inputSchema.required.includes("query")));
   const call = client.callTool({name:"browser",arguments:{action:"snapshot"}});
   let name;
   for(let i=0;i<80 && !name;i++) { name=(await readdir(dir)).find(f=>f.endsWith(".request")); if(!name) await delay(50); }

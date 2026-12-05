@@ -14,12 +14,26 @@ export const schema = {type:"object", properties:{
 
 export async function browserCommand(args,signal) {
   if (!schema.properties.action.enum.includes(args.action)) throw Error("Unknown browser action");
+  return nativeCommand("browser",args,signal);
+}
+
+export const searchDescription = "Search the web through the configured PocketPi search service without opening a browser tab. Returns titles, URLs and snippets.";
+export const searchSchema = {type:"object",properties:{
+  query:{type:"string",minLength:1,maxLength:600,description:"Web search query"},
+  count:{type:"integer",minimum:1,maximum:10,description:"Maximum results (default 5)"}
+},required:["query"],additionalProperties:false};
+export function searchCommand(args,signal) {
+  if (typeof args.query !== "string" || !args.query.trim() || args.query.length > 600) throw Error("Search requires a query of 1–600 characters.");
+  return nativeCommand("web_search",args,signal);
+}
+
+async function nativeCommand(tool,args,signal) {
   const dir = process.env.POCKETPI_BROWSER_DIR || "/state/browser-ipc";
   const epoch = (await readFile(join(dir,"epoch"),"utf8")).trim();
   const base = join(dir,randomUUID());
   const deadline = Date.now()+35000;
   try {
-    await writeFile(base+".tmp",JSON.stringify({epoch,deadline,args}),{mode:0o600});
+    await writeFile(base+".tmp",JSON.stringify({epoch,deadline,tool,args}),{mode:0o600});
     await rename(base+".tmp",base+".request");
     while (Date.now()<deadline) {
       signal?.throwIfAborted();
@@ -31,7 +45,7 @@ export async function browserCommand(args,signal) {
       } catch(e) { if(e.code!=="ENOENT") throw e; }
       await delay(90,undefined,{signal});
     }
-    throw Error("WebKit did not respond before the request expired.");
+    throw Error(tool + " did not respond before the request expired.");
   } finally {
     await Promise.allSettled([".tmp",".request",".reply"].map(s=>unlink(base+s)));
   }
