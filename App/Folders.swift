@@ -11,7 +11,7 @@ struct MountedFolder: Codable, Identifiable {
 final class Folders {
     private(set) var entries: [MountedFolder] = []
     private(set) var active: UUID?
-    private var scopes: [UUID: URL] = [:]
+    private var scopes: [UUID: (url:URL, scoped:Bool)] = [:]
     var cwd: String { entries.first(where: { $0.id == active })?.point ?? "/workspace" }
 
     func restore() -> [String] {
@@ -33,9 +33,9 @@ final class Folders {
     }
 
     func add(_ url: URL) throws {
-        guard url.startAccessingSecurityScopedResource() else { throw PocketError("Files could not grant access to this folder.") }
-        defer { url.stopAccessingSecurityScopedResource() }
-        if let existing = scopes.first(where: { $0.value.standardizedFileURL == url.standardizedFileURL }) {
+        let scoped = try beginAccess(url)
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        if let existing = scopes.first(where: { $0.value.url.standardizedFileURL == url.standardizedFileURL }) {
             try select(existing.key)
             return
         }
@@ -54,9 +54,9 @@ final class Folders {
     func remove(_ id: UUID) throws {
         guard let entry = entries.first(where: { $0.id == id }) else { return }
         guard active != id else { throw PocketError("Select another working folder first.") }
-        if let url = scopes[id] {
+        if let access = scopes[id] {
             guard pp_folder(nil, entry.point) == 0 else { throw PocketError("A Linux process is still using this folder.") }
-            url.stopAccessingSecurityScopedResource()
+            if access.scoped { access.url.stopAccessingSecurityScopedResource() }
             scopes[id] = nil
         }
         entries.removeAll { $0.id == id }
@@ -66,14 +66,24 @@ final class Folders {
     private func bookmark(_ url: URL) throws -> Data {
         try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
     }
+    private func beginAccess(_ url:URL) throws -> Bool {
+        if url.startAccessingSecurityScopedResource() { return true }
+        // Files can return an ordinary sandbox URL for our own Documents.
+        let documents = Workspace().documents.resolvingSymlinksInPath().standardizedFileURL.path
+        let selected = url.resolvingSymlinksInPath().standardizedFileURL.path
+        guard selected == documents || selected.hasPrefix(documents + "/") else {
+            throw PocketError("Select this folder again in Files to renew access.")
+        }
+        return false
+    }
     private func mount(_ entry: MountedFolder, at url: URL) throws {
-        guard url.startAccessingSecurityScopedResource() else { throw PocketError("Folder access expired.") }
+        let scoped = try beginAccess(url)
         let status = pp_folder(url.path, entry.point)
         guard status == 0 else {
-            url.stopAccessingSecurityScopedResource()
+            if scoped { url.stopAccessingSecurityScopedResource() }
             throw PocketError("Linux could not mount the folder (\(status)).")
         }
-        scopes[entry.id] = url
+        scopes[entry.id] = (url,scoped)
     }
     private func save() {
         UserDefaults.standard.set(try? JSONEncoder().encode(entries), forKey: "folderBookmarks")

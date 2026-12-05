@@ -13,7 +13,7 @@ struct CommandsView: View {
                         Text("/" + command.name).foregroundStyle(.primary)
                         if !command.detail.isEmpty { Text(command.detail).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
                     }
-                }
+                }.accessibilityIdentifier("pi-command-" + command.name)
             }
             .overlay { if commands.isEmpty { ContentUnavailableView("No installed commands", systemImage:"command",description:Text("Pi lists commands from installed skills, extensions and prompt templates here.")) } }
             .navigationTitle("Skills and commands").navigationBarTitleDisplayMode(.inline)

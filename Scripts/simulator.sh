@@ -19,6 +19,8 @@ bundle=io.github.j0shua-SYSON.PocketPi
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 state="$data/Library/Application Support/Pi"
 mkdir -p "$state"
+mkdir -p "$state/prompts"
+echo 'Summarize this workspace.' > "$state/prompts/check-project.md"
 mount_fixture="$data/Documents/Mount fixture"
 mkdir -p "$mount_fixture"
 echo 'Folder-mounted.' > "$mount_fixture/source.txt"

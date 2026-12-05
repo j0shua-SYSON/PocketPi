@@ -41,5 +41,6 @@ struct FolderView: View {
                 if book.currentFolder == id { Image(systemName:"checkmark").accessibilityLabel("Selected") }
             }
         }
+        .accessibilityAddTraits(book.currentFolder == id ? .isSelected : [])
     }
 }

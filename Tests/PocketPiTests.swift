@@ -23,6 +23,7 @@ final class PocketPiTests: XCTestCase {
             XCTAssertTrue(picker.isHittable)
         }
         capture(app,"Chat")
+        let modelAnchor = picker.frame
         picker.tap()
         let model = app.buttons["model-fixture/offline-test"]
         if !model.waitForExistence(timeout:8) {
@@ -31,6 +32,10 @@ final class PocketPiTests: XCTestCase {
         }
         capture(app,"Models")
         XCTAssertTrue(model.waitForExistence(timeout:60), app.debugDescription)
+        if tablet {
+            XCTAssertLessThan(model.frame.width,app.frame.width * 0.65)
+            XCTAssertLessThan(model.frame.midY,modelAnchor.midY)
+        }
         model.tap()
         let composer = app.descendants(matching:.any)["composer"].firstMatch
         composer.tap()
@@ -53,8 +58,34 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Browser"].firstMatch.tap()
         XCTAssertTrue(app.webViews.staticTexts["Browser proof"].firstMatch.waitForExistence(timeout:30), app.debugDescription)
         capture(app,"Shared browser")
+        XCTAssertTrue(app.buttons["Folders"].firstMatch.isHittable, "An agent action captured the keyboard.")
+        app.buttons["Chat"].firstMatch.tap()
+        let add = app.buttons["Add to message"]
+        let anchor = add.frame
+        add.tap()
+        app.buttons["Skills and commands"].tap()
+        let command = app.buttons["pi-command-check-project"]
+        XCTAssertTrue(command.waitForExistence(timeout:15),app.debugDescription)
+        if tablet {
+            XCTAssertLessThan(command.frame.width,app.frame.width * 0.65)
+            XCTAssertLessThan(command.frame.midY,anchor.midY)
+        }
+        capture(app,"Commands")
+        command.tap()
+        XCTAssertTrue((composer.value as? String)?.hasPrefix("/check-project") == true)
+    }
+
+    func testWorkingFolderFromFiles() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
         app.buttons["Folders"].firstMatch.tap()
-        app.buttons["Mount folder"].tap()
+        let mount = app.buttons["Mount folder"]
+        let booted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true"),object:mount)
+        XCTAssertEqual(XCTWaiter.wait(for:[booted],timeout:180),.completed,app.debugDescription)
+        mount.tap()
+        capture(app,"Files folder picker")
         let fixture = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@", "Mount fixture")).firstMatch
         if !fixture.waitForExistence(timeout:8) {
             let browse = app.buttons["Browse"].firstMatch
@@ -76,6 +107,7 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Chat"].firstMatch.tap()
         app.buttons["Conversation actions"].tap()
         app.buttons["Shell command"].tap()
+        let composer = app.descendants(matching:.any)["composer"].firstMatch
         composer.tap()
         composer.typeText("fd -j 1 -t f source.txt | xargs rg -j 1 --no-filename Folder-mounted | tee guest-proof.txt")
         let send = app.buttons["Send message"]
@@ -85,5 +117,9 @@ final class PocketPiTests: XCTestCase {
         let output = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "Folder-mounted.")).firstMatch
         XCTAssertTrue(output.waitForExistence(timeout:60),app.debugDescription)
         capture(app,"Mounted workspace")
+        app.launch()
+        app.buttons["Folders"].firstMatch.tap()
+        XCTAssertTrue(mounted.waitForExistence(timeout:90),app.debugDescription)
+        XCTAssertTrue(mounted.isSelected,app.debugDescription)
     }
 }

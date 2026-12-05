@@ -52,6 +52,8 @@ struct Dialog: Identifiable {
     let title: String
     let message: String
     let options: [String]
+    let prefill: String
+    let placeholder: String
 }
 
 @MainActor
@@ -230,7 +232,9 @@ final class Notebook: ObservableObject {
         case "extension_ui_request":
             guard let id = item["id"] as? String, let method = item["method"] as? String else { return }
             if ["select","input","confirm","editor"].contains(method) {
-                dialog = Dialog(id:id, method:method, title:item["title"] as? String ?? "Pi", message:item["message"] as? String ?? "", options:item["options"] as? [String] ?? [])
+                dialog = Dialog(id:id, method:method, title:item["title"] as? String ?? "Pi",
+                                message:item["message"] as? String ?? "", options:item["options"] as? [String] ?? [],
+                                prefill:item["prefill"] as? String ?? "", placeholder:item["placeholder"] as? String ?? "Response")
             } else if method == "notify" { problem = item["message"] as? String }
         default: break
         }

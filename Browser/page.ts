@@ -53,14 +53,23 @@ function perform(q) {
     el.click();
   } else if (q.action === "fill") {
     if (!egoEdit.isFillableActionTarget(el) || el.readOnly) throw Error("The control cannot be edited.");
-    el.focus();
-    if (el.isContentEditable) el.textContent = q.text;
-    else {
-      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      Object.getOwnPropertyDescriptor(proto,"value").set.call(el,q.text);
+    const previous = el.getRootNode().activeElement;
+    el.focus({preventScroll:true});
+    try {
+      if (el.isContentEditable) el.textContent = q.text;
+      else {
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto,"value").set.call(el,q.text);
+      }
+      el.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
+      el.dispatchEvent(new Event("change",{bubbles:true}));
+    } finally {
+      if (previous !== el) {
+        el.blur();
+        if (previous instanceof HTMLElement && previous.isConnected && previous !== document.body)
+          previous.focus({preventScroll:true});
+      }
     }
-    el.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
-    el.dispatchEvent(new Event("change",{bubbles:true}));
   } else throw Error("Unknown page operation");
   return {url:location.href,completed:q.action};
 }

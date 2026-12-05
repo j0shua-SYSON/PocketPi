@@ -42,6 +42,8 @@ private struct ConversationView: View {
     @ObservedObject var book: Notebook
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var windowSize = CGSize(width:768,height:900)
     @State private var destination = Destination.chat
     @State private var visibility: NavigationSplitViewVisibility = .all
     @ScaledMetric(relativeTo:.body) private var readingWidth: CGFloat = 680
@@ -58,6 +60,11 @@ private struct ConversationView: View {
     @State private var photoData: Data?
     @FocusState private var writing: Bool
     private var activeFolder: String { book.folders.first(where: { $0.id == book.currentFolder })?.name ?? "PocketPi" }
+    private var usePopover: Bool { widthClass == .regular && !typeSize.isAccessibilitySize }
+    private var pickerWidth: CGFloat { min(392,max(260,windowSize.width-48)) }
+    private var shortRequest: Dialog? {
+        book.dialog.flatMap { ["confirm","input"].contains($0.method) ? $0 : nil }
+    }
     var body: some View {
         Group {
             if widthClass == .regular {
@@ -81,11 +88,10 @@ private struct ConversationView: View {
                 }
             }
         }
-        .sheet(isPresented:$showModels) { ModelsView(book:book).presentationDetents([.medium,.large]).presentationDragIndicator(.visible) }
-        .sheet(isPresented:$showCommands) {
-            CommandsView(commands:book.commands) { command in
-                draft = "/" + command.name + " "; showCommands = false; writing = true
-            }.presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
+        .background {
+            GeometryReader { geometry in
+                Color.clear.onChange(of:geometry.size,initial:true) { windowSize = geometry.size }
+            }
         }
         .photosPicker(isPresented:$showPhoto, selection:$photoItem, matching:.images)
         .task(id:photoItem) {
@@ -106,24 +112,30 @@ private struct ConversationView: View {
                 } catch { if (error as NSError).code != NSUserCancelledError { book.problem = error.localizedDescription } }
             }
         }
-        .sheet(item:$book.dialog) { dialog in
+        .sheet(item:Binding(get:{ shortRequest == nil ? book.dialog : nil },set:{ _ in })) { dialog in
             NavigationStack {
                 Form {
                     if !dialog.message.isEmpty { Text(dialog.message) }
                     if dialog.method == "select" {
                         ForEach(dialog.options,id:\.self) { choice in Button(choice) { book.reply(dialog, ["value":choice]) } }
-                    } else if dialog.method == "confirm" {
-                        Button("Confirm") { book.reply(dialog, ["confirmed":true]) }
                     } else {
-                        TextField("Response",text:$dialogText,axis:.vertical)
+                        TextEditor(text:$dialogText).frame(minHeight:200).accessibilityLabel("Response")
                         Button("Submit") { book.reply(dialog, ["value":dialogText]); dialogText = "" }
                     }
-                }.navigationTitle(dialog.title).toolbar { Button("Cancel") { book.reply(dialog, ["cancelled":true]) } }
-            }.interactiveDismissDisabled()
+                }.navigationTitle(dialog.title).navigationBarTitleDisplayMode(.inline)
+                 .toolbar { Button("Cancel") { book.reply(dialog, ["cancelled":true]) } }
+            }.presentationDetents(dialog.method == "editor" || typeSize.isAccessibilitySize ? [.large] : [.medium,.large])
+             .interactiveDismissDisabled()
         }
-        .alert("PocketPi",isPresented:Binding(get:{ book.problem != nil },set:{ if !$0 {book.problem = nil} })) {
-            Button("OK") { book.problem = nil }
-        } message: { Text(book.problem ?? "") }
+        .onChange(of:book.dialog?.id) { dialogText = book.dialog?.prefill ?? "" }
+        .alert(shortRequest?.title ?? "PocketPi",isPresented:Binding(get:{ shortRequest != nil || book.problem != nil },set:{ _ in })) {
+            if let dialog = shortRequest {
+                if dialog.method == "input" { TextField(dialog.placeholder,text:$dialogText) }
+                Button("Cancel",role:.cancel) { book.reply(dialog,["cancelled":true]) }
+                if dialog.method == "input" { Button("Submit") { book.reply(dialog,["value":dialogText]) } }
+                else { Button("Confirm") { book.reply(dialog,["confirmed":true]) } }
+            } else { Button("OK") { book.problem = nil } }
+        } message: { Text(shortRequest?.message ?? book.problem ?? "") }
     }
     private var sidebar: some View {
         List {
@@ -221,9 +233,17 @@ private struct ConversationView: View {
                     Button("Skills and commands",systemImage:"command") { showCommands=true }.disabled(shell)
                 } label: { Image(systemName:"plus.circle").font(.title2).frame(minWidth:44,minHeight:44) }
                 .accessibilityLabel("Add to message")
+                .composerPicker(isPresented:$showCommands,anchored:usePopover,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
+                                height:min(book.commands.isEmpty ? 300 : 420,max(240,windowSize.height-80))) {
+                    CommandsView(commands:book.commands) { command in
+                        draft = "/" + command.name + " "; showCommands = false; writing = true
+                    }
+                }
                 Button { showModels = true } label: {
                     HStack(spacing:5) { Text(book.model?.name ?? "Models").lineLimit(1); Image(systemName:"chevron.down").font(.caption2) }
                 }.buttonStyle(.bordered).buttonBorderShape(.capsule).accessibilityLabel("Choose model")
+                .composerPicker(isPresented:$showModels,anchored:usePopover,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
+                                height:min(460,max(240,windowSize.height-80))) { ModelsView(book:book) }
                 if shell { Label("Shell",systemImage:"terminal").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 if book.busy { Button("Stop",systemImage:"stop.fill") { book.send("abort") }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44) }
@@ -266,14 +286,26 @@ private struct TranscriptLine: View {
     }
 }
 
+private extension View {
+    @ViewBuilder
+    func composerPicker<Panel:View>(isPresented:Binding<Bool>,anchored:Bool,largeText:Bool,width:CGFloat,height:CGFloat,
+                                    @ViewBuilder panel:@escaping () -> Panel) -> some View {
+        if anchored {
+            popover(isPresented:isPresented,attachmentAnchor:.rect(.bounds),arrowEdge:.bottom) {
+                panel().frame(width:width,height:height)
+            }
+        } else {
+            sheet(isPresented:isPresented) {
+                panel().presentationDetents(largeText ? [.large] : [.medium,.large]).presentationDragIndicator(.visible)
+            }
+        }
+    }
+}
+
 private struct ModelsView: View {
     @ObservedObject var book: Notebook
     @Environment(\.dismiss) var dismiss
-    @State private var provider = "anthropic"
-    @State private var key = ""
     @State private var search = ""
-    @State private var feedback = ""
-    @State private var importing = false
     var body: some View {
         NavigationStack {
             List {
@@ -284,52 +316,72 @@ private struct ModelsView: View {
                         }.pickerStyle(.navigationLink).disabled(book.busy)
                     }
                 }
-                Section("Available models") {
-                    ForEach(book.models.filter { search.isEmpty || $0.id.localizedCaseInsensitiveContains(search) }) { choice in
-                        Button {
-                            book.select(choice); dismiss()
-                        } label: {
-                            HStack {
-                                VStack(alignment:.leading) {
-                                    Text(choice.name)
-                                    Text(choice.provider).font(.caption).foregroundStyle(.secondary)
+                if !book.models.isEmpty {
+                    Section("Available models") {
+                        ForEach(book.models.filter { search.isEmpty || $0.id.localizedCaseInsensitiveContains(search) }) { choice in
+                            Button {
+                                book.select(choice); dismiss()
+                            } label: {
+                                HStack {
+                                    VStack(alignment:.leading) {
+                                        Text(choice.name)
+                                        Text(choice.provider).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if book.model == choice { Image(systemName:"checkmark").accessibilityLabel("Selected") }
                                 }
-                                Spacer()
-                                if book.model == choice { Image(systemName:"checkmark").accessibilityLabel("Selected") }
-                            }
-                        }.disabled(book.busy).accessibilityIdentifier("model-" + choice.id)
+                            }.disabled(book.busy).accessibilityIdentifier("model-" + choice.id)
+                        }
                     }
                 }
-                Section {
-                    TextField("Pi provider ID",text:$provider).autocorrectionDisabled().textInputAutocapitalization(.never)
-                    SecureField("API key",text:$key).textInputAutocapitalization(.never)
-                    Button("Save API key") {
-                        do { try book.saveCredential(provider:provider.trimmingCharacters(in:.whitespaces),key:key); key = ""; feedback = "Pi is reloading its models." }
-                        catch { feedback = error.localizedDescription }
-                    }.disabled(!book.canConfigure || book.busy || provider.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || key.isEmpty)
-                    if !feedback.isEmpty { Text(feedback).foregroundStyle(.secondary) }
-                } header: { Text("Connect an API provider") } footer: {
-                    Text("Use a Pi provider ID such as anthropic, openai, google, or openrouter. The selected provider receives the conversation and tool results.")
+                NavigationLink {
+                    ProviderSettingsView(book:book)
+                } label: {
+                    Label(book.models.isEmpty ? "Connect a provider" : "Manage providers",systemImage:"key")
                 }
-                Section {
-                    Button("Import models.json",systemImage:"square.and.arrow.down") { importing = true }
-                        .disabled(!book.canConfigure || book.busy)
-                } footer: { Text("Use Pi’s models.json format for custom providers and compatible endpoints.") }
-            }.navigationTitle("Models").searchable(text:$search,prompt:"Search models")
+            }.navigationTitle("Models").navigationBarTitleDisplayMode(.inline)
+                .searchable(text:$search,prompt:"Search models")
                 .toolbar { Button("Done") { dismiss() } }
-                .fileImporter(isPresented:$importing, allowedContentTypes:[.json]) { result in
-                    do {
-                        let url = try result.get()
-                        let scoped = url.startAccessingSecurityScopedResource()
-                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                        let config = try Data(contentsOf:url)
-                        let json = try JSONSerialization.jsonObject(with:config) as? [String:Any]
-                        guard json?["providers"] is [String:Any] else { throw PocketError("Choose a Pi models.json file with a providers object.") }
-                        try config.write(to:book.rpc.workspace.state.appendingPathComponent("models.json"),options:[.atomic,.completeFileProtection])
-                        book.reloadConfiguration()
-                        feedback = "Pi is reloading its models."
-                    } catch { feedback = error.localizedDescription }
-                }
         }
+    }
+}
+
+private struct ProviderSettingsView: View {
+    @ObservedObject var book: Notebook
+    @State private var provider = "anthropic"
+    @State private var key = ""
+    @State private var feedback = ""
+    @State private var importing = false
+    var body: some View {
+        Form {
+            Section {
+                TextField("Pi provider ID",text:$provider).autocorrectionDisabled().textInputAutocapitalization(.never)
+                SecureField("API key",text:$key).textInputAutocapitalization(.never)
+                Button("Save API key") {
+                    do { try book.saveCredential(provider:provider.trimmingCharacters(in:.whitespaces),key:key); key = ""; feedback = "Pi is reloading its models." }
+                    catch { feedback = error.localizedDescription }
+                }.disabled(!book.canConfigure || book.busy || provider.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || key.isEmpty)
+                if !feedback.isEmpty { Text(feedback).foregroundStyle(.secondary) }
+            } header: { Text("Connect an API provider") } footer: {
+                Text("Use a Pi provider ID such as anthropic, openai, google, or openrouter. The selected provider receives the conversation and tool results.")
+            }
+            Section {
+                Button("Import models.json",systemImage:"square.and.arrow.down") { importing = true }
+                    .disabled(!book.canConfigure || book.busy)
+            } footer: { Text("Use Pi’s models.json format for custom providers and compatible endpoints.") }
+        }.navigationTitle("Providers").navigationBarTitleDisplayMode(.inline)
+            .fileImporter(isPresented:$importing, allowedContentTypes:[.json]) { result in
+                do {
+                    let url = try result.get()
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let config = try Data(contentsOf:url)
+                    let json = try JSONSerialization.jsonObject(with:config) as? [String:Any]
+                    guard json?["providers"] is [String:Any] else { throw PocketError("Choose a Pi models.json file with a providers object.") }
+                    try config.write(to:book.rpc.workspace.state.appendingPathComponent("models.json"),options:[.atomic,.completeFileProtection])
+                    book.reloadConfiguration()
+                    feedback = "Pi is reloading its models."
+                } catch { if (error as NSError).code != NSUserCancelledError { feedback = error.localizedDescription } }
+            }
     }
 }
