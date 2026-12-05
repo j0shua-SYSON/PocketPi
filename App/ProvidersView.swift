@@ -108,11 +108,13 @@ private struct ProviderModelsView:View {
         let rows = query.isEmpty ? (showMore ? more : first) : items.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.model.localizedCaseInsensitiveContains(query) }
         let dates = ProviderLibrary.releases[provider] ?? []
         return List {
+            Section {
+                ForEach(rows) { item in row(item,date:dates.first(where:{ $0.id == item.model })?.date) }
+            } header: {
+                if !dates.isEmpty && !showMore && query.isEmpty { Text("Recent releases") }
+            }
             if !showMore && query.isEmpty, let active, !featured.contains(active.id) {
                 Section("Selected") { row(active,date:nil) }
-            }
-            ForEach(rows) { item in
-                row(item,date:dates.first(where:{ $0.id == item.model })?.date)
             }
             if !showMore && !more.isEmpty && query.isEmpty {
                 NavigationLink(value:ProviderRoute.more(provider)) {

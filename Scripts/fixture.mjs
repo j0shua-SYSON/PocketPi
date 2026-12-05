@@ -18,7 +18,7 @@ export async function startFixture() {
     if (req.method === "GET") {
       const address = new URL(req.url,"http://localhost");
       if (address.pathname === "/search") {
-        assert.equal(address.searchParams.get("q"),"PocketPi native search");
+        assert(["PocketPi native search","PocketPi search sources"].includes(address.searchParams.get("q")));
         assert.equal(address.searchParams.get("format"),"json");
         res.writeHead(200,{"Content-Type":"application/json"});
         res.end(JSON.stringify({results:[{title:"Search proof",url:"https://example.org/search-proof",content:"Native search reached its endpoint."}]}));
@@ -47,9 +47,13 @@ export async function startFixture() {
       answer = JSON.stringify(latest.content).includes("Caption proof") ? "Caption and photo received." : "Photo received.";
     } else if (JSON.stringify(latest.content).includes("Search the index")) {
       assert(body.tools.some(t=>t.function.name==="web_search"));
-      const reply = history.slice(history.lastIndexOf(latest)+1).find(m=>m.role==="tool");
-      if (!reply) { call = {id:"search1",name:"web_search",args:{query:"PocketPi native search",count:3}}; }
-      else { assert.equal(JSON.parse(reply.content).results[0].title,"Search proof"); answer = "Native search verified."; }
+      const replies = history.slice(history.lastIndexOf(latest)+1).filter(m=>m.role==="tool");
+      if (replies.length < 2) {
+        call = {id:"search"+(replies.length+1),name:"web_search",args:{query:replies.length ? "PocketPi search sources" : "PocketPi native search",count:3}};
+      } else {
+        assert(replies.every(reply=>JSON.parse(reply.content).results[0].title==="Search proof"));
+        answer = "Native search verified.";
+      }
     } else if (JSON.stringify(latest.content).includes("Model identity")) {
       answer = "Serving " + body.model;
     } else if (browserTask) {

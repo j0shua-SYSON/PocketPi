@@ -39,6 +39,11 @@ enum Destination: String, CaseIterable {
 }
 
 private struct ConversationView: View {
+    private struct SavedDraft {
+        var text = ""
+        var photo:Data?
+        var shell = false
+    }
     @ObservedObject var book: Notebook
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var widthClass
@@ -51,6 +56,7 @@ private struct ConversationView: View {
     @State private var visibility: NavigationSplitViewVisibility = .all
     @ScaledMetric(relativeTo:.body) private var readingWidth: CGFloat = 680
     @State private var draft = ""
+    @State private var drafts:[String:SavedDraft] = [:]
     @State private var showModels = false
     @State private var showSettings = false
     @State private var followsTail = true
@@ -120,6 +126,9 @@ private struct ConversationView: View {
         }
         .onChange(of:scenePhase) { if scenePhase == .active { book.background.resume() } }
         .onChange(of:destination) { if destination != .chat { writing = false } }
+        .onChange(of:book.openingSession?.id) { previous,next in
+            if next == nil, let previous, let actual = book.sessionPath, previous != actual { restoreDraft(for:actual) }
+        }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
         .sheet(isPresented:$showPhoto) {
             PhotoPicker { provider in
@@ -178,7 +187,9 @@ private struct ConversationView: View {
             column = .detail
             compactChatOpen = true
             if session.id != (book.openingSession?.id ?? book.sessionPath) {
-                writing = false; photoData = nil; shell = false
+                saveDraft()
+                writing = false
+                restoreDraft(for:session.id)
                 book.openSession(session)
             }
         },newChat:newChat,settings:{ showSettings = true },showsDestinations:widthClass == .regular)
@@ -203,12 +214,12 @@ private struct ConversationView: View {
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment:.leading,spacing:22) {
+                        LazyVStack(alignment:.leading,spacing:8) {
                             ForEach(book.lines) { line in
                                 TranscriptLine(line:line) { url in
                                     do { try book.browser.navigate(url.absoluteString); destination = .browser }
                                     catch { book.problem = error.localizedDescription }
-                                }
+                                }.padding(.vertical,line.kind == .activity || line.kind == .shell ? 0 : 5)
                             }
                             ForEach(book.pending) { prompt in
                                 VStack(alignment:.trailing,spacing:5) {
@@ -241,16 +252,36 @@ private struct ConversationView: View {
                         guard destination == .chat, followsTail else { return }
                         withAnimation(reduceMotion ? nil : .easeOut(duration:0.2)) { proxy.scrollTo("bottom",anchor:.bottom) }
                     }
+                    .overlay(alignment:.bottom) {
+                        if !followsTail {
+                            Button {
+                                followsTail = true
+                                withAnimation(reduceMotion ? nil : .easeOut(duration:0.2)) { proxy.scrollTo("bottom",anchor:.bottom) }
+                            } label: {
+                                Image(systemName:"arrow.down").font(.body.weight(.semibold)).frame(width:44,height:44)
+                                    .background(.regularMaterial,in:Circle())
+                            }.buttonStyle(.plain).accessibilityLabel("Jump to latest message").padding(.bottom,4)
+                        }
+                    }
                 }.id(book.transcriptIdentity).onChange(of:book.transcriptIdentity) { followsTail = true }
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
         .background(colorScheme == .dark && contrast == .standard ? Color(white:0.10) : Color(uiColor:.systemBackground))
-        .safeAreaInset(edge:.bottom) { composer }
+        .safeAreaInset(edge:.bottom) { composer.disabled(book.openingSession != nil) }
         .toolbar(writing || widthClass == .regular ? .hidden : .visible, for:.tabBar)
     }
     private func newChat() {
+        saveDraft()
         book.send("new_session"); destination = .chat; column = .detail; draft = ""; shell = false
         compactChatOpen = true; writing = false; photoData = nil
+    }
+    private func saveDraft() {
+        guard let id = book.openingSession?.id ?? book.sessionPath else { return }
+        drafts[id] = draft.isEmpty && photoData == nil ? nil : SavedDraft(text:draft,photo:photoData,shell:shell)
+    }
+    private func restoreDraft(for id:String) {
+        let saved = drafts[id] ?? SavedDraft()
+        draft = saved.text; photoData = saved.photo; shell = saved.shell
     }
     private var actions: some View {
         Menu {

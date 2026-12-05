@@ -123,6 +123,17 @@ final class PocketPiTests: XCTestCase {
         composer.tap(); composer.typeText("Search the index.")
         app.buttons["Send message"].tap()
         XCTAssertTrue(app.staticTexts["Native search verified."].waitForExistence(timeout:90),app.debugDescription)
+        let searchActivity = app.buttons["tool-web_search"].firstMatch
+        XCTAssertEqual(searchActivity.value as? String,"Collapsed")
+        XCTAssertFalse(app.buttons["activity-step-search1"].exists)
+        searchActivity.tap()
+        let firstQuery = app.buttons["activity-step-search1"].firstMatch
+        XCTAssertTrue(firstQuery.waitForExistence(timeout:5))
+        XCTAssertTrue(app.buttons["activity-step-search2"].exists)
+        firstQuery.tap()
+        XCTAssertTrue(app.staticTexts["Search proof"].firstMatch.waitForExistence(timeout:5))
+        capture(app,"Search activity")
+        searchActivity.tap()
         app.buttons["Browser"].firstMatch.tap()
         XCTAssertTrue(app.webViews.staticTexts["Browser proof"].firstMatch.waitForExistence(timeout:8),app.debugDescription)
         app.buttons["Chat"].firstMatch.tap()
