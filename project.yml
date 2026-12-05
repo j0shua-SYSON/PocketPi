@@ -1,0 +1,53 @@
+name: PocketPi
+options:
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+targets:
+  PocketPi:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - path: work/runtime/tools/fakefs.c
+      - path: work/resources
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.j0shua-SYSON.PocketPi
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        SWIFT_OBJC_BRIDGING_HEADER: App/Guest.h
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/work/runtime $(SRCROOT)/work/runtime/deps/libarchive/libarchive"
+        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) GUEST_ARM64=1 _DARWIN_C_SOURCE=1"
+        LIBRARY_SEARCH_PATHS: "$(SRCROOT)/work/lib-$(PLATFORM_NAME)"
+        OTHER_LDFLAGS: "$(inherited) -lish -lish_emu -lfakefs -larchive -lsqlite3 -lbz2 -lz -liconv -lresolv"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  PocketPiTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: PocketPi
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.j0shua-SYSON.PocketPi.Tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  PocketPi:
+    build:
+      targets:
+        PocketPi: all
+    test:
+      targets: [PocketPiTests]

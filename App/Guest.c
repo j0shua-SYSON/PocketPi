@@ -1,0 +1,107 @@
+#include "Guest.h"
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <resolv.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "kernel/calls.h"
+#include "kernel/init.h"
+#include "fs/devices.h"
+#include "fs/real.h"
+#include "tools/fakefs.h"
+
+extern int do_wait(int, pid_t_, struct siginfo_ *, struct rusage_ *, int);
+static struct task *init_task;
+
+int pp_import(const char *archive, const char *destination, char *message, int size) {
+    struct fakefsify_error error = {0};
+    if (fakefs_import(archive, destination, &error, (struct progress){0})) return 0;
+    snprintf(message, size, "%s", error.message ? error.message : "Guest installation failed");
+    free(error.message);
+    return -1;
+}
+
+static void configure_dns(void) {
+    struct __res_state resolver = {0};
+    if (res_ninit(&resolver) != 0) return;
+    union res_sockaddr_union servers[NI_MAXSERV];
+    int count = res_getservers(&resolver, servers, NI_MAXSERV);
+    struct fd *file = generic_open("/etc/resolv.conf", O_WRONLY_ | O_CREAT_ | O_TRUNC_, 0644);
+    if (!IS_ERR(file)) {
+        for (int i = 0; i < count; i++) {
+            char host[NI_MAXHOST], line[NI_MAXHOST + 16];
+            struct sockaddr *addr = (struct sockaddr *)&servers[i];
+            if (getnameinfo(addr, addr->sa_len, host, sizeof(host), NULL, 0, NI_NUMERICHOST) == 0) {
+                int n = snprintf(line, sizeof(line), "nameserver %s\n", host);
+                file->ops->write(file, line, n);
+            }
+        }
+        fd_close(file);
+    }
+    res_ndestroy(&resolver);
+}
+
+int pp_boot(const char *root, const char *workspace, const char *state, const char *bridge) {
+    int err = mount_root(&fakefs, root);
+    if (!err) err = become_first_process();
+    if (!err) err = do_mount(&procfs, "proc", "/proc", "", 0);
+    if (!err) {
+        generic_mkdirat(AT_PWD, "/dev/shm", 01777);
+        const char *nodes[] = {"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"};
+        int minors[] = {3, 5, 8, 9};
+        for (size_t i=0; i<4; i++) generic_mknodat(AT_PWD, nodes[i], S_IFCHR | 0666, dev_make(MEM_MAJOR, minors[i]));
+        const char *points[] = {"/workspace","/state","/bridge"};
+        const char *sources[] = {workspace,state,bridge};
+        for (size_t i=0; i<3 && !err; i++) {
+            generic_mkdirat(AT_PWD, points[i], 0755);
+            err = do_mount(&realfs, sources[i], points[i], "", 0);
+        }
+    }
+    if (!err) { configure_dns(); init_task = current; }
+    current = NULL;
+    return err;
+}
+
+static int install_pipe(int source, int slot) {
+    int copy = dup(source);
+    if (copy < 0) return _EBADF;
+    struct fd *fd = adhoc_fd_create(&realfs_fdops);
+    if (!fd) { close(copy); return _ENOMEM; }
+    fd->real_fd = copy;
+    fd->stat.mode = S_IFIFO | 0600;
+    fd->flags = slot == 0 ? O_RDONLY_ : O_WRONLY_;
+    return f_install(fd, 0) == slot ? 0 : _EBADF;
+}
+
+int pp_start(int input, int output, int error) {
+    if (!init_task) return _EINVAL;
+    current = init_task;
+    int err = become_new_init_child();
+    if (err < 0) { current = NULL; return err; }
+    struct task *child = current;
+    int pid = child->pid;
+    const int descriptors[] = {input, output, error};
+    for (int i=0; i<3 && !err; i++) err = install_pipe(descriptors[i], i);
+    static const char argv[] = "sh\0-c\0cd /workspace && exec /usr/local/bin/pi --mode rpc --offline "
+        "-e /opt/pi/foundation.mjs --provider apple --model system --session-dir /state/sessions --continue\0";
+    static const char env[] = "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0HOME=/root\0"
+        "PI_CODING_AGENT_DIR=/state\0PI_OFFLINE=1\0DO_NOT_TRACK=1\0TMPDIR=/tmp\0"
+        "BUN_JSC_useJIT=0\0BUN_JSC_numberOfGCMarkers=1\0BUN_JSC_useConcurrentGC=0\0"
+        "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0\0";
+    if (!err) err = do_execve("/bin/sh", 3, argv, env);
+    if (!err) err = task_start(child);
+    if (err < 0) task_discard_unstarted(child);
+    current = NULL;
+    return err < 0 ? err : pid;
+}
+
+int pp_wait(int pid) {
+    current = init_task;
+    struct siginfo_ info = {0};
+    int err;
+    do { err = do_wait(1, pid, &info, NULL, 4); } while (err == _EINTR);
+    current = NULL;
+    return err < 0 ? err : info.child.status;
+}

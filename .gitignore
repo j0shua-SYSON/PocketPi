@@ -1,0 +1,6 @@
+/ios-linuxkit/
+/work/
+/node_modules/
+.DS_Store
+xcuserdata/
+/PocketPi.xcodeproj/

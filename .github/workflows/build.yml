@@ -1,0 +1,63 @@
+name: Build PocketPi
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vdso:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash Scripts/vdso.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: bash Scripts/guest.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-inputs
+          path: |
+            work/libvdso.so.elf
+            work/resources/root.tar.gz
+          retention-days: 1
+  ios:
+    needs: vdso
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest-inputs
+          path: work
+      - name: Select Xcode 26
+        run: |
+          selected=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          test -d "$selected/Contents/Developer"
+          echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Prepare pinned dependencies and test Pi
+        run: bash Scripts/prepare.sh
+      - name: Build device runtime
+        run: bash Scripts/build-runtime.sh iphoneos
+      - name: Build simulator runtime
+        run: bash Scripts/build-runtime.sh iphonesimulator
+      - name: Build unsigned PocketPi IPA
+        run: bash Scripts/app.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketPi-unsigned
+          path: work/PocketPi-unsigned.ipa
+          if-no-files-found: error
+      - name: Exercise Pi on iPad
+        run: bash Scripts/simulator.sh iPad
+      - name: Exercise Pi on iPhone
+        run: bash Scripts/simulator.sh iPhone
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-diagnostics
+          path: work/*.xcresult
+          retention-days: 3

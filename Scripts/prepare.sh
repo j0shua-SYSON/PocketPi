@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source Scripts/pins.sh
+mkdir -p work/{tmp,cache,resources}
+export TMPDIR="$PWD/work/tmp" PIP_CACHE_DIR="$PWD/work/cache/pip"
+if [[ ! -d work/linuxkit/.git ]]; then
+  git init -q work/linuxkit
+  git -C work/linuxkit fetch -q --depth 1 https://github.com/rcarmo/ios-linuxkit.git "$linuxkit_revision"
+  git -C work/linuxkit checkout -q --detach FETCH_HEAD
+fi
+[[ $(git -C work/linuxkit rev-parse HEAD) == "$linuxkit_revision" ]]
+python3 -m venv work/venv
+work/venv/bin/pip install --disable-pip-version-check meson==1.7.2 ninja==1.11.1.4
+cp work/linuxkit/LICENSE.IOS work/resources/
+cp work/linuxkit/LICENSE.md work/resources/LinuxKit-license.txt
+curl -fLsS --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip -o work/xcodegen.zip
+echo 'a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  work/xcodegen.zip' | shasum -a 256 -c -
+unzip -oq work/xcodegen.zip -d work/tools

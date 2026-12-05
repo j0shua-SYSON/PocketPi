@@ -1,0 +1,14 @@
+"""Supply the separately built AArch64 Linux VDSO to the Apple cross build."""
+from pathlib import Path
+import subprocess
+root = Path("work/runtime")
+if not root.exists():
+    subprocess.run(["git", "clone", "--quiet", "--local", "work/linuxkit", str(root)], check=True)
+subprocess.run(["git", "-C", str(root), "submodule", "update", "--init", "--depth", "1", "deps/libarchive"], check=True)
+vdso = Path("work/libvdso.so.elf").resolve()
+if vdso.read_bytes()[:4] != b"\x7fELF":
+    raise ValueError("Missing guest VDSO")
+(root / "vdso/arm64/meson.build").write_text(
+    "vdso = custom_target('guest-vdso', input: '" + str(vdso) + "', "
+    "output: 'libvdso.so.elf', command: ['cp', '@INPUT@', '@OUTPUT@'])\n"
+)
