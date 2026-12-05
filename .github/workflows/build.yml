@@ -5,9 +5,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: pocketpi-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
   vdso:
     runs-on: ubuntu-24.04
@@ -28,6 +25,14 @@ jobs:
           retention-days: 1
   ios:
     needs: vdso
+    name: Build and test on ${{ matrix.family }}
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iPad, iPhone]
+    concurrency:
+      group: pocketpi-${{ github.ref }}-${{ matrix.family }}
+      cancel-in-progress: true
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -44,32 +49,37 @@ jobs:
       - name: Prepare pinned dependencies and test Pi
         run: bash Scripts/prepare.sh
       - name: Build device runtime
+        if: matrix.family == 'iPad'
         run: bash Scripts/build-runtime.sh iphoneos
       - name: Build simulator runtime
         run: bash Scripts/build-runtime.sh iphonesimulator
+      - name: Generate the Xcode project
+        run: bash Scripts/project.sh
       - name: Build unsigned PocketPi IPA
+        if: matrix.family == 'iPad'
         run: bash Scripts/app.sh
       - uses: actions/upload-artifact@v4
+        if: matrix.family == 'iPad'
         with:
           name: PocketPi-unsigned
           path: work/PocketPi-unsigned.ipa
           if-no-files-found: error
       - name: Export system icon appearances
+        if: matrix.family == 'iPad'
         run: bash Scripts/icon-previews.sh
       - uses: actions/upload-artifact@v4
+        if: matrix.family == 'iPad'
         with:
           name: PocketPi-icon-renditions
           path: |
             work/icon-renditions.json
             work/icon-previews/
-      - name: Exercise Pi on iPad
-        run: bash Scripts/simulator.sh iPad
-      - name: Exercise Pi on iPhone
-        run: bash Scripts/simulator.sh iPhone
+      - name: Exercise upstream Pi
+        run: bash Scripts/simulator.sh "${{ matrix.family }}"
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: simulator-diagnostics
+          name: ${{ matrix.family }}-diagnostics
           path: |
             work/*.xcresult
             work/*-failure.png
