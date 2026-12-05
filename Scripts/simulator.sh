@@ -15,6 +15,12 @@ bundle=io.github.j0shua-SYSON.PocketPi
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 state="$data/Library/Application Support/Pi"
 mkdir -p "$state"
+node Scripts/fixture.mjs "$state/models.json" &
+fixture=$!
+trap 'kill "$fixture" 2>/dev/null || true' EXIT
+for _ in {1..20}; do [[ -s "$state/models.json" ]] && break; sleep 0.25; done
+test -s "$state/models.json"
+echo '{"fixture":{"type":"api_key","key":"test-only"}}' > "$state/auth.json"
 cp Scripts/trace-start.mjs "$state/trace.mjs"
 launch=$(SIMCTL_CHILD_POCKETPI_TRACE_START=1 xcrun simctl launch --stderr="$log" "$device" "$bundle")
 pid=$(echo "$launch" | awk '/: [0-9]+$/ {print $NF}' | tail -1)

@@ -58,6 +58,7 @@ final class Notebook: ObservableObject {
     @Published var model: ModelChoice?
     @Published var sessions = [SavedSession]()
     @Published var sessionPath: String?
+    @Published var canConfigure = false
     @Published var ready = false
     @Published var busy = false
     @Published var draftReply = ""
@@ -72,6 +73,7 @@ final class Notebook: ObservableObject {
         guard !started else { return }
         started = true
         rpc.status = { [weak self] phase in DispatchQueue.main.async { self?.status = phase } }
+        rpc.configurable = { [weak self] in DispatchQueue.main.async { self?.canConfigure = true } }
         rpc.record = { [weak self] item in DispatchQueue.main.async { self?.receive(item) } }
         rpc.failed = { [weak self] error in DispatchQueue.main.async {
             self?.ready = false; self?.busy = false; self?.status = "Pi stopped"; self?.problem = error
@@ -104,7 +106,15 @@ final class Notebook: ObservableObject {
         }
         auth[provider] = ["type":"api_key", "key":key]
         try JSONSerialization.data(withJSONObject:auth).write(to:url, options:[.atomic,.completeFileProtection])
-        send("prompt", ["message":"/pocketpi-refresh"])
+        reloadConfiguration()
+    }
+    func reloadConfiguration() {
+        ready = false
+        canConfigure = false
+        restoreModel = true
+        problem = nil
+        status = "Loading Pi providers…"
+        rpc.reload()
     }
     func refreshSessions() {
         let dir = rpc.workspace.state.appendingPathComponent("sessions")
@@ -137,6 +147,7 @@ final class Notebook: ObservableObject {
                 if !ready { FileHandle.standardError.write(Data("PocketPi received Pi RPC state\n".utf8)) }
                 #endif
                 ready = true
+                canConfigure = true
                 model = (data["model"] as? [String:Any]).flatMap(ModelChoice.init)
                 busy = data["isStreaming"] as? Bool ?? false
                 sessionPath = data["sessionFile"] as? String

@@ -35,7 +35,7 @@ struct PocketView: View {
                             ContentUnavailableView {
                                 Label(book.ready ? "Ask Pi" : book.status, systemImage:"terminal")
                             } description: {
-                                Text(book.ready ? "Work with files in On My iPhone or On My iPad → PocketPi." : "Opening your local Linux workspace.")
+                                Text(book.ready ? "Work with files in On My iPhone or On My iPad → PocketPi." : (book.canConfigure ? "Open Models to add a Pi provider or import models.json." : "Opening your local Linux workspace."))
                             }
                         }
                         ForEach(book.lines) { line in
@@ -144,14 +144,14 @@ private struct ModelsView: View {
                     Button("Save API key") {
                         do { try book.saveCredential(provider:provider.trimmingCharacters(in:.whitespaces),key:key); key = ""; feedback = "Pi is reloading its models." }
                         catch { feedback = error.localizedDescription }
-                    }.disabled(!book.ready || book.busy || provider.isEmpty || key.isEmpty)
+                    }.disabled(!book.canConfigure || book.busy || provider.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || key.isEmpty)
                     if !feedback.isEmpty { Text(feedback).foregroundStyle(.secondary) }
                 } header: { Text("Connect an API provider") } footer: {
-                    Text("Use a Pi provider ID such as anthropic, openai, google, or openrouter. API models receive the conversation and tool results. Apple Foundation Models runs on this device.")
+                    Text("Use a Pi provider ID such as anthropic, openai, google, or openrouter. The selected provider receives the conversation and tool results.")
                 }
                 Section {
                     Button("Import models.json",systemImage:"square.and.arrow.down") { importing = true }
-                        .disabled(!book.ready || book.busy)
+                        .disabled(!book.canConfigure || book.busy)
                 } footer: { Text("Use Pi’s models.json format for custom providers and compatible endpoints.") }
             }.navigationTitle("Models").searchable(text:$search)
                 .toolbar { Button("Done") { dismiss() } }
@@ -164,7 +164,7 @@ private struct ModelsView: View {
                         let json = try JSONSerialization.jsonObject(with:config) as? [String:Any]
                         guard json?["providers"] is [String:Any] else { throw PocketError("Choose a Pi models.json file with a providers object.") }
                         try config.write(to:book.rpc.workspace.state.appendingPathComponent("models.json"),options:[.atomic,.completeFileProtection])
-                        book.send("prompt",["message":"/pocketpi-refresh"])
+                        book.reloadConfiguration()
                         feedback = "Pi is reloading its models."
                     } catch { feedback = error.localizedDescription }
                 }

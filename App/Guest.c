@@ -46,7 +46,7 @@ static void configure_dns(void) {
     res_ndestroy(&resolver);
 }
 
-int pp_boot(const char *root, const char *workspace, const char *state, const char *bridge) {
+int pp_boot(const char *root, const char *workspace, const char *state) {
     // The Linux UTS field is 65 bytes. Darwin host names can be longer.
     uname_hostname_override = "pocketpi";
     int err = mount_root(&fakefs, root);
@@ -57,9 +57,9 @@ int pp_boot(const char *root, const char *workspace, const char *state, const ch
         const char *nodes[] = {"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"};
         int minors[] = {3, 5, 8, 9};
         for (size_t i=0; i<4; i++) generic_mknodat(AT_PWD, nodes[i], S_IFCHR | 0666, dev_make(MEM_MAJOR, minors[i]));
-        const char *points[] = {"/workspace","/state","/bridge"};
-        const char *sources[] = {workspace,state,bridge};
-        for (size_t i=0; i<3 && !err; i++) {
+        const char *points[] = {"/workspace","/state"};
+        const char *sources[] = {workspace,state};
+        for (size_t i=0; i<2 && !err; i++) {
             generic_mkdirat(AT_PWD, points[i], 0755);
             err = do_mount(&realfs, sources[i], points[i], "", 0);
         }
@@ -90,7 +90,7 @@ int pp_start(int input, int output, int error) {
     const int descriptors[] = {input, output, error};
     for (int i=0; i<3 && !err; i++) err = install_pipe(descriptors[i], i);
     static const char argv[] = "sh\0-c\0cd /workspace && exec /usr/local/bin/pi --mode rpc --offline "
-        "-e /opt/pi/foundation.mjs --provider apple --model system --session-dir /state/sessions --continue\0";
+        "--session-dir /state/sessions --continue\0";
     static const char env[] = "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0HOME=/root\0"
         "PI_CODING_AGENT_DIR=/state\0PI_OFFLINE=1\0DO_NOT_TRACK=1\0TMPDIR=/tmp\0"
         "BUN_JSC_useJIT=0\0BUN_JSC_numberOfGCMarkers=1\0BUN_JSC_useConcurrentGC=0\0"
@@ -100,7 +100,7 @@ int pp_start(int input, int output, int error) {
     if (getenv("POCKETPI_TRACE_START")) {
         arguments = "sh\0-c\0cd /workspace && exec /usr/local/bin/bun --preload /state/trace.mjs "
             "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
-            "-e /opt/pi/foundation.mjs --provider apple --model system --session-dir /state/sessions --continue "
+            "--session-dir /state/sessions --continue "
             "2>/state/guest-stderr.log\0";
     }
 #endif

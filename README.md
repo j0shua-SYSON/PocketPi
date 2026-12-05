@@ -1,10 +1,10 @@
 # PocketPi
 
-PocketPi runs the upstream Pi coding agent on iPhone and iPad. Its SwiftUI client talks to Pi’s JSONL RPC interface over pipes. Pi owns the agent loop, tools, provider catalog, sessions, skills, extensions, compaction and steering. Bun and Pi run inside the app’s ARM64 Linux guest. The Apple Foundation Models integration is a Pi provider extension.
+PocketPi runs the upstream Pi coding agent on iPhone and iPad. Its SwiftUI client talks to Pi’s JSONL RPC interface over pipes. Pi owns the agent loop, tools, provider catalog, sessions, skills, extensions, compaction and steering. Bun and Pi run inside the app’s ARM64 Linux guest.
 
 ## Use
 
-Open **Models** to select Apple Foundation Models or enter an API key for a Pi provider. Foundation Models requires an eligible iOS or iPadOS 26 device with Apple Intelligence enabled and its system model downloaded. API models send prompts and tool results to the selected service. The agent, files and session history live on the device. Pi starts with its offline flag to suppress startup downloads.
+On first launch, open **Models** and enter an API key for a Pi provider, or import a Pi model configuration. PocketPi starts Pi with that configuration and lists the models Pi makes available. API models send prompts and tool results to the selected service. The agent, files and session history live on the device. Pi starts with its offline flag to suppress startup downloads.
 
 The workspace appears in **Files → On My iPhone/iPad → PocketPi**. Pi’s read, write, edit and shell tools work in that folder. Choose **Shell command** in the conversation toolbar to run a command through Pi. Sending a message during a turn steers the agent, and Stop sends Pi’s abort command. The iPad sidebar lists saved Pi sessions. The compact layout exposes the same list through navigation.
 

@@ -1,73 +1,96 @@
 import Foundation
 import OSLog
 
-// Pi owns the agent session. Read complete UTF-8 JSONL records off the UI thread.
 final class RPC {
     let workspace = Workspace()
-    private let writer = DispatchQueue(label: "PocketPi.Input")
+    private let control = DispatchQueue(label: "PocketPi.Session", qos: .userInitiated)
+    private var booted = false
+    private var running = false
+    private var restart = false
     private var input: FileHandle?
-    private var watch: DispatchSourceFileSystemObject?
-    private var active = Set<URL>()
-    private let modelQueue = DispatchQueue(label: "PocketPi.Models")
     var record: ([String: Any]) -> Void = { _ in }
     var failed: (String) -> Void = { _ in }
     var status: (String) -> Void = { _ in }
-    private let log = Logger(subsystem:"io.github.j0shua-SYSON.PocketPi", category:"Startup")
+    var configurable: () -> Void = {}
+    private let log = Logger(subsystem: "io.github.j0shua-SYSON.PocketPi", category: "Startup")
 
-    func launch() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                try self.workspace.boot { phase in
-                    self.log.notice("\(phase, privacy:.public)")
-                    #if DEBUG && targetEnvironment(simulator)
-                    FileHandle.standardError.write(Data((phase + "\n").utf8))
-                    #endif
-                    self.status(phase)
-                }
-                try self.watchModelRequests()
-                self.status("Loading Pi…")
-                let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
-                let pid = pp_start(stdin.fileHandleForReading.fileDescriptor, stdout.fileHandleForWriting.fileDescriptor,
-                                   stderr.fileHandleForWriting.fileDescriptor)
-                guard pid > 0 else { throw PocketError("Pi failed to launch (\(pid)).") }
-                self.log.notice("Started Pi guest process \(pid)")
-                #if DEBUG && targetEnvironment(simulator)
-                FileHandle.standardError.write(Data("Started guest PID \(pid)\n".utf8))
-                #endif
-                try stdin.fileHandleForReading.close()
-                try stdout.fileHandleForWriting.close()
-                try stderr.fileHandleForWriting.close()
-                self.writer.sync { self.input = stdin.fileHandleForWriting }
-                self.readOutput(stdout.fileHandleForReading)
-                let diagnostics = stderr.fileHandleForReading
-                DispatchQueue.global().async {
-                    var tail = Data()
-                    while true {
-                        let chunk = diagnostics.availableData
-                        if chunk.isEmpty { break }
-                        tail.append(chunk)
-                        tail = Data(tail.suffix(3000))
-                    }
-                    let status = pp_wait(pid)
-                    self.writer.async { self.input = nil }
-                    let reason = "Pi exited (wait status \(status)). " + String(decoding: tail, as: UTF8.self)
-                    #if DEBUG && targetEnvironment(simulator)
-                    FileHandle.standardError.write(Data(reason.utf8))
-                    #endif
-                    self.failed(reason)
-                }
-                self.send(["type":"get_state"])
-                self.send(["type":"get_messages"])
-                self.send(["type":"get_available_models"])
-            } catch {
-                self.log.error("Pi startup failed: \(error.localizedDescription, privacy:.public)")
-                #if DEBUG && targetEnvironment(simulator)
-                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
-                #endif
-                self.failed(error.localizedDescription)
+    func launch() { control.async { self.startIfConfigured() } }
+
+    func reload() {
+        control.async {
+            if self.running {
+                self.restart = true
+                // EOF asks upstream Pi to flush the session and exit its RPC loop.
+                try? self.input?.close()
+                self.input = nil
+            } else {
+                self.startIfConfigured()
             }
         }
     }
+
+    private func startIfConfigured() {
+        guard !running else { return }
+        do {
+            if !booted {
+                try workspace.boot { phase in
+                    self.log.notice("\(phase, privacy: .public)")
+                    self.status(phase)
+                }
+                booted = true
+            }
+            guard workspace.hasConfiguration else {
+                status("Connect a Pi provider")
+                configurable()
+                return
+            }
+            status("Loading Pi…")
+            let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
+            let pid = pp_start(stdin.fileHandleForReading.fileDescriptor, stdout.fileHandleForWriting.fileDescriptor,
+                               stderr.fileHandleForWriting.fileDescriptor)
+            guard pid > 0 else { throw PocketError("Pi failed to launch (\(pid)).") }
+            running = true
+            try? stdin.fileHandleForReading.close()
+            try? stdout.fileHandleForWriting.close()
+            try? stderr.fileHandleForWriting.close()
+            input = stdin.fileHandleForWriting
+            readOutput(stdout.fileHandleForReading)
+            let diagnostics = stderr.fileHandleForReading
+            DispatchQueue.global().async {
+                var tail = Data()
+                while true {
+                    let bytes = diagnostics.availableData
+                    if bytes.isEmpty { break }
+                    tail.append(bytes)
+                    tail = Data(tail.suffix(3000))
+                }
+                let waitStatus = pp_wait(pid)
+                let reason = "Pi exited (wait status \(waitStatus)). " + String(decoding: tail, as: UTF8.self)
+                self.control.async {
+                    self.running = false
+                    self.input = nil
+                    if self.restart {
+                        self.restart = false
+                        self.startIfConfigured()
+                    } else {
+                        self.reportFailure(reason)
+                    }
+                }
+            }
+            for type in ["get_state", "get_messages", "get_available_models"] { send(["type": type]) }
+        } catch {
+            reportFailure(error.localizedDescription)
+        }
+    }
+
+    private func reportFailure(_ reason: String) {
+        #if DEBUG && targetEnvironment(simulator)
+        FileHandle.standardError.write(Data((reason + "\n").utf8))
+        #endif
+        failed(reason)
+        if booted { configurable() }
+    }
+
     private func readOutput(_ pipe: FileHandle) {
         DispatchQueue.global(qos: .userInitiated).async {
             var pending = Data()
@@ -87,46 +110,13 @@ final class RPC {
         }
     }
     func send(_ value: [String: Any]) {
-        writer.async {
+        control.async {
             do {
                 guard let handle = self.input else { throw PocketError("Pi is still starting.") }
                 var data = try JSONSerialization.data(withJSONObject: value)
                 data.append(10)
                 try handle.write(contentsOf: data)
             } catch { self.failed(error.localizedDescription) }
-        }
-    }
-    private func watchModelRequests() throws {
-        let dir = workspace.bridge
-        for path in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
-            where UUID(uuidString: path.deletingPathExtension().lastPathComponent) != nil {
-            try FileManager.default.removeItem(at: path)
-        }
-        let fd = open(dir.path, O_EVTONLY)
-        guard fd >= 0 else { throw PocketError("The on-device model bridge could not open.") }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: modelQueue)
-        source.setCancelHandler { close(fd) }
-        source.setEventHandler { [weak self] in self?.scanRequests() }
-        watch = source
-        source.resume()
-    }
-    private func scanRequests() {
-        let files = (try? FileManager.default.contentsOfDirectory(at: workspace.bridge, includingPropertiesForKeys: nil)) ?? []
-        for file in files where file.pathExtension == "request" && !active.contains(file) {
-            let base = file.deletingPathExtension()
-            guard UUID(uuidString: base.lastPathComponent) != nil else { continue }
-            let reply = base.appendingPathExtension("reply")
-            guard !FileManager.default.fileExists(atPath: reply.path), let payload = try? Data(contentsOf: file) else { continue }
-            active.insert(file)
-            Task {
-                let answer = await LocalModel.respond(payload)
-                self.modelQueue.async {
-                    defer { self.active.remove(file) }
-                    guard FileManager.default.fileExists(atPath: file.path) else { return }
-                    do { try JSONEncoder().encode(answer).write(to: reply, options: .atomic) }
-                    catch { self.failed(error.localizedDescription) }
-                }
-            }
         }
     }
 }

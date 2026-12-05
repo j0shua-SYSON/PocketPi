@@ -11,10 +11,15 @@ struct Workspace {
     var documents: URL { files.urls(for: .documentDirectory, in: .userDomainMask)[0] }
     var support: URL { files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0] }
     var state: URL { support.appendingPathComponent("Pi") }
-    var bridge: URL { support.appendingPathComponent("Bridge") }
+    var hasConfiguration: Bool {
+        if files.fileExists(atPath: state.appendingPathComponent("models.json").path) { return true }
+        guard let data = try? Data(contentsOf: state.appendingPathComponent("auth.json")),
+              let auth = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return !auth.isEmpty
+    }
 
     func boot(progress: (String) -> Void) throws {
-        for directory in [support, documents, state, bridge] {
+        for directory in [support, documents, state] {
             try files.createDirectory(at: directory, withIntermediateDirectories: true)
         }
         let root = support.appendingPathComponent("Linux-1.0.2-v1")
@@ -32,7 +37,7 @@ struct Workspace {
             try files.moveItem(at: stage, to: root)
         }
         progress("Starting the Linux workspace…")
-        let status = pp_boot(root.appendingPathComponent("data").path, documents.path, state.path, bridge.path)
+        let status = pp_boot(root.appendingPathComponent("data").path, documents.path, state.path)
         if status != 0 { throw PocketError("Linux could not start (\(status)).") }
     }
 }
