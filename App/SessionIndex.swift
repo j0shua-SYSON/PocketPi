@@ -54,8 +54,8 @@ final class SessionIndex {
                   let record = try? JSONSerialization.jsonObject(with:line) as? [String:Any] else { continue }
             if record["type"] as? String == "session_info" {
                 entry.name = record["name"] as? String
-            } else if let message = record["message"] as? [String:Any], message["role"] as? String == "user",
-                      let prompt = Line(message)?.text {
+            } else if let message = record["message"] as? [String:Any], message["role"] as? String == "user" {
+                let prompt = Line.text(of:message)
                 let title = String(prompt.split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ").prefix(80))
                 guard !title.isEmpty else { continue }
                 if entry.firstPrompt == nil { entry.firstPrompt = title }

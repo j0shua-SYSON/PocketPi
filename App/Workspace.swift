@@ -12,7 +12,9 @@ struct Workspace {
     var support: URL { files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0] }
     var state: URL { support.appendingPathComponent("Pi") }
     var hasConfiguration: Bool {
-        if files.fileExists(atPath: state.appendingPathComponent("models.json").path) { return true }
+        if let data = try? Data(contentsOf:state.appendingPathComponent("models.json")),
+           let config = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
+           let providers = config["providers"] as? [String:Any], !providers.isEmpty { return true }
         guard let data = try? Data(contentsOf: state.appendingPathComponent("auth.json")),
               let auth = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
         return !auth.isEmpty
@@ -21,6 +23,12 @@ struct Workspace {
     func boot(progress: (String) -> Void) throws {
         for directory in [support, documents, state] {
             try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        try ProviderLibrary(state:state).recover()
+        let settings = PiSettingsFile(url:state.appendingPathComponent("settings.json"))
+        if PiSettingsFile.value("images.autoResize",in:try settings.read()) == nil {
+            // Photos from the composer are already encoded to the selected model's limits by ImageIO.
+            try settings.apply(["images.autoResize":false])
         }
         let root = support.appendingPathComponent("Linux-1.0.2-v3")
         if !files.fileExists(atPath: root.path) {

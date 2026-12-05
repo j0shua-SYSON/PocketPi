@@ -28,9 +28,15 @@ export async function startFixture() {
     assert(body.tools.some(tool => tool.function.name === "write"));
     requests++;
     const history = body.messages;
-    const browserTask = history.some(m => m.role === "user" && JSON.stringify(m.content).includes("Browse the fixture"));
-    let call, answer = "Finished.";
-    if (browserTask) {
+    const latest = history.findLast(m => m.role === "user");
+    const browserTask = JSON.stringify(latest.content).includes("Browse the fixture");
+    const image = Array.isArray(latest.content) && latest.content.find(part => part.type === "image_url");
+    let call, answer = "Finished.\n\n```swift\nlet proof = 42\n```";
+    if (image) {
+      const bytes = Buffer.from(image.image_url.url.split(",")[1],"base64");
+      assert(image.image_url.url.startsWith("data:image/jpeg;base64,") && bytes[0] === 255 && bytes[1] === 216 && bytes.length > 100);
+      answer = JSON.stringify(latest.content).includes("Caption proof") ? "Caption and photo received." : "Photo received.";
+    } else if (browserTask) {
       assert(body.tools.some(t => t.function.name === "browser"));
       const last = history.findLastIndex(m => m.role === "user");
       const results = history.slice(last+1).filter(m => m.role === "tool");
@@ -50,7 +56,7 @@ export async function startFixture() {
         call = {id:"web"+results.length,name:"browser",args};
       } else {
         assert(JSON.parse(results.at(-1).content).text.includes("Browser proof"));
-        answer = "Browser verified.";
+        answer = Array.from({length:18},(_,i) => "Browser step " + (i+1) + " completed.").join("\n\n") + "\n\nBrowser verified.";
       }
     } else if (!history.some(m => m.role === "tool")) {
       call = {id:"file1",name:"write",args:{path:"result.txt",content:"Pi wrote this."}};
@@ -68,7 +74,7 @@ export async function startFixture() {
   await once(endpoint,"listening");
   const customModels = JSON.stringify({providers:{fixture:{
     baseUrl:"http://127.0.0.1:" + endpoint.address().port + "/v1",api:"openai-completions",authHeader:true,
-    models:[{id:"offline-test",reasoning:false,input:["text"]}]}}});
+    models:[{id:"offline-test",reasoning:false,input:["text","image"]}]}}});
   return {endpoint, customModels, requests:() => requests};
 }
 

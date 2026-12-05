@@ -1,50 +1,32 @@
 import SwiftUI
 
-struct Line: Identifiable {
-    let id = UUID()
-    let title: String
-    let text: String
-    var code = false
-
-    init?(_ message: [String:Any]) {
-        let role = message["role"] as? String ?? ""
-        let blocks = message["content"] as? [[String:Any]] ?? []
-        let body = message["content"] as? String ?? blocks.compactMap { block -> String? in
-            if let text = block["text"] as? String { return text }
-            if block["type"] as? String == "image" { return "Photo attachment" }
-            if block["type"] as? String == "toolCall", let name = block["name"] as? String {
-                let args = block["arguments"] as? [String:Any] ?? [:]
-                return name + " " + ((args["command"] ?? args["path"]) as? String ?? "")
-            }
-            return nil
-        }.joined(separator:"\n")
-        switch role {
-        case "user": title = "You"
-        case "assistant": title = "Pi"
-        case "toolResult": title = message["toolName"] as? String ?? "Tool"; code = true
-        case "bashExecution": title = "Shell"; code = true
-        default: return nil
-        }
-        text = message["errorMessage"] as? String ?? message["output"] as? String ?? body
-        if text.isEmpty { return nil }
-    }
-}
 struct ModelChoice: Identifiable, Hashable {
     let provider: String
     let model: String
     let name: String
     let acceptsImages: Bool
+    let photoSide:Int
+    let photoBytes:Int
     var id: String { provider + "/" + model }
     init?(_ json: [String:Any]) {
         guard let p = json["provider"] as? String, let m = json["id"] as? String else { return nil }
         provider = p; model = m; name = json["name"] as? String ?? m
         acceptsImages = (json["input"] as? [String])?.contains("image") == true
+        let limits = ((json["inputLimits"] as? [String:Any])?["images"] as? [String:Any])?["resize"] as? [String:Int] ?? [:]
+        photoSide = max(1,min(1600,limits["maxWidth"] ?? 1600,limits["maxHeight"] ?? 1600))
+        photoBytes = max(1,min(4000000,limits["maxBytes"] ?? 4000000))
     }
 }
 struct SavedSession: Identifiable {
     let id: String
     let name: String
     let date: Date
+}
+struct PendingPrompt:Identifiable {
+    let id = UUID().uuidString
+    let text:String
+    let photo:Data?
+    var error:String?
 }
 struct Dialog: Identifiable {
     let id: String
@@ -65,12 +47,19 @@ final class Notebook: ObservableObject {
     @Published var sessionPath: String?
     @Published var canConfigure = false
     @Published var ready = false
-    @Published var busy = false
+    @Published var busy = false { didSet { background.update(workInProgress:busy || shellRunning) } }
+    @Published var shellRunning = false { didSet { background.update(workInProgress:busy || shellRunning) } }
+    let background = BackgroundActivity()
     @Published var draftReply = ""
+    @Published var pending:[PendingPrompt] = []
     @Published var problem: String?
     @Published var dialog: Dialog?
     @Published var status = "Starting Pi…"
     let rpc = RPC()
+    let providers = ProviderLibrary()
+    var settings:PiSettingsFile { PiSettingsFile(url:rpc.workspace.state.appendingPathComponent("settings.json")) }
+    @Published var configuredProviders: [String] = []
+    @Published private(set) var recentModels = UserDefaults.standard.stringArray(forKey:"recentModels") ?? []
     let browser = PocketBrowser()
     @Published var folders: [MountedFolder] = []
     @Published var currentFolder: UUID?
@@ -96,6 +85,7 @@ final class Notebook: ObservableObject {
                 self.sessions = []
                 self.lines = []
                 self.draftReply = ""
+                self.pending = []
                 self.scanGeneration += 1
             }
             self.folders = rows
@@ -103,14 +93,17 @@ final class Notebook: ObservableObject {
         } }
         rpc.notice = { [weak self] message in DispatchQueue.main.async { self?.problem = message } }
         rpc.status = { [weak self] phase in DispatchQueue.main.async { self?.status = phase } }
-        rpc.configurable = { [weak self] in DispatchQueue.main.async { self?.canConfigure = true } }
+        rpc.configurable = { [weak self] in DispatchQueue.main.async { self?.canConfigure = true; self?.refreshProviders() } }
         rpc.record = { [weak self] item in DispatchQueue.main.async { self?.receive(item) } }
         rpc.failed = { [weak self] error in DispatchQueue.main.async {
-            self?.ready = false; self?.busy = false; self?.status = "Pi stopped"; self?.problem = error
+            self?.ready = false; self?.busy = false; self?.shellRunning = false; self?.status = "Pi stopped"; self?.problem = error
+            guard let self else { return }
+            for index in self.pending.indices where self.pending[index].error == nil { self.pending[index].error = error }
         } }
         rpc.launch()
     }
     func send(_ kind: String, _ values: [String:Any] = [:]) {
+        if kind == "bash" { guard !shellRunning else { return }; shellRunning = true }
         var message = values
         message["type"] = kind
         message["id"] = UUID().uuidString
@@ -119,34 +112,38 @@ final class Notebook: ObservableObject {
     func select(_ choice: ModelChoice) {
         send("set_model", ["provider":choice.provider, "modelId":choice.model])
     }
+    func refreshProviders() {
+        do { configuredProviders = try providers.configured() } catch { problem = error.localizedDescription }
+    }
+    func changeProviders(_ action:(ProviderLibrary) throws -> Void) throws {
+        guard canConfigure && !busy && !shellRunning else { throw PocketError("Wait for Pi to finish its current work.") }
+        try action(providers)
+        refreshProviders()
+        ready = false
+        canConfigure = false
+        restoreModel = true
+        model = nil
+        models = []
+        effortLevels = []
+        status = "Loading Pi providers…"
+        rpc.reload()
+    }
+    func applySettings(_ changes:PiSettingsFile.Values) {
+        guard canConfigure && !busy && !shellRunning else { problem = "Wait for Pi to finish before saving settings."; return }
+        let file = settings
+        ready = false; canConfigure = false
+        status = "Applying Pi settings…"
+        rpc.reload { try file.apply(changes) }
+    }
     func submit(_ text: String, photo: Data? = nil) {
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photo == nil { return }
         var args: [String:Any] = ["message":text, "streamingBehavior":"steer"]
         if let photo { args["images"] = [["type":"image","mimeType":"image/jpeg","data":photo.base64EncodedString()]] }
-        send("prompt", args)
+        let prompt = PendingPrompt(text:text,photo:photo)
+        pending.append(prompt)
+        args["type"] = "prompt"; args["id"] = prompt.id
+        rpc.send(args)
         busy = true
-    }
-    func saveCredential(provider: String, key: String) throws {
-        let url = rpc.workspace.state.appendingPathComponent("auth.json")
-        let files = FileManager.default
-        var auth: [String:Any] = [:]
-        if files.fileExists(atPath: url.path) {
-            guard let parsed = try JSONSerialization.jsonObject(with: Data(contentsOf:url)) as? [String:Any] else {
-                throw PocketError("Pi’s credential file could not be read.")
-            }
-            auth = parsed
-        }
-        auth[provider] = ["type":"api_key", "key":key]
-        try JSONSerialization.data(withJSONObject:auth).write(to:url, options:[.atomic,.completeFileProtection])
-        reloadConfiguration()
-    }
-    func reloadConfiguration() {
-        ready = false
-        canConfigure = false
-        restoreModel = true
-        problem = nil
-        status = "Loading Pi providers…"
-        rpc.reload()
     }
     func refreshSessions() {
         let dir = rpc.workspace.state.appendingPathComponent("sessions")
@@ -170,7 +167,17 @@ final class Notebook: ObservableObject {
         let data = item["data"] as? [String:Any] ?? [:]
         switch type {
         case "response":
-            if item["success"] as? Bool == false { problem = item["error"] as? String; busy = false; return }
+            if item["command"] as? String == "bash" { shellRunning = false }
+            if item["success"] as? Bool == false {
+                problem = item["error"] as? String
+                if item["command"] as? String == "prompt" {
+                    busy = false
+                    if let index = pending.firstIndex(where:{ $0.id == item["id"] as? String }) {
+                        pending[index].error = problem ?? "Pi could not send the message."
+                    }
+                }
+                return
+            }
             switch item["command"] as? String {
             case "get_state":
                 #if DEBUG && targetEnvironment(simulator)
@@ -178,21 +185,27 @@ final class Notebook: ObservableObject {
                 #endif
                 ready = true
                 canConfigure = true
+                refreshProviders()
                 effort = data["thinkingLevel"] as? String ?? "off"
                 model = (data["model"] as? [String:Any]).flatMap(ModelChoice.init)
                 busy = data["isStreaming"] as? Bool ?? false
                 sessionPath = data["sessionFile"] as? String
                 refreshSessions()
-            case "get_messages": lines = (data["messages"] as? [[String:Any]] ?? []).compactMap(Line.init)
+            case "get_messages": lines = (data["messages"] as? [[String:Any]] ?? []).reduce(into:[Line]()) { Line.add($1,to:&$0) }
             case "get_available_models":
                 models = (data["models"] as? [[String:Any]] ?? []).compactMap(ModelChoice.init)
                 if restoreModel {
                     restoreModel = false
                     if let found = models.first(where: { $0.id == UserDefaults.standard.string(forKey:"model") }) { select(found) }
+                    else if let first = models.first, !models.contains(where:{ $0.id == model?.id }) { select(first) }
                 }
             case "set_model":
                 model = ModelChoice(data)
                 UserDefaults.standard.set(model?.id, forKey:"model")
+                if let id = model?.id {
+                    recentModels = Array(([id] + recentModels.filter { $0 != id }).prefix(5))
+                    UserDefaults.standard.set(recentModels,forKey:"recentModels")
+                }
                 send("get_available_thinking_levels")
                 send("get_state")
             case "get_available_thinking_levels": effortLevels = data["levels"] as? [String] ?? []
@@ -201,9 +214,9 @@ final class Notebook: ObservableObject {
             case "set_session_name": refreshSessions()
             case "bash": send("get_messages")
             case "switch_session", "new_session":
-                draftReply = ""; lines = []; send("get_state"); send("get_messages")
+                draftReply = ""; lines = []; pending = []; send("get_state"); send("get_messages")
             case "prompt":
-                if data["disposition"] as? String == "handled" { busy = false; send("get_available_models"); send("get_state") }
+                if data["disposition"] as? String == "handled" { pending.removeAll { $0.id == item["id"] as? String }; busy = false; send("get_available_models"); send("get_state") }
             default: break
             }
         case "agent_start": busy = true
@@ -214,7 +227,10 @@ final class Notebook: ObservableObject {
             }
         case "message_end":
             draftReply = ""
-            if let m = item["message"] as? [String:Any], let line = Line(m) { lines.append(line) }
+            if let m = item["message"] as? [String:Any] {
+                if m["role"] as? String == "user", let index = pending.firstIndex(where:{ $0.error == nil }) { pending.remove(at:index) }
+                Line.add(m,to:&lines)
+            }
         case "extension_ui_request":
             guard let id = item["id"] as? String, let method = item["method"] as? String else { return }
             if ["select","input","confirm","editor"].contains(method) {

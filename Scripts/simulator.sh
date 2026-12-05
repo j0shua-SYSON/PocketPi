@@ -23,6 +23,15 @@ mkdir -p "$state/prompts"
 echo 'Summarize this workspace.' > "$state/prompts/check-project.md"
 mount_fixture="$data/Documents/Mount fixture"
 mkdir -p "$mount_fixture"
+python3 - <<'PY'
+import struct,zlib
+def chunk(kind,payload):
+    return struct.pack('!I',len(payload))+kind+payload+struct.pack('!I',zlib.crc32(kind+payload))
+header=struct.pack('!2I5B',256,256,8,2,0,0,0)
+rows=b''.join(b'\0'+bytes((x,100,180))*256 for x in range(256))
+open('work/picker-proof.png','wb').write(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',header)+chunk(b'IDAT',zlib.compress(rows))+chunk(b'IEND',b''))
+PY
+xcrun simctl addmedia "$device" work/picker-proof.png
 echo 'Folder-mounted.' > "$mount_fixture/source.txt"
 node Scripts/fixture.mjs "$state/models.json" > "work/$family-provider.log" 2>&1 &
 fixture=$!
@@ -75,6 +84,7 @@ if ! xcodebuild "${settings[@]}" -resultBundlePath "work/$family.xcresult" -para
   diagnose
   exit 1
 fi
-test "$(cat "$mount_fixture/guest-proof.txt")" = 'Folder-mounted.'
+data=$(xcrun simctl get_app_container "$device" "$bundle" data)
+test "$(cat "$data/Documents/Mount fixture/guest-proof.txt")" = 'Folder-mounted.'
 xcrun xcresulttool export attachments --path "work/$family.xcresult" --output-path "work/$family-screenshots"
 xcrun simctl shutdown "$device"

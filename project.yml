@@ -17,6 +17,9 @@ targets:
       properties:
         CFBundleDisplayName: PocketPi
         UIFileSharingEnabled: true
+        UIBackgroundModes: [location]
+        NSLocationDefaultAccuracyReduced: true
+        NSLocationWhenInUseUsageDescription: "When you enable background Pi tasks, PocketPi uses location updates to keep active work running while you switch apps. Coordinates are discarded."
         NSLocalNetworkUsageDescription: "Open websites and connect to model servers you choose on your local network."
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

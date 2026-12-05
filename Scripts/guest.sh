@@ -16,6 +16,7 @@ cp work/pi/packages/coding-agent/install-lock/package*.json work/guest/opt/pi/
 npm ci --prefix work/guest/opt/pi --ignore-scripts --no-fund --no-audit --os=linux --cpu=arm64 --libc=musl
 pi=work/guest/opt/pi/node_modules/@earendil-works/pi-coding-agent
 node "$pi/dist/bundle/cli.js" --version | grep '1.0.2'
+node Scripts/provider-presets.mjs
 cp AppSupport/stdio.mjs work/guest/opt/pi/
 node Scripts/test-rpc.mjs
 npm install --prefix work/bun-host --no-save --ignore-scripts --no-fund --no-audit @oven/bun-linux-x64@1.4.4

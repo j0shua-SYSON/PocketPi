@@ -24,7 +24,7 @@ struct FolderView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            .disabled(!book.canConfigure || book.busy)
+            .disabled(!book.canConfigure || book.busy || book.shellRunning)
             .navigationTitle("Folders")
             .fileImporter(isPresented:$picking, allowedContentTypes:[.folder]) { result in
                 do { let url = try result.get(); book.rpc.editFolders { try $0.add(url) } }

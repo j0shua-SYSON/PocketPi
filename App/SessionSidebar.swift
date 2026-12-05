@@ -5,6 +5,7 @@ struct SessionSidebar: View {
     @Binding var destination: Destination
     let open: (SavedSession) -> Void
     let newChat: () -> Void
+    let settings: () -> Void
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = ""
@@ -70,10 +71,14 @@ struct SessionSidebar: View {
             }
         }
         .safeAreaInset(edge:.bottom,alignment:.trailing) {
-            Button("New chat",systemImage:"square.and.pencil",action:newChat)
+            HStack {
+                Button("Settings",systemImage:"gearshape",action:settings).labelStyle(.iconOnly)
+                    .buttonStyle(.bordered).buttonBorderShape(.circle).keyboardShortcut(",",modifiers:.command)
+                Spacer()
+                Button("New chat",systemImage:"square.and.pencil",action:newChat)
                 .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
                 .keyboardShortcut("n",modifiers:.command).disabled(!book.ready || book.busy)
-                .padding(.horizontal,16).padding(.vertical,10)
+            }.padding(.horizontal,16).padding(.vertical,10)
         }
         .onChange(of:searching) { if searching { searchFocused = true } }
         .alert("Rename chat",isPresented:$renaming) {

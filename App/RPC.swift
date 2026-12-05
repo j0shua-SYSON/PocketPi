@@ -7,6 +7,7 @@ final class RPC {
     private var booted = false
     private var running = false
     private var restart = false
+    private var beforeStart: (() throws -> Void)?
     private var input: FileHandle?
     private let folders = Folders()
     var folderList: ([MountedFolder], UUID?) -> Void = { _,_ in }
@@ -31,8 +32,9 @@ final class RPC {
         }
     }
 
-    func reload() {
+    func reload(beforeStart: (() throws -> Void)? = nil) {
         control.async {
+            if let beforeStart { self.beforeStart = beforeStart }
             if self.running {
                 self.restart = true
                 // EOF asks upstream Pi to flush the session and exit its RPC loop.
@@ -56,6 +58,10 @@ final class RPC {
                 let unavailable = folders.restore()
                 folderList(folders.entries,folders.active)
                 if !unavailable.isEmpty { notice("Renew access in Files for " + unavailable.joined(separator:", ")) }
+            }
+            if let prepare = beforeStart {
+                beforeStart = nil
+                do { try prepare() } catch { notice(error.localizedDescription) }
             }
             guard workspace.hasConfiguration else {
                 status("Connect a Pi provider")

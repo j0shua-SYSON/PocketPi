@@ -1,0 +1,37 @@
+import { builtinProviders } from "../work/guest/opt/pi/node_modules/@earendil-works/pi-ai/dist/providers/all.js";
+import { writeFile } from "node:fs/promises";
+
+// Derive the fields and credential keys from the pinned Pi provider's own login
+// prompts, including the extra account fields for multi-tenant services.
+const presets = [];
+for (const provider of builtinProviders()) {
+  const login = provider.auth.apiKey?.login;
+  if (!login) continue;
+  const prompts = new Map();
+  const credential = await login({
+    signal: new AbortController().signal,
+    notify() {},
+    async prompt(prompt) {
+      if (prompt.type === "select") {
+        const method = prompt.options.find(o => ["api-key", "bearer-token"].includes(o.id));
+        if (!method) throw new Error("Unsupported key setup for " + provider.id);
+        return method.id;
+      }
+      if (!["secret","text"].includes(prompt.type)) throw new Error("Unexpected prompt from " + provider.id);
+      const marker = "pocketpi-field-" + prompts.size;
+      prompts.set(marker, {label:prompt.message.replace(/^Enter /i,""),secret:prompt.type === "secret"});
+      return marker;
+    }
+  });
+  const fields = [];
+  for (const [key,value] of Object.entries({key:credential.key,...credential.env})) {
+    if (!prompts.has(value)) throw new Error("Unsupported credential field for " + provider.id);
+    fields.push({key,...prompts.get(value)});
+  }
+  if (provider.id === "azure-openai-responses") fields.push({key:"AZURE_OPENAI_RESOURCE_NAME",label:"Azure resource name",secret:false});
+  if (provider.id === "amazon-bedrock") fields.push({key:"AWS_REGION",label:"AWS region",secret:false});
+  if (fields.length) presets.push({id:provider.id,name:provider.name,fields});
+}
+if (!presets.some(p=>p.id==="google") || !presets.some(p=>p.id==="openai")) throw Error("Incomplete Pi catalog");
+await writeFile("work/resources/ProviderPresets.json",JSON.stringify(presets));
+console.log("Built native setup forms for " + presets.length + " upstream Pi providers.");

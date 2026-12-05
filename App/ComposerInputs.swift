@@ -14,14 +14,30 @@ struct PiCommand: Identifiable {
 }
 
 enum ComposerInputs {
-    static func photo(_ bytes: Data) throws -> Data {
-        guard let src = CGImageSourceCreateWithData(bytes as CFData,nil) else { throw PocketError("This photo could not be opened.") }
-        let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
-            kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:1600,
-            kCGImageSourceShouldCacheImmediately:true]
-        guard let thumb = CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary),
-              let data = UIImage(cgImage:thumb).jpegData(compressionQuality:0.82) else { throw PocketError("This photo could not be resized.") }
-        return data
+    static func photo(_ provider:NSItemProvider,maxDimension:Int,maxBytes:Int) async throws -> Data {
+        guard let type = provider.registeredTypeIdentifiers.first(where:{ UTType($0)?.conforms(to:.image) == true }) else { throw PocketError("Choose a photo or screenshot.") }
+        return try await withCheckedThrowingContinuation { continuation in
+            provider.loadFileRepresentation(forTypeIdentifier:type) { url,error in
+                do {
+                    if let error { throw error }
+                    guard let url, let src = CGImageSourceCreateWithURL(url as CFURL,nil) else { throw PocketError("This photo could not be opened.") }
+                    continuation.resume(returning:try encode(src,maxDimension:maxDimension,maxBytes:maxBytes))
+                } catch { continuation.resume(throwing:error) }
+            }
+        }
+    }
+    private static func encode(_ src:CGImageSource,maxDimension:Int,maxBytes:Int) throws -> Data {
+        var side = maxDimension
+        while side >= 1 {
+            let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:side,
+                kCGImageSourceShouldCacheImmediately:true]
+            guard let thumb = CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary),
+                  let data = UIImage(cgImage:thumb).jpegData(compressionQuality:0.82) else { throw PocketError("This photo could not be resized.") }
+            if ((data.count+2)/3)*4 <= maxBytes { return data }
+            side = Int(Double(side)*0.7)
+        }
+        throw PocketError("The selected photo exceeds this model’s image limit.")
     }
 
     static func importFile(_ file: URL) throws -> String {

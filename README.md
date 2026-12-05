@@ -4,11 +4,17 @@ PocketPi runs the upstream Pi coding agent on iPhone and iPad. Its SwiftUI clien
 
 ## Use
 
-On first launch, open **Models** and enter an API key for a Pi provider, or import a Pi model configuration. PocketPi starts Pi with that configuration and lists the models Pi makes available. API models send prompts and tool results to the selected service. The agent, files and session history live on the device. Pi starts with its offline flag to suppress startup downloads.
+On first launch, open **Models → Connect a provider → Add provider**. Pick a Pi API-key provider and enter the fields it requests. PocketPi starts Pi and shows the models it reports. API models send prompts, attachments and tool results to the selected service. The agent, files and session history live on the device. Pi starts with its offline flag to suppress startup downloads.
 
 The workspace appears in **Files → On My iPhone/iPad → PocketPi**. Pi’s read, write, edit and shell tools work in that folder. The guest includes `rg` and `fd` for offline searches. Choose **Shell command** in the conversation toolbar to run a command through Pi. Sending a message during a turn steers the agent, and Stop sends Pi’s abort command. On iPad, the sidebar keeps saved sessions, the browser and folders beside the conversation. Narrow windows use compact navigation.
 
-To use an OpenAI-compatible server or another custom provider, choose **Models → Import models.json** and select your Pi configuration in Files. Imports replace the local model configuration. Credentials stay in Pi’s private agent directory, separate from the workspace exposed in Files.
+For an OpenAI-compatible server, Ollama or LM Studio, add an endpoint under **Custom endpoints**. Enter the server’s base URL and model IDs. **Manage providers** lets you edit or remove a connection. Importing a Pi models.json merges provider definitions by ID. Credentials stay in the private Pi directory. The model picker searches model names, identifiers and providers.
+
+Open **Settings** from the conversation menu or sidebar to change how Pi handles steering, follow-up messages, skills, context compaction, retries and images. Saving applies those choices to Pi’s settings file and reloads the agent. Project-specific Pi settings can override global defaults.
+
+**Settings → Background activity** offers an optional location-based mode for sideloaded builds. During a Pi turn or shell command it requests low-accuracy location updates and discards the coordinates. iOS can show the location indicator, use additional battery, or interrupt work. Without permission the app uses the background time iOS grants. Apple reserves background modes for their intended purpose in App Review guideline 2.5.4. [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/#software-requirements)
+
+Code, shell output and tool results open on tap. Expanded output supports selection, scrolling and copying. The image picker prepares a JPEG on device for vision-capable models and displays the attachment in the conversation while Pi processes it.
 
 ### Folders and browser
 
