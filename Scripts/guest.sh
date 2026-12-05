@@ -33,7 +33,8 @@ python3 work/vdso-src/scripts/package-bun-rootfs.py work/base.tar.gz work/bun.zi
   9bf70a7f18ea44094cbb5f70c58f9af129c8214745743db0e68e5502cc2ce773 work/libgcc.apk work/libstdc++.apk
 gzip -dc work/bun-root.tar.gz > work/root.tar
 # fakefs expects ordinary ustar/GNU entries. Preserve Alpine's own metadata.
-tar --append --file=work/root.tar --format=gnu --owner=0 --group=0 -C work/guest \
+tar --create --file=work/pi.tar --format=gnu --owner=0 --group=0 -C work/guest \
   --no-recursion opt opt/pi --recursion opt/pi/node_modules opt/pi/package.json \
   opt/pi/package-lock.json opt/pi/Pi-LICENSE.txt usr/local/bin/pi
+tar --concatenate --file=work/root.tar work/pi.tar
 gzip -1c work/root.tar > work/resources/root.tar.gz
