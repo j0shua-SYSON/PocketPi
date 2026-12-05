@@ -47,6 +47,7 @@ async function nativeCommand(tool,args,signal) {
     }
     throw Error(tool + " did not respond before the request expired.");
   } finally {
-    await Promise.allSettled([".tmp",".request",".reply"].map(s=>unlink(base+s)));
+    await unlink(base+".request").catch(()=>{});
+    await Promise.allSettled([".tmp",".reply"].map(s=>unlink(base+s)));
   }
 }

@@ -59,6 +59,7 @@ private struct ConversationView: View {
     @State private var column: NavigationSplitViewColumn = .detail
     @State private var dialogText = ""
     @State private var showCommands = false
+    @State private var searchPanel = false
     @State private var showPhoto = false
     @State private var showFile = false
     @State private var preparingPhoto = false
@@ -185,7 +186,12 @@ private struct ConversationView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment:.leading,spacing:22) {
-                            ForEach(book.lines) { line in TranscriptLine(line:line) }
+                            ForEach(book.lines) { line in
+                                TranscriptLine(line:line) { url in
+                                    do { try book.browser.navigate(url.absoluteString); destination = .browser }
+                                    catch { book.problem = error.localizedDescription }
+                                }
+                            }
                             ForEach(book.pending) { prompt in
                                 VStack(alignment:.trailing,spacing:5) {
                                     UserBubble(text:prompt.text,photos:prompt.photo.map { [$0] } ?? [])
@@ -255,16 +261,24 @@ private struct ConversationView: View {
                 Menu {
                     Button("Photo",systemImage:"photo") { writing = false; showPhoto=true }.disabled(book.model?.acceptsImages != true || shell || preparingPhoto)
                     Button("File",systemImage:"doc") { showFile=true }.disabled(shell)
-                    Button("Skills and commands",systemImage:"command") { showCommands=true }.disabled(shell)
+                    Button("Web search",systemImage:"magnifyingglass") { searchPanel = true; showCommands = true }.disabled(shell)
+                    Button("Skills and commands",systemImage:"command") { searchPanel = false; showCommands = true }.disabled(shell)
                 } label: {
                     Image(systemName:"plus").font(.system(size:19,weight:.medium)).foregroundStyle(.primary)
                         .frame(width:38,height:38).background(controlSurface,in:Circle()).frame(minWidth:44,minHeight:44)
                 }
                 .accessibilityLabel("Add to message")
                 .composerPicker(isPresented:$showCommands,anchored:usePopover,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
-                                height:min(book.commands.isEmpty ? 300 : 420,max(240,windowSize.height-80))) {
-                    CommandsView(commands:book.commands) { command in
-                        draft = "/" + command.name + " "; showCommands = false; writing = true
+                                height:min(searchPanel ? 490 : (book.commands.isEmpty ? 300 : 420),max(240,windowSize.height-80))) {
+                    if searchPanel {
+                        WebSearchPanel { link in
+                            draft += (draft.isEmpty ? "" : " ") + link.absoluteString
+                            showCommands = false; writing = true
+                        }
+                    } else {
+                        CommandsView(commands:book.commands) { command in
+                            draft = "/" + command.name + " "; showCommands = false; writing = true
+                        }
                     }
                 }
                 Button { showModels = true } label: {

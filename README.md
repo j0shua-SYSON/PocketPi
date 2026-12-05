@@ -28,7 +28,7 @@ In **Folders**, choose **Mount folder** and select a directory in Files. Pi swit
 
 The in-guest command `pocketpi-browser-mcp` also exposes the shared tab to local MCP clients over standard input and output. Its `browser` tool supports `open`, `snapshot`, `click`, `fill`, `back`, `forward` and `screenshot`. Pi registers the same operations directly. Both clients communicate with the native tab through the app’s private directory.
 
-Pi and MCP also expose `web_search`. It sends a query through the native networking stack and returns titles, URLs and snippets while the browser keeps its current page. Open **Settings → Web search** to choose the keyless Wiby independent-web index, Brave Search with your API key, a JSON-enabled SearXNG instance, or Off. [Wiby](https://wiby.me/about/) · [Brave Search API](https://api-dashboard.search.brave.com/documentation/services/web-search) · [SearXNG Search API](https://docs.searxng.org/dev/search_api.html)
+Pi and MCP also expose `web_search`. It sends a query through the native networking stack and returns titles, URLs and snippets while the browser keeps its current page. You can also choose **+ → Web search** and tap a result to add its link to your draft. Under **Settings → Web search**, choose the keyless Wiby independent-web index, Brave Search with your API key, a JSON-enabled SearXNG instance, or Off. [Wiby](https://wiby.me/about/) · [Brave Search API](https://api-dashboard.search.brave.com/documentation/services/web-search) · [SearXNG Search API](https://docs.searxng.org/dev/search_api.html)
 
 ## Build
 

@@ -142,6 +142,15 @@ final class PocketPiTests: XCTestCase {
         capture(app,"Commands")
         command.tap()
         XCTAssertTrue((composer.value as? String)?.hasPrefix("/check-project") == true)
+        add.tap()
+        app.buttons["Web search"].firstMatch.tap()
+        let query = app.textFields["Search the web"].firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout:8),app.debugDescription)
+        query.tap(); query.typeText("PocketPi native search\n")
+        let hit = app.buttons["Search proof"].firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout:25),app.debugDescription)
+        hit.tap()
+        XCTAssertTrue((composer.value as? String)?.contains("https://example.org/search-proof") == true)
     }
 
     func testProviderManagementAndSettings() throws {
@@ -221,10 +230,21 @@ final class PocketPiTests: XCTestCase {
         for caption in ["","Caption proof"] {
             app.buttons["Add to message"].tap()
             app.buttons["Photo"].firstMatch.tap()
-            let assets = app.collectionViews.cells.matching(NSPredicate(format:"label CONTAINS[c] 'photo' OR label CONTAINS[c] 'screenshot' OR label CONTAINS[c] 'image'"))
-            XCTAssertTrue(assets.firstMatch.waitForExistence(timeout:18),app.debugDescription)
-            assets.firstMatch.tap()
+            let assets = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Screenshot,' OR label BEGINSWITH[c] 'Image,'"))
+            if assets.firstMatch.waitForExistence(timeout:8) { assets.firstMatch.tap() }
+            else {
+                let cells = app.collectionViews.cells.allElementsBoundByIndex
+                let asset = cells.first { cell in
+                    let size = cell.frame.size
+                    return cell.isHittable && size.width >= 48 && size.height >= 48 && size.width < app.frame.width * 0.7
+                }
+                try XCTUnwrap(asset,app.debugDescription).tap()
+            }
             let preview = app.buttons["remove-photo"].firstMatch
+            if !preview.waitForExistence(timeout:3) {
+                let confirm = app.buttons["Add"].firstMatch
+                if confirm.exists && confirm.isHittable { confirm.tap() }
+            }
             XCTAssertTrue(preview.waitForExistence(timeout:25),app.debugDescription)
             if !caption.isEmpty {
                 let composer = app.descendants(matching:.any)["composer"].firstMatch
@@ -302,7 +322,7 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Shell command"].tap()
         let composer = app.descendants(matching:.any)["composer"].firstMatch
         composer.tap()
-        composer.typeText("test -f ./source.txt && fd -j 1 -d 1 -t f source.txt | xargs rg -j 1 --no-filename Folder-mounted | tee guest-proof.txt")
+        composer.typeText("test -f ./source.txt && fd -j 1 -d 1 -t f source.txt | xargs rg -j 1 --no-filename Folder-mounted > guest-proof.txt && cat guest-proof.txt")
         let send = app.buttons["Send message"]
         let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"enabled == true"),object:send)
         XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:180),.completed,app.debugDescription)

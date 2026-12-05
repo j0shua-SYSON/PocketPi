@@ -1,11 +1,5 @@
 import Foundation
 
-struct PocketError: LocalizedError {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
-}
-
 struct Workspace {
     let files = FileManager.default
     var documents: URL { files.urls(for: .documentDirectory, in: .userDomainMask)[0] }

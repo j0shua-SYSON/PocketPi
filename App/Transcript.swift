@@ -92,6 +92,7 @@ struct Line: Identifiable {
 
 struct TranscriptLine: View {
     let line: Line
+    let openLink:(URL) -> Void
     var body: some View {
         switch line.kind {
         case .user:
@@ -99,7 +100,7 @@ struct TranscriptLine: View {
         case .shell:
             OutputDisclosure(title:"Shell output",symbol:"terminal",text:line.text,command:line.command,exitCode:line.exitCode)
         case .tool:
-            if let tool = line.call { ToolRow(tool:tool) }
+            if let tool = line.call { ToolRow(tool:tool,openLink:openLink) }
         case .assistant: AssistantText(source:line.text)
         }
     }
@@ -125,16 +126,31 @@ struct UserBubble:View {
 
 private struct ToolRow: View {
     let tool: ToolCall
+    let openLink:(URL) -> Void
     @State private var expanded = false
     var body: some View {
         DisclosureGroup(isExpanded:$expanded) {
             if expanded { VStack(alignment:.leading,spacing:8) {
-                if tool.arguments.count > 0, JSONSerialization.isValidJSONObject(tool.arguments),
+                if tool.name != "web_search", !tool.arguments.isEmpty, JSONSerialization.isValidJSONObject(tool.arguments),
                    let data = try? JSONSerialization.data(withJSONObject:tool.arguments,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]) {
                     OutputText(label:"Arguments",text:String(decoding:data,as:UTF8.self))
                 }
                 if let result = tool.result {
-                    OutputText(label:tool.failed ? "Error" : "Result",text:result)
+                    if tool.name == "web_search", !tool.failed, let page = try? JSONDecoder().decode(WebSearch.Page.self,from:Data(result.utf8)) {
+                        Text(page.provider).font(.caption).foregroundStyle(.secondary)
+                        if page.results.isEmpty { Text("No results").font(.subheadline) }
+                        ForEach(page.results) { hit in
+                            if let link = URL(string:hit.url) {
+                                Button { openLink(link) } label: {
+                                    VStack(alignment:.leading,spacing:2) {
+                                        Text(hit.title).font(.subheadline.weight(.semibold))
+                                        Text(link.host ?? hit.url).font(.caption).foregroundStyle(.secondary)
+                                        Text(hit.snippet).font(.footnote).lineLimit(2).foregroundStyle(.secondary)
+                                    }.frame(maxWidth:.infinity,alignment:.leading)
+                                }.buttonStyle(.plain).accessibilityHint("Opens in PocketPi’s browser")
+                            }
+                        }
+                    } else { OutputText(label:tool.failed ? "Error" : "Result",text:result) }
                 }
             }.frame(maxWidth:.infinity,alignment:.leading).padding(.top,6) }
         } label: {

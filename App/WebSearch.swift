@@ -38,10 +38,24 @@ private final class SearchRedirects:NSObject,URLSessionTaskDelegate,@unchecked S
 }
 
 enum WebSearch {
-    static func run(_ args:[String:Any]) async throws -> [String:Any] {
-        let query = (args["query"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+    struct Hit:Identifiable,Decodable {
+        let title:String
+        let url:String
+        let snippet:String
+        var id:String { url }
+    }
+    struct Page:Decodable {
+        let provider:String
+        let query:String
+        let results:[Hit]
+        var record:[String:Any] {
+            ["provider":provider,"query":query,"results":results.map { ["title":$0.title,"url":$0.url,"snippet":$0.snippet] }]
+        }
+    }
+    static func lookup(_ input:String,limit requested:Int = 5) async throws -> Page {
+        let query = input.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !query.isEmpty, query.count <= 600 else { throw PocketError("Enter a search query of 1–600 characters.") }
-        let count = max(1,min(10,args["count"] as? Int ?? 5))
+        let count = max(1,min(10,requested))
         let config = try SearchConfiguration.load()
         let endpoint:URL
         var parameters = [URLQueryItem(name:"q",value:query)]
@@ -88,16 +102,75 @@ enum WebSearch {
         }
         guard let array else { throw PocketError("The search service returned an unexpected response. SearXNG instances must allow JSON output.") }
         var seen = Set<String>()
-        var results = [[String:String]]()
+        var results = [Hit]()
         for item in array {
             guard let address = (item["url"] ?? item["URL"]) as? String, let link = URL(string:address),
                   ["http","https"].contains(link.scheme?.lowercased() ?? ""), link.host != nil, seen.insert(address).inserted else { continue }
             let title = (item["title"] ?? item["Title"]) as? String ?? address
             let snippet = (item["description"] ?? item["content"] ?? item["Snippet"] ?? item["Description"]) as? String ?? ""
-            results.append(["title":String(title.prefix(240)),"url":address,"snippet":String(snippet.prefix(700))])
+            results.append(Hit(title:String(title.prefix(240)),url:address,snippet:String(snippet.prefix(700))))
             if results.count == count { break }
         }
-        return ["provider":config.engine.rawValue,"query":query,"results":results]
+        return Page(provider:config.engine.rawValue,query:query,results:results)
+    }
+}
+
+struct WebSearchPanel:View {
+    let insert:(URL) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var submission:UUID?
+    @State private var page:WebSearch.Page?
+    @State private var searching = false
+    @State private var issue = ""
+    @FocusState private var focused:Bool
+    var body:some View {
+        NavigationStack {
+            List {
+                HStack {
+                    Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search the web",text:$query).focused($focused).submitLabel(.search).onSubmit(start)
+                    Button("Search",systemImage:"arrow.right.circle.fill",action:start).labelStyle(.iconOnly)
+                        .buttonStyle(.borderless).disabled(query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                }
+                if searching { ProgressView("Searching…") }
+                else if !issue.isEmpty { Text(issue).foregroundStyle(.secondary) }
+                else if let page {
+                    if page.results.isEmpty { ContentUnavailableView.search(text:page.query) }
+                    else {
+                        Section(page.provider) {
+                            ForEach(page.results) { hit in
+                                if let link = URL(string:hit.url) {
+                                    Button { insert(link) } label: {
+                                        VStack(alignment:.leading,spacing:4) {
+                                            Text(link.host ?? hit.url).font(.caption).foregroundStyle(.secondary)
+                                            Text(hit.title).font(.headline).foregroundStyle(.primary)
+                                            if !hit.snippet.isEmpty { Text(hit.snippet).font(.footnote).foregroundStyle(.secondary).lineLimit(3) }
+                                        }
+                                    }.accessibilityHint("Adds the link to your draft")
+                                     .accessibilityLabel(hit.title)
+                                     .contextMenu { Button("Copy link",systemImage:"link") { UIPasteboard.general.url = link } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }.navigationTitle("Web search").navigationBarTitleDisplayMode(.inline)
+             .toolbar { Button("Done") { dismiss() } }
+             .onAppear { focused = true }
+             .task(id:submission) {
+                 guard submission != nil else { return }
+                 do {
+                     let result = try await WebSearch.lookup(query)
+                     try Task.checkCancellation()
+                     page = result; searching = false
+                 } catch { if !Task.isCancelled { issue = error.localizedDescription; searching = false } }
+             }
+        }
+    }
+    private func start() {
+        guard !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
+        focused = false; issue = ""; searching = true; submission = UUID()
     }
 }
 
@@ -114,7 +187,7 @@ struct SearchSettingsView:View {
                 if config.engine == .brave { SecureField(config.key.isEmpty ? "API key" : "Replacement API key",text:$typedKey) }
             } footer: {
                 switch config.engine {
-                case .wiby: Text("Wiby searches its independent-web index without an API key. Only the search query goes to Wiby.")
+                case .wiby: Text("Pi sends search terms to Wiby’s independent-web index. No API key is required.")
                 case .brave: Text("Brave receives the query and uses your Search API subscription.")
                 case .searxng: Text("Queries go to your SearXNG instance. Enable JSON results on that server.")
                 case .off: Text("Pi cannot send web search queries while this is off.")

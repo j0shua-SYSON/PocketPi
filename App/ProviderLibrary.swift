@@ -26,7 +26,7 @@ final class ProviderLibrary {
     typealias Object = [String:Any]
     let state: URL
     let presets: [ProviderPreset]
-    init(state:URL = Workspace().state) {
+    init(state:URL) {
         self.state = state
         presets = Bundle.main.url(forResource:"ProviderPresets",withExtension:"json")
             .flatMap { try? Data(contentsOf:$0) }.flatMap { try? JSONDecoder().decode([ProviderPreset].self,from:$0) } ?? []
@@ -120,7 +120,8 @@ final class ProviderLibrary {
             guard let incoming = value as? Object else { continue }
             let previous = current[id] as? Object ?? [:]
             var merged = previous.merging(incoming) { _,new in new }
-            if let entries = incoming["models"] as? [Object] {
+            if let raw = incoming["models"] {
+                guard let entries = raw as? [Object] else { throw PocketError("The imported models must be a list of model definitions.") }
                 let older = previous["models"] as? [Object] ?? []
                 var seen = Set<String>()
                 var result = [Object]()

@@ -57,7 +57,7 @@ final class Notebook: ObservableObject {
     @Published var dialog: Dialog?
     @Published var status = "Starting Pi…"
     let rpc = RPC()
-    let providers = ProviderLibrary()
+    let providers = ProviderLibrary(state:Workspace().state)
     var settings:PiSettingsFile { PiSettingsFile(url:rpc.workspace.state.appendingPathComponent("settings.json")) }
     @Published var configuredProviders: [String] = []
     @Published private(set) var recentModels = UserDefaults.standard.stringArray(forKey:"recentModels") ?? []

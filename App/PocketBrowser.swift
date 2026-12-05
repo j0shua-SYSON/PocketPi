@@ -74,7 +74,9 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 let result:[String:Any]
                 switch req["tool"] as? String ?? "browser" {
                 case "browser": result = try await perform(args)
-                case "web_search": result = ["result":try await WebSearch.run(args)]
+                case "web_search":
+                    let page = try await WebSearch.lookup(args["query"] as? String ?? "",limit:args["count"] as? Int ?? 5)
+                    result = ["result":page.record]
                 default: throw PocketError("Unknown native tool.")
                 }
                 guard JSONSerialization.isValidJSONObject(result) else { throw PocketError("WebKit returned an unreadable result.") }

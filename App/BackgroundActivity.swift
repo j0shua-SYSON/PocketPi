@@ -34,13 +34,12 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
         if running { expired = false }
         reconcile()
     }
-    func locationManagerDidChangeAuthorization(_ manager:CLLocationManager) {
-        authorization = manager.authorizationStatus
-        reconcile()
+    nonisolated func locationManagerDidChangeAuthorization(_ manager:CLLocationManager) {
+        Task { @MainActor [weak self] in self?.reconcile() }
     }
-    func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]) {}
-    func locationManager(_ manager:CLLocationManager,didFailWithError error:Error) {
-        if (error as? CLError)?.code == .denied { stopLocation() }
+    nonisolated func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]) {}
+    nonisolated func locationManager(_ manager:CLLocationManager,didFailWithError error:Error) {
+        if (error as? CLError)?.code == .denied { Task { @MainActor [weak self] in self?.stopLocation() } }
     }
     private func reconcile() {
         if enabled {
