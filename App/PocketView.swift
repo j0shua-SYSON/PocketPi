@@ -26,7 +26,7 @@ private struct PiMark: View {
     }
 }
 
-private enum Destination: String, CaseIterable {
+enum Destination: String, CaseIterable {
     case chat = "Chat", browser = "Browser", folders = "Folders"
 
     var symbol: String {
@@ -43,12 +43,13 @@ private struct ConversationView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var windowSize = CGSize(width:768,height:900)
     @State private var destination = Destination.chat
     @State private var visibility: NavigationSplitViewVisibility = .all
     @ScaledMetric(relativeTo:.body) private var readingWidth: CGFloat = 680
     @State private var draft = ""
-    @State private var search = ""
     @State private var showModels = false
     @State private var shell = false
     @State private var column: NavigationSplitViewColumn = .detail
@@ -69,7 +70,7 @@ private struct ConversationView: View {
         Group {
             if widthClass == .regular {
                 NavigationSplitView(columnVisibility:$visibility,preferredCompactColumn:$column) {
-                    sidebar.navigationSplitViewColumnWidth(min:220,ideal:270,max:335)
+                    sidebar.navigationSplitViewColumnWidth(min:238,ideal:min(320,max(262,windowSize.width * 0.235)),max:356)
                 } detail: {
                     switch destination {
                     case .chat: conversation
@@ -138,37 +139,11 @@ private struct ConversationView: View {
         } message: { Text(shortRequest?.message ?? book.problem ?? "") }
     }
     private var sidebar: some View {
-        List {
-            if widthClass == .regular {
-                Section {
-                    ForEach(Destination.allCases,id:\.self) { item in
-                        Button {
-                            destination = item
-                            writing = false
-                        } label: {
-                            Label(item.rawValue,systemImage:item.symbol)
-                                .foregroundStyle(item == destination ? Color.accentColor : .primary)
-                        }
-                        .accessibilityAddTraits(item == destination ? .isSelected : [])
-                    }
-                }
-            }
-            Section("Recents") {
-                ForEach(book.sessions.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { session in
-                    Button {
-                        book.send("switch_session",["sessionPath":session.id]); destination = .chat; column = .detail
-                    } label: {
-                        VStack(alignment:.leading,spacing:4) {
-                            Text(session.name).lineLimit(2).foregroundStyle(.primary)
-                            Text(session.date,style:.date).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                if book.sessions.isEmpty { Text("No conversations yet").foregroundStyle(.secondary) }
-            }
-        }.listStyle(.sidebar).navigationTitle("PocketPi")
-        .searchable(text:$search,prompt:"Find a conversation")
-        .toolbar { Button("New chat",systemImage:"square.and.pencil") { newChat() }.keyboardShortcut("n",modifiers:.command).disabled(!book.ready || book.busy) }
+        SessionSidebar(book:book,destination:$destination,open:{ session in
+            if session.id != book.sessionPath { book.send("switch_session",["sessionPath":session.id]) }
+            destination = .chat
+            column = .detail
+        },newChat:newChat)
     }
     private var conversation: some View {
         ZStack {
@@ -197,7 +172,7 @@ private struct ConversationView: View {
                 }
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
-        .background(Color(uiColor:.systemBackground))
+        .background(colorScheme == .dark && contrast == .standard ? Color(white:0.10) : Color(uiColor:.systemBackground))
         .navigationTitle(activeFolder).navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement:.primaryAction) { actions } }
         .safeAreaInset(edge:.bottom) { composer }

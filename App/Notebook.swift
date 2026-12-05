@@ -79,6 +79,8 @@ final class Notebook: ObservableObject {
     @Published var commands: [PiCommand] = []
     private var started = false
     private var restoreModel = true
+    @Published private(set) var pinnedSessions = Set(UserDefaults.standard.stringArray(forKey:"pinnedSessions") ?? [])
+    private let sessionIndex = SessionIndex()
     private var scanGeneration = 0
     private let sessionQueue = DispatchQueue(label:"PocketPi.SessionList",qos:.utility)
 
@@ -151,34 +153,17 @@ final class Notebook: ObservableObject {
         let cwd = folders.first { $0.id == currentFolder }?.point ?? "/workspace"
         scanGeneration += 1
         let generation = scanGeneration
+        let index = sessionIndex
         sessionQueue.async {
-            let found = Self.readSessions(dir,cwd:cwd)
+            let found = index.sessions(in:dir,cwd:cwd)
             DispatchQueue.main.async {
                 if self.scanGeneration == generation { self.sessions = found }
             }
         }
     }
-    private nonisolated static func readSessions(_ dir:URL,cwd:String) -> [SavedSession] {
-        let enumerator = FileManager.default.enumerator(at:dir, includingPropertiesForKeys:[.contentModificationDateKey])
-        var found: [SavedSession] = []
-        while let file = enumerator?.nextObject() as? URL {
-            guard file.pathExtension == "jsonl", let handle = try? FileHandle(forReadingFrom:file) else { continue }
-            let prefix = (try? handle.read(upToCount:32768)) ?? Data()
-            try? handle.close()
-            var title = "Conversation"
-            let records = prefix.split(separator:10)
-            guard let first = records.first,
-                  let header = try? JSONSerialization.jsonObject(with:first) as? [String:Any],
-                  header["type"] as? String == "session", (header["cwd"] as? String ?? "/workspace") == cwd else { continue }
-            for record in records.dropFirst() {
-                guard let obj = try? JSONSerialization.jsonObject(with:record) as? [String:Any] else { continue }
-                if let message = obj["message"] as? [String:Any], message["role"] as? String == "user",
-                   let first = Line(message) { title = String(first.text.prefix(70)); break }
-            }
-            let date = (try? file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            found.append(SavedSession(id:"/state/sessions" + file.path.dropFirst(dir.path.count), name:title, date:date))
-        }
-        return found.sorted { $0.date > $1.date }
+    func togglePin(_ id:String) {
+        if !pinnedSessions.insert(id).inserted { pinnedSessions.remove(id) }
+        UserDefaults.standard.set(pinnedSessions.sorted(),forKey:"pinnedSessions")
     }
     private func receive(_ item: [String:Any]) {
         let type = item["type"] as? String
@@ -213,6 +198,7 @@ final class Notebook: ObservableObject {
             case "get_available_thinking_levels": effortLevels = data["levels"] as? [String] ?? []
             case "set_thinking_level": send("get_state")
             case "get_commands": commands = (data["commands"] as? [[String:Any]] ?? []).compactMap(PiCommand.init)
+            case "set_session_name": refreshSessions()
             case "bash": send("get_messages")
             case "switch_session", "new_session":
                 draftReply = ""; lines = []; send("get_state"); send("get_messages")

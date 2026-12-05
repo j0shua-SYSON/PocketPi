@@ -12,7 +12,9 @@ To use an OpenAI-compatible server or another custom provider, choose **Models �
 
 ### Folders and browser
 
-The composer’s **+** menu attaches a workspace file, adds a photo for a model that accepts images, or inserts a skill or command reported by Pi. The model sheet shows thinking effort when the selected model offers multiple levels. PocketPi resizes photos on device before passing them to Pi.
+The composer’s **+** menu attaches a workspace file, adds a photo for a model that accepts images, or inserts a skill or command reported by Pi. In a wide iPad window, models and commands open beside their composer controls. Compact windows use sheets. The model picker shows thinking effort when the selected model offers multiple levels. PocketPi resizes photos on device before passing them to Pi.
+
+Use the sidebar’s magnifier or Command-F to find a conversation. Long-press a session to pin it, or long-press the active session to rename it in Pi’s history. Command-N opens a new chat.
 
 In **Folders**, choose **Mount folder** and select a directory in Files. Pi switches its working directory to that folder and opens its session there. Its file and shell tools operate on the selected files in place. Bookmarks restore folder access on the next launch. Select another working folder before swiping to unmount a directory.
 

@@ -60,6 +60,20 @@ final class PocketPiTests: XCTestCase {
         capture(app,"Shared browser")
         XCTAssertTrue(app.buttons["Folders"].firstMatch.isHittable, "An agent action captured the keyboard.")
         app.buttons["Chat"].firstMatch.tap()
+        if tablet {
+            app.buttons["Find a conversation"].tap()
+            let search = app.textFields["Find a conversation"]
+            XCTAssertTrue(search.waitForExistence(timeout:8))
+            search.tap()
+            search.typeText("fixture")
+            let saved = app.buttons.matching(NSPredicate(format:"label CONTAINS[c] %@", "Browse the fixture")).firstMatch
+            XCTAssertTrue(saved.waitForExistence(timeout:12),app.debugDescription)
+            saved.press(forDuration:1)
+            app.buttons["Pin"].firstMatch.tap()
+            app.buttons["Close search"].tap()
+            XCTAssertTrue(app.staticTexts["Pinned"].firstMatch.waitForExistence(timeout:6),app.debugDescription)
+            capture(app,"Session sidebar")
+        }
         let add = app.buttons["Add to message"]
         let anchor = add.frame
         add.tap()
