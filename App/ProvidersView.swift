@@ -8,6 +8,7 @@ private enum ProviderRoute: Hashable {
 
 struct ModelsView: View {
     @ObservedObject var book: Notebook
+    var onNavigate:() -> Void = {}
     @Environment(\.dismiss) private var dismiss
     @State private var path = [ProviderRoute]()
     @State private var query = ""
@@ -80,7 +81,7 @@ struct ModelsView: View {
                      ProviderEditor(book:book,preset:nil,endpoint:id,existing:existing) { path = [.providers] }
                  }
              }
-        }
+        }.onChange(of:path) { _,path in if !path.isEmpty { onNavigate() } }
     }
     private func modelRow(_ model:ModelChoice) -> some View {
         Button {

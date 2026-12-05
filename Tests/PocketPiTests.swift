@@ -255,7 +255,13 @@ final class PocketPiTests: XCTestCase {
         XCTAssertTrue(current.waitForExistence(timeout:8),app.debugDescription)
         XCTAssertFalse(app.buttons["model-google/gemini-3.1-pro-preview"].firstMatch.exists)
         capture(app,"Google releases")
-        app.buttons["more-models"].firstMatch.tap()
+        let googleArchive = app.buttons["more-models"].firstMatch
+        let list = app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:current.frame.midX-app.frame.minX,dy:current.frame.midY-app.frame.minY))
+        for _ in 0..<3 where !googleArchive.exists || !googleArchive.isHittable {
+            list.withOffset(CGVector(dx:0,dy:130)).press(forDuration:0.1,thenDragTo:list)
+        }
+        XCTAssertTrue(googleArchive.waitForExistence(timeout:5),app.debugDescription)
+        googleArchive.tap()
         let older = app.buttons["model-google/gemini-3.1-pro-preview"].firstMatch
         let providerSearch = app.searchFields.firstMatch
         if !older.exists && providerSearch.exists { providerSearch.tap(); providerSearch.typeText("gemini-3.1-pro-preview") }

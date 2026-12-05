@@ -58,6 +58,7 @@ private struct ConversationView: View {
     @State private var draft = ""
     @State private var drafts:[String:SavedDraft] = [:]
     @State private var showModels = false
+    @State private var modelDetent = PresentationDetent.medium
     @State private var showSettings = false
     @State private var followsTail = true
     @State private var shell = false
@@ -125,6 +126,7 @@ private struct ConversationView: View {
             }
         }
         .onChange(of:scenePhase) { if scenePhase == .active { book.background.resume() } }
+        .onChange(of:showModels) { _,visible in if !visible { modelDetent = .medium } }
         .onChange(of:destination) { if destination != .chat { writing = false } }
         .onChange(of:book.openingSession?.id) { previous,next in
             if next == nil, let previous, let actual = book.sessionPath, previous != actual { restoreDraft(for:actual) }
@@ -351,7 +353,9 @@ private struct ConversationView: View {
                      .foregroundStyle(.primary).frame(minHeight:44)
                 }.buttonStyle(.plain).accessibilityLabel("Choose model").accessibilityValue(book.model?.id ?? "")
                 .composerPicker(isPresented:$showModels,anchored:usePopover,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
-                                height:min(460,max(240,windowSize.height-80))) { ModelsView(book:book) }
+                                height:min(460,max(240,windowSize.height-80)),detent:$modelDetent) {
+                        ModelsView(book:book,onNavigate:{ modelDetent = .large })
+                    }
                 if shell { Label("Shell",systemImage:"terminal").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 if book.busy || book.shellRunning {
@@ -400,7 +404,7 @@ private extension View {
         else { defaultScrollAnchor(.bottom) }
     }
     @ViewBuilder
-    func composerPicker<Panel:View>(isPresented:Binding<Bool>,anchored:Bool,largeText:Bool,width:CGFloat,height:CGFloat,
+    func composerPicker<Panel:View>(isPresented:Binding<Bool>,anchored:Bool,largeText:Bool,width:CGFloat,height:CGFloat,detent:Binding<PresentationDetent>? = nil,
                                     @ViewBuilder panel:@escaping () -> Panel) -> some View {
         if anchored {
             popover(isPresented:isPresented,attachmentAnchor:.rect(.bounds),arrowEdge:.bottom) {
@@ -408,7 +412,11 @@ private extension View {
             }
         } else {
             sheet(isPresented:isPresented) {
-                panel().presentationDetents(largeText ? [.large] : [.medium,.large]).presentationDragIndicator(.visible)
+                if let detent, !largeText {
+                    panel().presentationDetents([.medium,.large],selection:detent).presentationDragIndicator(.visible)
+                } else {
+                    panel().presentationDetents(largeText ? [.large] : [.medium,.large]).presentationDragIndicator(.visible)
+                }
             }
         }
     }

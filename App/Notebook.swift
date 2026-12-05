@@ -221,6 +221,7 @@ final class Notebook: ObservableObject {
         return flow
     }
     func cancelSignIn(_ flow:ProviderSignIn) {
+        flow.endBrowserTask()
         guard signingIn?.id == flow.id else { return }
         signingIn = nil
         rpc.cancelLogin(flow.id)

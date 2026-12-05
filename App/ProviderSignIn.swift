@@ -23,11 +23,26 @@ final class ProviderSignIn: ObservableObject, Identifiable {
     @Published var instructions = ""
     @Published var progress = "Starting sign-in…"
     @Published var outcome: String?
+    private var browserTask = UIBackgroundTaskIdentifier.invalid
     init(_ provider:ProviderPreset) { self.provider = provider }
+
+    func willOpenBrowser() {
+        guard browserTask == .invalid else { return }
+        // Give Pi time to receive the loopback redirect while the browser is in front.
+        browserTask = UIApplication.shared.beginBackgroundTask(withName:"Provider sign-in") { [weak self] in
+            Task { @MainActor in self?.endBrowserTask() }
+        }
+    }
+    func endBrowserTask() {
+        guard browserTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(browserTask)
+        browserTask = .invalid
+    }
 
     func receive(_ item:[String:Any]) {
         guard item["attempt"] as? String == id, outcome == nil else { return }
         if let result = item["outcome"] as? String {
+            endBrowserTask()
             address = nil
             code = nil
             prompt = nil
@@ -67,6 +82,7 @@ struct ProviderSignInView: View {
     let close:() -> Void
     @State private var response = ""
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var openFailed = false
     var body:some View {
         NavigationStack {
@@ -87,14 +103,18 @@ struct ProviderSignInView: View {
                     if let url = flow.address {
                         Section {
                             Button("Open sign-in page",systemImage:"arrow.up.forward.app") {
-                                openURL(url) { opened in openFailed = !opened }
+                                flow.willOpenBrowser()
+                                openURL(url) { opened in
+                                    openFailed = !opened
+                                    if !opened { flow.endBrowserTask() }
+                                }
                             }
                             Text(verbatim:url.host ?? "").font(.caption).foregroundStyle(.secondary)
                             if openFailed {
                                 Text("The browser could not open this page.").foregroundStyle(.secondary)
                                 Button("Copy sign-in link",systemImage:"doc.on.doc") { UIPasteboard.general.url = url }
                             }
-                        } footer: { if !flow.instructions.isEmpty { Text(verbatim:flow.instructions) } }
+                        } footer: { Text(verbatim:flow.instructions.isEmpty ? "After authorizing in your browser, return to PocketPi." : flow.instructions) }
                     }
                     if let prompt = flow.prompt {
                         Section {
@@ -123,6 +143,7 @@ struct ProviderSignInView: View {
             .autocorrectionDisabled().textInputAutocapitalization(.never)
             .navigationTitle(flow.provider.name).navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(flow.outcome == nil ? "Cancel" : "Done",action:close) }
+            .onChange(of:scenePhase) { _,phase in if phase == .active { flow.endBrowserTask() } }
             .onChange(of:flow.prompt?.id) { _,_ in response = "" }
         }
     }

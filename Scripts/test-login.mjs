@@ -40,7 +40,7 @@ async function exercise(provider,handle) {
       const frame = JSON.parse(line);
       assert.equal(frame.type,"pocketpi_login");
       assert.equal(frame.attempt,attempt);
-      handle(frame,send);
+      await handle(frame,send);
       if (frame.outcome) outcome = frame.outcome;
     }
     assert.equal(await exited,0);
@@ -73,4 +73,17 @@ assert.deepEqual(Object.keys(credential),["openrouter"]);
 assert.equal(credential.openrouter.type,"oauth");
 assert.equal(credential.openrouter.access,"fixture-only-access");
 assert.equal(createHash("sha256").update(await readFile(path.join(run,"verifier"))).digest("base64url"),challenge);
-console.log("PASS Pi OAuth provider prompts, cancellation, PKCE exchange and credential persistence.");
+let received = false;
+assert.equal(await exercise("openrouter",async frame=>{
+  if (frame.event?.type !== "auth_url") return;
+  const callback = new URL(new URL(frame.event.url).searchParams.get("callback_url"));
+  assert.equal(callback.hostname,"127.0.0.1");
+  assert.equal(callback.protocol,"http:");
+  callback.searchParams.set("code","fixture-callback");
+  const response = await fetch(callback,{signal:AbortSignal.timeout(5000)});
+  assert.equal(response.status,200);
+  await response.text();
+  received = true;
+}),"connected");
+assert(received);
+console.log("PASS Pi OAuth prompts, cancellation, manual and browser PKCE callbacks, and credential persistence.");
