@@ -14,6 +14,6 @@ python3 -m venv work/venv
 work/venv/bin/pip install --disable-pip-version-check meson==1.7.2 ninja==1.11.1.4
 cp work/linuxkit/LICENSE.IOS work/resources/
 cp work/linuxkit/LICENSE.md work/resources/LinuxKit-license.txt
-curl -fLsS --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip -o work/xcodegen.zip
-echo 'a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  work/xcodegen.zip' | shasum -a 256 -c -
+curl -fLsS --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip -o work/xcodegen.zip
+echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  work/xcodegen.zip' | shasum -a 256 -c -
 unzip -oq work/xcodegen.zip -d work/tools

@@ -22,11 +22,19 @@ for _ in {1..20}; do [[ -s "$state/models.json" ]] && break; sleep 0.25; done
 test -s "$state/models.json"
 echo '{"fixture":{"type":"api_key","key":"test-only"}}' > "$state/auth.json"
 cp Scripts/trace-start.mjs "$state/trace.mjs"
-launch=$(SIMCTL_CHILD_POCKETPI_TRACE_START=1 xcrun simctl launch --stderr="$log" "$device" "$bundle")
+launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")
 pid=$(echo "$launch" | awk '/: [0-9]+$/ {print $NF}' | tail -1)
 echo "Simulator $device launched $bundle as $pid"
 diagnose() {
   tail -c 8000 "$log" || true
+  if grep -q 'Pi exited (wait status' "$log" 2>/dev/null; then
+    local retry="$PWD/work/$family-retry.log"
+    SIMCTL_CHILD_POCKETPI_TRACE_START=1 xcrun simctl launch --terminate-running-process --stderr="$retry" "$device" "$bundle" || true
+    for _ in {1..100}; do
+      if grep -Eq 'Exit event|stdout error' "$state/trace.log" 2>/dev/null || grep -q 'received Pi RPC state' "$retry" 2>/dev/null; then break; fi
+      sleep 2
+    done
+  fi
   for trace in "$state/guest-stderr.log" "$state/trace.log"; do
     if [[ -f "$trace" ]]; then tail -c 10000 "$trace" | tee "work/$family-$(basename "$trace")"; fi
   done

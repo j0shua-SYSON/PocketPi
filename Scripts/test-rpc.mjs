@@ -16,7 +16,8 @@ const {endpoint, customModels} = fixture;
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/TOKEN|API_KEY|CREDENTIAL|PROXY/i.test(key)));
 await writeFile(path.join(state,"models.json"),customModels);
 await writeFile(path.join(state,"auth.json"),JSON.stringify({fixture:{type:"api_key",key:"test-only"}}));
-const child = spawn(process.execPath,[cli,"--offline","--mode","rpc","--session-dir",path.join(state,"sessions"),"--continue"],
+const preload = process.versions.bun ? ["--preload", path.join(installed,"stdio.mjs")] : [];
+const child = spawn(process.execPath,[...preload,cli,"--offline","--mode","rpc","--session-dir",path.join(state,"sessions"),"--continue"],
   {cwd:run,env:{...env,PI_CODING_AGENT_DIR:state,DO_NOT_TRACK:"1"}});
 let diagnostics = "";
 child.stderr.on("data", bytes => { diagnostics = (diagnostics + bytes).slice(-5000); });

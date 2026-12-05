@@ -16,6 +16,7 @@ cp work/pi/packages/coding-agent/install-lock/package*.json work/guest/opt/pi/
 npm ci --prefix work/guest/opt/pi --ignore-scripts --no-fund --no-audit --os=linux --cpu=arm64 --libc=musl
 pi=work/guest/opt/pi/node_modules/@earendil-works/pi-coding-agent
 node "$pi/dist/bundle/cli.js" --version | grep '1.0.2'
+cp AppSupport/stdio.mjs work/guest/opt/pi/
 node Scripts/test-rpc.mjs
 npm install --prefix work/bun-host --no-save --ignore-scripts --no-fund --no-audit @oven/bun-linux-x64@1.4.4
 work/bun-host/node_modules/@oven/bun-linux-x64/bin/bun Scripts/test-rpc.mjs
@@ -35,6 +36,6 @@ gzip -dc work/bun-root.tar.gz > work/root.tar
 # fakefs expects ordinary ustar/GNU entries. Preserve Alpine's own metadata.
 tar --create --file=work/pi.tar --format=gnu --owner=0 --group=0 -C work/guest \
   --no-recursion opt opt/pi --recursion opt/pi/node_modules opt/pi/package.json \
-  opt/pi/package-lock.json opt/pi/Pi-LICENSE.txt usr/local/bin/pi
+  opt/pi/package-lock.json opt/pi/Pi-LICENSE.txt opt/pi/stdio.mjs usr/local/bin/pi
 tar --concatenate --file=work/root.tar work/pi.tar
 gzip -1c work/root.tar > work/resources/root.tar.gz

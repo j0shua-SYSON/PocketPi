@@ -54,6 +54,10 @@ jobs:
           name: PocketPi-unsigned
           path: work/PocketPi-unsigned.ipa
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketPi-icon-renditions
+          path: work/icon-renditions.json
       - name: Exercise Pi on iPad
         run: bash Scripts/simulator.sh iPad
       - name: Exercise Pi on iPhone

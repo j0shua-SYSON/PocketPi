@@ -89,7 +89,8 @@ int pp_start(int input, int output, int error) {
     int pid = child->pid;
     const int descriptors[] = {input, output, error};
     for (int i=0; i<3 && !err; i++) err = install_pipe(descriptors[i], i);
-    static const char argv[] = "sh\0-c\0cd /workspace && exec /usr/local/bin/pi --mode rpc --offline "
+    static const char argv[] = "sh\0-c\0cd /workspace && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs "
+        "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
         "--session-dir /state/sessions --continue\0";
     static const char env[] = "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0HOME=/root\0"
         "PI_CODING_AGENT_DIR=/state\0PI_OFFLINE=1\0DO_NOT_TRACK=1\0TMPDIR=/tmp\0"
@@ -98,7 +99,7 @@ int pp_start(int input, int output, int error) {
     const char *arguments = argv;
 #if DEBUG && TARGET_OS_SIMULATOR
     if (getenv("POCKETPI_TRACE_START")) {
-        arguments = "sh\0-c\0cd /workspace && exec /usr/local/bin/bun --preload /state/trace.mjs "
+        arguments = "sh\0-c\0cd /workspace && exec /usr/local/bin/bun --preload /state/trace.mjs --preload /opt/pi/stdio.mjs "
             "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
             "--session-dir /state/sessions --continue "
             "2>/state/guest-stderr.log\0";

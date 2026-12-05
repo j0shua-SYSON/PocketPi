@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <path d="M 212 528 C 212 512, 225 500, 240 500 L 784 500 C 799 500, 812 512, 812 528 L 812 696 C 812 728, 795 758, 768 775 L 542 868 C 523 876, 501 876, 482 868 L 256 775 C 229 758, 212 728, 212 696 Z" fill="none" stroke="white" stroke-opacity="0.55" stroke-width="3" />
+  <path d="M 234 578 L 234 692 C 234 717, 247 740, 268 753 L 492 845 C 505 850, 519 850, 532 845 L 756 753 C 777 740, 790 717, 790 692 L 790 578" stroke="white" stroke-width="3" stroke-linecap="round" stroke-dasharray="10 12" opacity="0.42" />
+  <line x1="214" y1="558" x2="810" y2="558" stroke="white" stroke-width="2" opacity="0.55" />
+</svg>
