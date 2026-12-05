@@ -31,7 +31,7 @@ struct ModelsView: View {
                     query.isEmpty || [model.id,model.name,book.providers.name(model.provider)].contains { $0.localizedCaseInsensitiveContains(query) }
                 }
                 let groups = Dictionary(grouping:filtered,by:\.provider)
-                if query.isEmpty {
+                if query.isEmpty && (!groups.isEmpty || !book.configuredProviders.isEmpty) {
                     Section("Providers") {
                         ForEach(Set(groups.keys).union(book.configuredProviders).sorted { book.providers.name($0).localizedStandardCompare(book.providers.name($1)) == .orderedAscending },id:\.self) { provider in
                             NavigationLink(value:ProviderRoute.models(provider)) {
@@ -49,13 +49,20 @@ struct ModelsView: View {
                             }.accessibilityIdentifier("models-provider-" + provider)
                         }
                     }
-                } else {
+                } else if !query.isEmpty {
                     ForEach(groups.keys.sorted(),id:\.self) { provider in
                         Section(book.providers.name(provider)) { ForEach(groups[provider] ?? []) { choice in modelRow(choice) } }
                     }
                 }
                 if filtered.isEmpty && !query.isEmpty { ContentUnavailableView.search(text:query) }
-                if book.models.isEmpty && !book.canConfigure { ProgressView("Loading providers") }
+                if book.loadingProviders {
+                    VStack(spacing:9) {
+                        ProgressView().accessibilityIdentifier("provider-spinner")
+                        Text("Loading providers").font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("provider-status")
+                    }.frame(maxWidth:.infinity,minHeight:86,alignment:.center)
+                     .multilineTextAlignment(.center).accessibilityElement(children:.contain)
+                     .listRowInsets(EdgeInsets(top:4,leading:12,bottom:4,trailing:12))
+                }
             }.navigationTitle("Models").navigationBarTitleDisplayMode(.inline)
              .searchable(text:$query,prompt:"Search models")
              .toolbar { Button("Done") { dismiss() } }

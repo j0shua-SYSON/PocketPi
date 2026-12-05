@@ -75,6 +75,7 @@ final class Notebook: ObservableObject {
     private var reportedModel:ModelChoice?
     private var modelRequest:String?
     private var catalogLoaded = false
+    var loadingProviders:Bool { !catalogLoaded && (!canConfigure || !configuredProviders.isEmpty) && status != "Pi stopped" }
     @Published private(set) var unavailableModel:String?
     @Published private(set) var featuredModels:[String:[String]] = [:]
     @Published private(set) var pinnedSessions = Set(UserDefaults.standard.stringArray(forKey:"pinnedSessions") ?? [])
@@ -85,6 +86,7 @@ final class Notebook: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        refreshProviders()
         do { try browser.start() } catch { problem = error.localizedDescription }
         rpc.folderList = { [weak self] rows, id in DispatchQueue.main.async {
             guard let self else { return }
@@ -107,7 +109,13 @@ final class Notebook: ObservableObject {
         rpc.notice = { [weak self] message in DispatchQueue.main.async { self?.problem = message } }
         rpc.status = { [weak self] phase in DispatchQueue.main.async { self?.status = phase } }
         rpc.configurable = { [weak self] in DispatchQueue.main.async { self?.canConfigure = true; self?.refreshProviders() } }
-        rpc.record = { [weak self] item in DispatchQueue.main.async { self?.receive(item) } }
+        rpc.record = { [weak self] item in
+            // Pi delivers records in order on its reader queue. Decode saved photos and
+            // pair tool calls here so opening a long chat leaves the main thread free.
+            let data = item["data"] as? [String:Any]
+            let history = (data?["messages"] as? [[String:Any]])?.reduce(into:[Line]()) { Line.add($1,to:&$0) }
+            DispatchQueue.main.async { self?.receive(item,history:history) }
+        }
         rpc.failed = { [weak self] error in DispatchQueue.main.async {
             self?.ready = false; self?.busy = false; self?.shellRunning = false; self?.status = "Pi stopped"; self?.problem = error
             guard let self else { return }
@@ -246,7 +254,7 @@ final class Notebook: ObservableObject {
     private func endSessionSwitch() {
         openingSession = nil; switchRequest = nil; transcriptRequest = nil; switchingTo = nil
     }
-    private func receive(_ item: [String:Any]) {
+    private func receive(_ item: [String:Any],history:[Line]?) {
         let type = item["type"] as? String
         let data = item["data"] as? [String:Any] ?? [:]
         switch type {
@@ -303,7 +311,7 @@ final class Notebook: ObservableObject {
                 busy = data["isStreaming"] as? Bool ?? false
                 if openingSession == nil { sessionPath = data["sessionFile"] as? String }
                 refreshSessions()
-            case "get_messages": lines = (data["messages"] as? [[String:Any]] ?? []).reduce(into:[Line]()) { Line.add($1,to:&$0) }
+            case "get_messages": lines = history ?? []
             case "get_available_models":
                 models = (data["models"] as? [[String:Any]] ?? []).compactMap(ModelChoice.init)
                 catalogLoaded = true

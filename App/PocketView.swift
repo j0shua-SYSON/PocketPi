@@ -210,13 +210,17 @@ private struct ConversationView: View {
                     if !book.ready && book.canConfigure {
                         Button("Connect a provider") { showModels = true }.buttonStyle(.bordered)
                     } else if !book.ready { ProgressView().controlSize(.small) }
-                }.padding().frame(maxWidth:420)
+                }.multilineTextAlignment(.center).padding().frame(maxWidth:420)
+                 .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.center)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment:.leading,spacing:8) {
-                            ForEach(book.lines) { line in
-                                TranscriptLine(line:line) { url in
+                            let lines = book.lines
+                            let streaming = book.draftReply
+                            ForEach(0..<(lines.count + (streaming.isEmpty ? 0 : 1)),id:\.self) { index in
+                                let line = index < lines.count ? lines[index] : Line(id:index,kind:.assistant,text:streaming)
+                                TranscriptLine(line:line,onSelection:{ followsTail = false }) { url in
                                     do { try book.browser.navigate(url.absoluteString); destination = .browser }
                                     catch { book.problem = error.localizedDescription }
                                 }.padding(.vertical,line.kind == .activity || line.kind == .shell ? 0 : 5)
@@ -233,7 +237,6 @@ private struct ConversationView: View {
                                     } else { Text("Sending to Pi…").font(.caption).foregroundStyle(.secondary) }
                                 }.frame(maxWidth:.infinity,alignment:.trailing)
                             }
-                            if !book.draftReply.isEmpty { AssistantText(source:book.draftReply) }
                             if book.busy || book.shellRunning {
                                 HStack(spacing:8) {
                                     ProgressView().controlSize(.small)
@@ -244,7 +247,7 @@ private struct ConversationView: View {
                                 .onAppear { if #unavailable(iOS 18.0), destination == .chat { followsTail = true } }
                                 .onDisappear { if #unavailable(iOS 18.0), destination == .chat { followsTail = false } }
                         }.frame(maxWidth:min(readingWidth,800)).padding(20).frame(maxWidth:.infinity)
-                    }.chatScroll(followsTail:$followsTail).scrollDismissesKeyboard(.interactively)
+                    }.accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail).scrollDismissesKeyboard(.interactively)
                     .onChange(of:book.draftReply.utf8.count / 128) {
                         if destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) }
                     }

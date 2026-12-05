@@ -1,6 +1,9 @@
 import XCTest
 
 final class PocketPiTests: XCTestCase {
+    private func rendered(_ text:String,in app:XCUIApplication,id:String = "assistant-output") -> XCUIElement {
+        app.descendants(matching:.any).matching(NSPredicate(format:"identifier == %@ AND (value CONTAINS %@ OR label CONTAINS %@)",id,text,text)).firstMatch
+    }
     private func launchChat(_ app:XCUIApplication) {
         app.launch()
         let pill = app.buttons["Choose model"].firstMatch
@@ -78,12 +81,12 @@ final class PocketPiTests: XCTestCase {
         XCTAssertEqual(composer.value as? String,"Write result.txt.")
         capture(app,"Draft after keyboard dismissal")
         app.buttons["Send message"].tap()
-        XCTAssertTrue(app.staticTexts["Finished."].waitForExistence(timeout:120), app.debugDescription)
+        XCTAssertTrue(rendered("Finished.",in:app).waitForExistence(timeout:120), app.debugDescription)
         let code = app.descendants(matching:.any)["code-output"].firstMatch
         XCTAssertTrue(code.waitForExistence(timeout:8))
-        XCTAssertFalse(app.staticTexts["let proof = 42"].exists)
+        XCTAssertFalse(rendered("let proof = 42",in:app,id:"output-text").exists)
         code.tap()
-        XCTAssertTrue(app.staticTexts["let proof = 42"].waitForExistence(timeout:8),app.debugDescription)
+        XCTAssertTrue(rendered("let proof = 42",in:app,id:"output-text").waitForExistence(timeout:8),app.debugDescription)
         code.tap()
         let write = app.descendants(matching:.any)["tool-write"].firstMatch
         XCTAssertTrue(write.waitForExistence(timeout:8))
@@ -96,33 +99,31 @@ final class PocketPiTests: XCTestCase {
         composer.typeText("cat result.txt")
         app.buttons["Send message"].tap()
         expandShell(in:app)
-        XCTAssertTrue(app.staticTexts["Pi wrote this."].waitForExistence(timeout:60), app.debugDescription)
+        XCTAssertTrue(rendered("Pi wrote this.",in:app,id:"output-text").waitForExistence(timeout:60), app.debugDescription)
         app.buttons["Conversation actions"].tap()
         app.buttons["Message Pi"].tap()
         composer.tap()
         composer.typeText("Browse the fixture.")
         app.buttons["Send message"].tap()
-        XCTAssertTrue(app.staticTexts["Browser verified."].waitForExistence(timeout:160), app.debugDescription)
-        let scroll = app.scrollViews.containing(.staticText,identifier:"Browser verified.").firstMatch
+        let visibleRow = rendered("Browser verified.",in:app)
+        XCTAssertTrue(visibleRow.waitForExistence(timeout:160),app.debugDescription)
+        let scroll = app.scrollViews["chat-transcript"].firstMatch
         XCTAssertTrue(scroll.exists)
         let from = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.55,dy:0.40))
         from.press(forDuration:0.10,thenDragTo:from.withOffset(CGVector(dx:0,dy:110)),withVelocity:.slow,thenHoldForDuration:0.25)
-        let anchorRow = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@","Browser step ")).allElementsBoundByIndex.first { row in
-            row.frame.midY > scroll.frame.minY+20 && row.frame.midY < composer.frame.minY-24 && row.isHittable
-        }
-        let visibleRow = try XCTUnwrap(anchorRow,app.debugDescription)
-        let before = visibleRow.frame.midY
+        XCTAssertTrue(visibleRow.frame.intersects(scroll.frame))
+        let before = visibleRow.frame.minY
         capture(app,"Conversation")
         app.buttons["Browser"].firstMatch.tap()
         XCTAssertTrue(app.webViews.staticTexts["Browser proof"].firstMatch.waitForExistence(timeout:30), app.debugDescription)
         capture(app,"Shared browser")
         XCTAssertTrue(app.buttons["Folders"].firstMatch.isHittable, "An agent action captured the keyboard.")
         app.buttons["Chat"].firstMatch.tap()
-        XCTAssertTrue(visibleRow.isHittable,app.debugDescription)
-        XCTAssertEqual(visibleRow.frame.midY,before,accuracy:28,"Returning from Browser moved the conversation.")
+        XCTAssertTrue(visibleRow.frame.intersects(scroll.frame),app.debugDescription)
+        XCTAssertEqual(visibleRow.frame.minY,before,accuracy:28,"Returning from Browser moved the conversation.")
         composer.tap(); composer.typeText("Search the index.")
         app.buttons["Send message"].tap()
-        XCTAssertTrue(app.staticTexts["Native search verified."].waitForExistence(timeout:90),app.debugDescription)
+        XCTAssertTrue(rendered("Native search verified.",in:app).waitForExistence(timeout:90),app.debugDescription)
         let searchActivity = app.buttons["tool-web_search"].firstMatch
         XCTAssertEqual(searchActivity.value as? String,"Collapsed")
         XCTAssertFalse(app.buttons["activity-step-search1"].exists)
@@ -178,8 +179,18 @@ final class PocketPiTests: XCTestCase {
     func testProviderManagementAndSettings() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        launchChat(app)
-        app.buttons["Choose model"].firstMatch.tap()
+        app.launch()
+        let picker = app.buttons["Choose model"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout:20))
+        picker.tap()
+        let label = app.staticTexts["provider-status"].firstMatch
+        if label.waitForExistence(timeout:2) {
+            let center = app.navigationBars["Models"].frame.midX
+            XCTAssertEqual(label.frame.midX,center,accuracy:3)
+            let spinner = app.descendants(matching:.any)["provider-spinner"].firstMatch
+            if spinner.exists { XCTAssertEqual(spinner.frame.midX,center,accuracy:3) }
+            capture(app,"Centered model loading")
+        }
         app.buttons["manage-providers"].firstMatch.tap()
         let add = app.buttons["add-provider"].firstMatch
         let ready = NSPredicate(format:"exists == true AND enabled == true")
@@ -251,7 +262,7 @@ final class PocketPiTests: XCTestCase {
         let composer = app.descendants(matching:.any)["composer"].firstMatch
         composer.tap(); composer.typeText("Model identity")
         app.buttons["Send message"].tap()
-        XCTAssertTrue(app.staticTexts["Serving legacy-1"].waitForExistence(timeout:90),app.debugDescription)
+        XCTAssertTrue(rendered("Serving legacy-1",in:app).waitForExistence(timeout:90),app.debugDescription)
         app.buttons["Conversation actions"].tap()
         app.buttons["New chat"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout:25))
@@ -261,7 +272,19 @@ final class PocketPiTests: XCTestCase {
         capture(app,"Conversation picker")
         savedChat.tap()
         XCTAssertTrue(app.textViews["composer"].firstMatch.waitForExistence(timeout:3))
-        XCTAssertTrue(app.staticTexts["Serving legacy-1"].waitForExistence(timeout:30),app.debugDescription)
+        let reply = rendered("Serving legacy-1",in:app)
+        XCTAssertTrue(reply.waitForExistence(timeout:30),app.debugDescription)
+        reply.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:20,dy:10)).press(forDuration:1)
+        let copy = app.descendants(matching:.any).matching(NSPredicate(format:"label == %@","Copy")).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout:6),app.debugDescription)
+        capture(app,"Native reply selection")
+        copy.tap()
+        composer.tap()
+        composer.coordinate(withNormalizedOffset:CGVector(dx:0.15,dy:0.5)).press(forDuration:1)
+        let paste = app.descendants(matching:.any).matching(NSPredicate(format:"label == %@","Paste")).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout:6),app.debugDescription)
+        paste.tap()
+        XCTAssertEqual(composer.value as? String,"Serving")
         pill.tap(); provider.tap()
         app.buttons["model-fixture/offline-test"].firstMatch.tap()
     }
@@ -300,7 +323,7 @@ final class PocketPiTests: XCTestCase {
             }
             capture(app,"Photo composer")
             app.buttons["Send message"].tap()
-            XCTAssertTrue(app.staticTexts[caption.isEmpty ? "Photo received." : "Caption and photo received."].waitForExistence(timeout:120),app.debugDescription)
+            XCTAssertTrue(rendered(caption.isEmpty ? "Photo received." : "Caption and photo received.",in:app).waitForExistence(timeout:120),app.debugDescription)
         }
         capture(app,"Photo conversation")
     }
@@ -332,9 +355,11 @@ final class PocketPiTests: XCTestCase {
         let row = app.buttons.matching(NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "shell-output","sleep 42")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:35),app.debugDescription)
         row.tap()
-        let output = app.staticTexts.matching(NSPredicate(format:"label MATCHES %@", "background-[0-9]+\\s*")).firstMatch
+        let output = app.descendants(matching:.any).matching(NSPredicate(format:"identifier == %@ AND (value MATCHES %@ OR label MATCHES %@)","output-text","background-[0-9]+\\s*","background-[0-9]+\\s*")).firstMatch
         XCTAssertTrue(output.waitForExistence(timeout:8),app.debugDescription)
-        let timestamp = try XCTUnwrap(Int(output.label.trimmingCharacters(in:.whitespacesAndNewlines).dropFirst("background-".count)))
+        let value = output.value as? String ?? output.label
+        let stamp = try XCTUnwrap(value.range(of:"background-[0-9]+",options:.regularExpression))
+        let timestamp = try XCTUnwrap(Int(value[stamp].dropFirst("background-".count)))
         XCTAssertLessThan(timestamp,returned,"The shell command finished after returning to the app.")
     }
 
@@ -376,7 +401,7 @@ final class PocketPiTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:180),.completed,app.debugDescription)
         send.tap()
         expandShell(in:app)
-        let output = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@", "Folder-mounted.")).firstMatch
+        let output = rendered("Folder-mounted.",in:app,id:"output-text")
         XCTAssertTrue(output.waitForExistence(timeout:60),app.debugDescription)
         capture(app,"Mounted workspace")
         app.launch()

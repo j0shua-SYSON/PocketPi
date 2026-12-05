@@ -105,6 +105,7 @@ struct Line: Identifiable {
 
 struct TranscriptLine: View {
     let line: Line
+    var onSelection:() -> Void = {}
     let openLink:(URL) -> Void
     var body: some View {
         switch line.kind {
@@ -113,7 +114,7 @@ struct TranscriptLine: View {
         case .shell:
             OutputDisclosure(title:"Shell output",text:line.text,command:line.command,exitCode:line.exitCode)
         case .activity: ToolActivity(steps:line.steps,openLink:openLink)
-        case .assistant: AssistantText(source:line.text)
+        case .assistant: AssistantText(source:line.text,onSelection:onSelection)
         }
     }
 }
@@ -137,14 +138,16 @@ struct UserBubble:View {
 }
 
 struct AssistantText: View {
-    struct Block {
+    struct Block:Equatable {
         enum Style { case paragraph, heading, code }
         let style: Style
         let text: String
         var language: String = ""
     }
-    let blocks:[Block]
-    init(source:String) {
+    let sections:[[Block]]
+    let onSelection:() -> Void
+    init(source:String,onSelection:@escaping () -> Void = {}) {
+        self.onSelection = onSelection
         var parsed:[Block] = [], lines:[String] = []
         var fence:String?
         var language = ""
@@ -167,18 +170,21 @@ struct AssistantText: View {
             else { lines.append(row) }
         }
         flush(fence == nil ? .paragraph : .code)
-        blocks = parsed
+        var groups = [[Block]]()
+        for block in parsed {
+            if block.style != .code, let last = groups.indices.last, groups[last].first?.style != .code { groups[last].append(block) }
+            else { groups.append([block]) }
+        }
+        sections = groups
     }
     var body: some View {
         VStack(alignment:.leading,spacing:9) {
-            ForEach(blocks.indices,id:\.self) { index in
-                let block = blocks[index]
+            ForEach(sections.indices,id:\.self) { index in
+                let block = sections[index][0]
                 if block.style == .code {
                     OutputDisclosure(title:block.language.isEmpty ? "Code" : block.language,text:block.text)
                 } else {
-                    let text = (try? AttributedString(markdown:block.text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(block.text)
-                    Text(text).font(block.style == .heading ? .headline : .body).lineSpacing(3).textSelection(.enabled)
-                        .accessibilityAddTraits(block.style == .heading ? .isHeader : [])
+                    SelectableReply(paragraphs:sections[index],onSelection:onSelection)
                 }
             }
         }.frame(maxWidth:.infinity,alignment:.leading)
@@ -204,7 +210,7 @@ private struct OutputDisclosure: View {
                 Text(command != nil ? "Ran command" : (title == "Code" ? title : title + " code")).font(.subheadline.weight(.medium))
                 if let exitCode, exitCode != 0 { Text("Exit \(exitCode)").font(.caption).foregroundStyle(.red) }
             }.foregroundStyle(.secondary)
-             .accessibilityLabel(command.map { "Ran command, " + $0 } ?? title + " code")
+             .accessibilityLabel(command.map { "Ran command, " + $0 } ?? (title == "Code" ? title : title + " code"))
         }.disclosureGroupStyle(TranscriptDisclosure(id:command == nil ? "code-output" : "shell-output"))
     }
 }
@@ -246,9 +252,8 @@ struct OutputText: View {
             else {
                 let preview = text.prefix(limit)
                 let rows = preview.split(separator:"\n",maxSplits:11,omittingEmptySubsequences:false).count
-                ScrollView([.horizontal,.vertical]) {
-                    Text(verbatim:String(preview)).font(.system(.callout,design:.monospaced)).fixedSize().textSelection(.enabled)
-                }.frame(height:min(260,CGFloat(max(1,rows))*lineHeight+4)).frame(maxWidth:.infinity,alignment:.leading)
+                SelectableReply(paragraphs:[],literal:String(preview))
+                    .frame(height:min(260,CGFloat(max(1,rows))*lineHeight+4)).frame(maxWidth:.infinity,alignment:.leading)
                 if preview.endIndex != text.endIndex { Button("Show more output") { limit += 12000 }.font(.caption) }
             }
         }
