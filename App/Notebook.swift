@@ -41,6 +41,7 @@ struct Dialog: Identifiable {
 @MainActor
 final class Notebook: ObservableObject {
     @Published var lines = [Line]()
+    @Published var transcriptIdentity = UUID()
     @Published var models = [ModelChoice]()
     @Published var model: ModelChoice?
     @Published var sessions = [SavedSession]()
@@ -84,6 +85,7 @@ final class Notebook: ObservableObject {
                 self.canConfigure = false
                 self.sessions = []
                 self.lines = []
+                self.transcriptIdentity = UUID()
                 self.draftReply = ""
                 self.pending = []
                 self.scanGeneration += 1
@@ -137,7 +139,8 @@ final class Notebook: ObservableObject {
     }
     func submit(_ text: String, photo: Data? = nil) {
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photo == nil { return }
-        var args: [String:Any] = ["message":text, "streamingBehavior":"steer"]
+        let mode = UserDefaults.standard.string(forKey:"duringTurn") == "followUp" ? "followUp" : "steer"
+        var args: [String:Any] = ["message":text, "streamingBehavior":mode]
         if let photo { args["images"] = [["type":"image","mimeType":"image/jpeg","data":photo.base64EncodedString()]] }
         let prompt = PendingPrompt(text:text,photo:photo)
         pending.append(prompt)
@@ -214,6 +217,7 @@ final class Notebook: ObservableObject {
             case "set_session_name": refreshSessions()
             case "bash": send("get_messages")
             case "switch_session", "new_session":
+                transcriptIdentity = UUID()
                 draftReply = ""; lines = []; pending = []; send("get_state"); send("get_messages")
             case "prompt":
                 if data["disposition"] as? String == "handled" { pending.removeAll { $0.id == item["id"] as? String }; busy = false; send("get_available_models"); send("get_state") }

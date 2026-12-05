@@ -6,7 +6,7 @@ struct SessionSidebar: View {
     let open: (SavedSession) -> Void
     let newChat: () -> Void
     let settings: () -> Void
-    @Environment(\.horizontalSizeClass) private var widthClass
+    let showsDestinations:Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = ""
     @State private var searching = false
@@ -30,7 +30,7 @@ struct SessionSidebar: View {
                     }
                 }.listRowBackground(Color.clear)
             }
-            if !searching && widthClass == .regular {
+            if !searching && showsDestinations {
                 Section {
                     ForEach(Destination.allCases,id:\.self) { item in
                         Button { destination = item } label: {
@@ -55,10 +55,10 @@ struct SessionSidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .navigationTitle(widthClass == .regular ? "" : "PocketPi")
+        .navigationTitle(showsDestinations ? "" : "PocketPi")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if widthClass == .regular {
+            if showsDestinations {
                 ToolbarItem(placement:.topBarLeading) {
                     Text("PocketPi").font(.system(.title3,design:.serif).weight(.semibold)).accessibilityAddTraits(.isHeader)
                 }

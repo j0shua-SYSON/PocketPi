@@ -40,6 +40,7 @@ struct PiSettingsView: View {
     @State private var loaded = false
     @State private var showModels = false
     @State private var showBackground = false
+    @AppStorage("duringTurn") private var duringTurn = "steer"
 
     var body: some View {
         NavigationStack {
@@ -49,6 +50,9 @@ struct PiSettingsView: View {
                     Button { showBackground = true } label: { Label("Background activity",systemImage:"moon") }
                 }
                 Section {
+                    Picker("Send during a turn",selection:$duringTurn) {
+                        Text("Steer Pi").tag("steer"); Text("Queue a follow-up").tag("followUp")
+                    }
                     Picker("Steering messages",selection:value("steeringMode","one-at-a-time")) {
                         Text("One at a time").tag("one-at-a-time"); Text("All together").tag("all")
                     }

@@ -17,6 +17,8 @@ struct EndpointDraft {
     var baseURL: String
     var api: String
     var models: String
+    var visionModels = Set<String>()
+    var modelIDs:[String] { models.split(whereSeparator:{ $0.isWhitespace || $0 == "," }).map(String.init) }
 }
 
 final class ProviderLibrary {
@@ -80,11 +82,19 @@ final class ProviderLibrary {
         let existing = try credential(id)
         if new, try configured().contains(id) || presets.contains(where:{ $0.id == id }) { throw PocketError("This provider ID already exists.") }
         guard let url = URL(string:draft.baseURL.trimmingCharacters(in:.whitespacesAndNewlines)), ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { throw PocketError("Enter a complete HTTP or HTTPS base URL.") }
-        let ids = draft.models.split(whereSeparator:{ $0.isWhitespace || $0 == "," }).map(String.init)
+        let ids = draft.modelIDs
         guard !ids.isEmpty, Set(ids).count == ids.count else { throw PocketError("Enter one unique model ID per line.") }
         var provider = try custom(id) ?? [:]
         let old = provider["models"] as? [Object] ?? []
-        provider["models"] = ids.map { id in old.first(where:{ $0["id"] as? String == id }) ?? ["id":id] }
+        provider["models"] = ids.map { id -> Object in
+            var entry = old.first(where:{ $0["id"] as? String == id }) ?? ["id":id]
+            var input = entry["input"] as? [String] ?? ["text"]
+            if draft.visionModels.contains(id) && !input.contains("image") { input.append("image"); entry["input"] = input }
+            if !draft.visionModels.contains(id) && input.contains("image") {
+                input.removeAll { $0 == "image" }; entry["input"] = input.isEmpty ? ["text"] : input
+            }
+            return entry
+        }
         provider["baseUrl"] = url.absoluteString
         provider["api"] = draft.api
         var auth: Object = [:]

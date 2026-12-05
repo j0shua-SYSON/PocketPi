@@ -82,9 +82,11 @@ jobs:
       - name: Exercise upstream Pi
         run: bash Scripts/simulator.sh "${{ matrix.family }}"
       - uses: actions/upload-artifact@v4
+        if: always() && !cancelled()
         with:
           name: ${{ matrix.family }}-screenshots
           path: work/${{ matrix.family }}-screenshots/
+          if-no-files-found: ignore
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

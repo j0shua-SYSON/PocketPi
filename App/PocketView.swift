@@ -55,6 +55,7 @@ private struct ConversationView: View {
     @State private var showSettings = false
     @State private var followsTail = true
     @State private var shell = false
+    @AppStorage("duringTurn") private var duringTurn = "steer"
     @State private var column: NavigationSplitViewColumn = .detail
     @State private var dialogText = ""
     @State private var showCommands = false
@@ -164,7 +165,7 @@ private struct ConversationView: View {
             if session.id != book.sessionPath { book.send("switch_session",["sessionPath":session.id]) }
             destination = .chat
             column = .detail
-        },newChat:newChat,settings:{ showSettings = true })
+        },newChat:newChat,settings:{ showSettings = true },showsDestinations:widthClass == .regular)
     }
     private var conversation: some View {
         ZStack {
@@ -195,7 +196,12 @@ private struct ConversationView: View {
                                 }.frame(maxWidth:.infinity,alignment:.trailing)
                             }
                             if !book.draftReply.isEmpty { AssistantText(source:book.draftReply) }
-                            if book.busy { ProgressView().accessibilityLabel("Pi is working") }
+                            if book.busy || book.shellRunning {
+                                HStack(spacing:8) {
+                                    ProgressView().controlSize(.small)
+                                    Text(book.shellRunning ? "Running command…" : "Pi is working…").font(.footnote).foregroundStyle(.secondary)
+                                }
+                            }
                             Color.clear.frame(height:1).id("bottom")
                                 .onAppear { if destination == .chat { followsTail = true } }
                                 .onDisappear { if destination == .chat { followsTail = false } }
@@ -205,7 +211,7 @@ private struct ConversationView: View {
                         guard destination == .chat, followsTail else { return }
                         withAnimation(reduceMotion ? nil : .easeOut(duration:0.2)) { proxy.scrollTo("bottom",anchor:.bottom) }
                     }
-                }
+                }.id(book.transcriptIdentity)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
         .background(colorScheme == .dark && contrast == .standard ? Color(white:0.10) : Color(uiColor:.systemBackground))
@@ -237,7 +243,7 @@ private struct ConversationView: View {
                 }.padding(4).background(controlSurface,in:RoundedRectangle(cornerRadius:13))
                     .transition(reduceMotion ? .identity : .opacity.combined(with:.move(edge:.bottom)))
             }
-            TextField(shell ? "Shell command" : (book.busy ? "Steer Pi" : "Ask Pi"),text:$draft,axis:.vertical)
+            TextField(shell ? "Shell command" : (book.busy ? (duringTurn == "followUp" ? "Queue a follow-up" : "Steer Pi") : "Ask Pi"),text:$draft,axis:.vertical)
                 .focused($writing).lineLimit(1...7).font(.title3).padding(.horizontal,7).padding(.top,5)
                 .autocorrectionDisabled(shell).textInputAutocapitalization(shell ? .never : .sentences)
                 .accessibilityIdentifier("composer")
@@ -260,6 +266,9 @@ private struct ConversationView: View {
                 Button { showModels = true } label: {
                     HStack(spacing:7) {
                         Text(book.model?.name ?? "Models").lineLimit(1).font(.subheadline.weight(.semibold))
+                        if usePopover && book.effort != "off" && book.effortLevels.count > 1 {
+                            Text(book.effort.capitalized).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        }
                         Image(systemName:"chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     }.padding(.horizontal,13).padding(.vertical,8).background(controlSurface,in:Capsule())
                      .foregroundStyle(.primary).frame(minHeight:44)

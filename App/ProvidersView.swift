@@ -169,7 +169,10 @@ private struct ProviderEditor: View {
         let presetModel = endpoint == "ollama" ? "qwen2.5-coder:7b" : ""
         _draft = State(initialValue:EndpointDraft(id:!existing && endpoint == "compatible" ? "" : id,
             baseURL:config["baseUrl"] as? String ?? "",api:config["api"] as? String ?? "openai-completions",
-            models:existing ? entries.compactMap { $0["id"] as? String }.joined(separator:"\n") : presetModel))
+            models:existing ? entries.compactMap { $0["id"] as? String }.joined(separator:"\n") : presetModel,
+            visionModels:Set(entries.compactMap { entry in
+                (entry["input"] as? [String])?.contains("image") == true ? entry["id"] as? String : nil
+            })))
     }
     var body: some View {
         Form {
@@ -196,6 +199,15 @@ private struct ProviderEditor: View {
                 } header: { Text("Endpoint") } footer: { Text(draft.id == "ollama" ? "Use your server’s address, for example http://ollama.local:11434/v1." : draft.id == "lm-studio" ? "Use your server’s address, for example http://studio.local:1234/v1." : "Enter the base URL used by your model server.") }
                 Section("Model IDs") {
                     TextField("One model ID per line",text:$draft.models,axis:.vertical).lineLimit(2...8)
+                    if !draft.modelIDs.isEmpty {
+                        DisclosureGroup("Models that accept photos") {
+                            ForEach(Set(draft.modelIDs).sorted(),id:\.self) { id in
+                                Toggle(id,isOn:Binding(get:{ draft.visionModels.contains(id) },set:{ enabled in
+                                    if enabled { draft.visionModels.insert(id) } else { draft.visionModels.remove(id) }
+                                }))
+                            }
+                        }
+                    }
                 }
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }

@@ -16,6 +16,7 @@ app=work/simulator/Build/Products/Debug-iphonesimulator/PocketPi.app
 xcrun simctl install "$device" "$app"
 log="$PWD/work/$family-stderr.log"
 bundle=io.github.j0shua-SYSON.PocketPi
+xcrun simctl privacy "$device" grant location "$bundle"
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 state="$data/Library/Application Support/Pi"
 mkdir -p "$state"
@@ -81,10 +82,21 @@ for _ in {1..150}; do
 done
 if ! grep -q 'PocketPi received Pi RPC state' "$log"; then diagnose; exit 1; fi
 if ! xcodebuild "${settings[@]}" -resultBundlePath "work/$family.xcresult" -parallel-testing-enabled NO test-without-building; then
+  xcrun xcresulttool export attachments --path "work/$family.xcresult" --output-path "work/$family-screenshots" || true
   diagnose
   exit 1
 fi
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 test "$(cat "$data/Documents/Mount fixture/guest-proof.txt")" = 'Folder-mounted.'
+python3 - "$data/Library/Application Support/Pi" <<'PY'
+from pathlib import Path
+import json,sys
+state=Path(sys.argv[1])
+auth=json.loads((state/'auth.json').read_bytes())
+assert 'openai' not in auth and 'fixture' in auth
+settings=json.loads((state/'settings.json').read_bytes())
+assert settings['retry']['enabled'] is False
+assert settings['images']['autoResize'] is False
+PY
 xcrun xcresulttool export attachments --path "work/$family.xcresult" --output-path "work/$family-screenshots"
 xcrun simctl shutdown "$device"

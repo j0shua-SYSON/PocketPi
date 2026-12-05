@@ -191,6 +191,39 @@ final class PocketPiTests: XCTestCase {
         capture(app,"Photo conversation")
     }
 
+    func testTurnInBackground() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.activate()
+        app.buttons["Conversation actions"].firstMatch.tap()
+        app.buttons["Settings"].firstMatch.tap()
+        app.buttons["Background activity"].firstMatch.tap()
+        let toggle = app.switches["Use location during Pi tasks"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout:8),app.debugDescription)
+        if toggle.value as? String != "1" { toggle.tap() }
+        app.navigationBars["Background activity"].buttons["Done"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
+        app.buttons["Conversation actions"].firstMatch.tap()
+        app.buttons["Shell command"].firstMatch.tap()
+        let composer = app.descendants(matching:.any)["composer"].firstMatch
+        composer.tap()
+        composer.typeText("sleep 12 && date +background-%s")
+        app.buttons["Send message"].tap()
+        XCUIDevice.shared.press(.home)
+        let stayedAway = XCTestExpectation(description:"Stay on the Home Screen until the guest command finishes")
+        DispatchQueue.main.asyncAfter(deadline:.now()+19) { stayedAway.fulfill() }
+        wait(for:[stayedAway],timeout:25)
+        let returned = Int(Date().timeIntervalSince1970)
+        app.activate()
+        let row = app.descendants(matching:.any)["shell-output"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:35),app.debugDescription)
+        row.tap()
+        let output = app.staticTexts.matching(NSPredicate(format:"label MATCHES %@", "background-[0-9]+\\s*")).firstMatch
+        XCTAssertTrue(output.waitForExistence(timeout:8),app.debugDescription)
+        let timestamp = try XCTUnwrap(Int(output.label.trimmingCharacters(in:.whitespacesAndNewlines).dropFirst("background-".count)))
+        XCTAssertLessThan(timestamp,returned,"The shell command finished after returning to the app.")
+    }
+
     func testWorkingFolderFromFiles() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
