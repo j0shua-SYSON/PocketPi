@@ -25,6 +25,9 @@ export async function startFixture() {
         return;
       }
       res.writeHead(200, {"Content-Type":"text/html;charset=utf-8"});
+      // Exercise the interval between committing a document and finishing its contents.
+      res.flushHeaders();
+      await new Promise(resolve=>setTimeout(resolve,250));
       res.end('<!doctype html><title>Pi browser fixture</title><h1>Workspace preview</h1><label>Project<input id="project"></label><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">Save</button><output></output>');
       return;
     }

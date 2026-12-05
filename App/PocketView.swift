@@ -257,6 +257,11 @@ private struct ConversationView: View {
                         guard destination == .chat, followsTail else { return }
                         withAnimation(reduceMotion ? nil : .easeOut(duration:0.2)) { proxy.scrollTo("bottom",anchor:.bottom) }
                     }
+                    .onChange(of:book.busy) { wasBusy,busy in
+                        if wasBusy && !busy && followsTail && destination == .chat {
+                            proxy.scrollTo("bottom",anchor:.bottom)
+                        }
+                    }
                     .overlay(alignment:.bottom) {
                         if !followsTail {
                             Button {

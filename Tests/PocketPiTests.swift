@@ -135,7 +135,13 @@ final class PocketPiTests: XCTestCase {
         composer.tap(); composer.typeText("Search the index.")
         app.buttons["Send message"].tap()
         XCTAssertTrue(rendered("Native search verified.",in:app).waitForExistence(timeout:90),app.debugDescription)
+        let settled = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:app.buttons["Stop"].firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for:[settled],timeout:45),.completed,app.debugDescription)
         let searchActivity = app.buttons["tool-web_search"].firstMatch
+        if searchActivity.frame.maxY >= composer.frame.minY {
+            let end = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.65,dy:0.39))
+            end.withOffset(CGVector(dx:0,dy:180)).press(forDuration:0.1,thenDragTo:end)
+        }
         XCTAssertEqual(searchActivity.value as? String,"Collapsed")
         XCTAssertFalse(app.buttons["activity-step-search1"].exists)
         searchActivity.tap()

@@ -12,6 +12,8 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private let world = WKContentWorld.world(name: "PocketPi.Browser")
     private var watch: DispatchSourceFileSystemObject?
     private var processing = false
+    private var pendingPage:(navigation:WKNavigation,reply:CheckedContinuation<Void,Error>)?
+    private var pageTimeout:Task<Void,Never>?
     private let epoch = UUID().uuidString
     private let directory = Workspace().state.appendingPathComponent("browser-ipc", isDirectory: true)
     private lazy var script = Bundle.main.url(forResource:"PocketBrowser", withExtension:"js").flatMap { try? String(contentsOf:$0, encoding:.utf8) }
@@ -91,23 +93,29 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         }
     }
 
-    func navigate(_ address: String) throws {
+    @discardableResult func navigate(_ address: String) throws -> WKNavigation {
         let text = address.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !text.isEmpty, let url = URL(string:text.contains(":") ? text : "https://" + text),
               ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
             throw PocketError("Enter an HTTP or HTTPS address.")
         }
         errorMessage = nil
-        web.load(URLRequest(url:url))
+        guard let navigation = web.load(URLRequest(url:url)) else { throw PocketError("WebKit could not open that address.") }
         loading = true
+        return navigation
     }
 
     private func perform(_ args: [String:Any]) async throws -> [String:Any] {
         let action = args["action"] as? String
+        let navigation:WKNavigation
         switch action {
-        case "open": try navigate(args["url"] as? String ?? "")
-        case "back": guard web.canGoBack else { throw PocketError("No previous page.") }; web.goBack()
-        case "forward": guard web.canGoForward else { throw PocketError("No next page.") }; web.goForward()
+        case "open": navigation = try navigate(args["url"] as? String ?? "")
+        case "back":
+            guard let previous = web.goBack() else { throw PocketError("No previous page.") }
+            navigation = previous
+        case "forward":
+            guard let next = web.goForward() else { throw PocketError("No next page.") }
+            navigation = next
         case "screenshot":
             guard web.bounds.width > 0 else { throw PocketError("Open the Browser tab to capture its visible contents.") }
             let config = WKSnapshotConfiguration()
@@ -119,18 +127,33 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             guard let scheme = web.url?.scheme, ["https","http"].contains(scheme), script != nil else { throw PocketError("Open a web page first.") }
             let result: Any = try await withCheckedThrowingContinuation { continuation in
                 web.callAsyncJavaScript("return globalThis.pocketBrowser.perform(request)",
-                    arguments:["request":args], in:nil, in:world) { reply in continuation.resume(with:reply) }
+                    arguments:["request":args], in:nil, in:world) { reply in
+                        if case let .failure(error) = reply,
+                           let detail = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String {
+                            continuation.resume(throwing:PocketError(detail))
+                        } else { continuation.resume(with:reply) }
+                    }
             }
             return ["result":result]
         default: throw PocketError("Unknown browser operation.")
         }
-        let limit = Date().addingTimeInterval(25)
-        while web.isLoading && Date() < limit { try await Task.sleep(nanoseconds:100_000_000) }
-        if web.isLoading { throw PocketError("The page is still loading.") }
-        if let errorMessage { throw PocketError(errorMessage) }
+        try await withCheckedThrowingContinuation { (reply:CheckedContinuation<Void,Error>) in
+            pendingPage = (navigation,reply)
+            pageTimeout = Task { [weak self] in
+                do { try await Task.sleep(for:.seconds(25)) } catch { return }
+                self?.completePage(navigation,error:PocketError("The page is still loading."))
+            }
+        }
         return ["result":["url":web.url?.absoluteString ?? "", "title":web.title ?? ""]]
     }
 
+    private func completePage(_ navigation:WKNavigation?,error:Error? = nil) {
+        guard let pending = pendingPage, pending.navigation === navigation else { return }
+        pendingPage = nil
+        pageTimeout?.cancel()
+        pageTimeout = nil
+        if let error { pending.reply.resume(throwing:error) } else { pending.reply.resume() }
+    }
     private func update(_ view: WKWebView) {
         location = view.url?.absoluteString ?? ""
         title = view.title ?? ""
@@ -139,15 +162,18 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         canGoForward = view.canGoForward
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { errorMessage=nil; update(webView) }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { update(webView) }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { didFail(webView,error) }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { didFail(webView,error) }
-    private func didFail(_ webView: WKWebView,_ error: Error) {
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { update(webView); completePage(navigation) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { didFail(webView,navigation,error) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { didFail(webView,navigation,error) }
+    private func didFail(_ webView: WKWebView,_ navigation:WKNavigation?,_ error: Error) {
         update(webView)
         if (error as NSError).code != NSURLErrorCancelled { errorMessage = error.localizedDescription }
+        completePage(navigation,error:error)
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        update(webView); errorMessage = "The web page closed. Reload it to continue."
+        let message = "The web page closed. Reload it to continue."
+        update(webView); errorMessage = message
+        completePage(pendingPage?.navigation,error:PocketError(message))
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
