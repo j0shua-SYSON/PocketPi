@@ -85,20 +85,10 @@ private struct ToolDetails:View {
                 }
             }
             if let result = tool.result {
-                if tool.name == "web_search", !tool.failed, let page = try? JSONDecoder().decode(WebSearch.Page.self,from:Data(result.utf8)) {
+                if let page = tool.searchPage {
                     Text(page.provider).font(.caption).foregroundStyle(.secondary)
                     if page.results.isEmpty { Text("No results").font(.subheadline) }
-                    ForEach(page.results) { hit in
-                        if let link = URL(string:hit.url) {
-                            Button { openLink(link) } label: {
-                                VStack(alignment:.leading,spacing:3) {
-                                    Text(hit.title).font(.subheadline.weight(.semibold))
-                                    Text(link.host ?? hit.url).font(.caption).foregroundStyle(.secondary)
-                                    if !hit.snippet.isEmpty { Text(hit.snippet).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
-                                }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain).accessibilityHint("Opens in PocketPi’s browser")
-                        }
-                    }
+                    ForEach(page.results) { hit in SourceButton(hit:hit,open:openLink) }
                 } else { OutputText(label:tool.failed ? "Error" : "Result",text:result) }
             } else { ProgressView().controlSize(.small).accessibilityLabel("Waiting for Pi") }
         }.padding(.vertical,5)

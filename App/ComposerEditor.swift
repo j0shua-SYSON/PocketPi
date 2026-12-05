@@ -1,6 +1,15 @@
 import SwiftUI
 import UIKit
 
+extension View {
+    func dismissKeyboardOnDownwardSwipe(while editing:Bool,perform dismiss:@escaping () -> Void) -> some View {
+        simultaneousGesture(DragGesture(minimumDistance:12,coordinateSpace:.global).onEnded { drag in
+            let down = drag.translation.height
+            if editing && down > 40 && down > abs(drag.translation.width)*1.35 && drag.predictedEndTranslation.height >= down-5 { dismiss() }
+        },including:editing ? .all : .subviews)
+    }
+}
+
 struct ComposerEditor:UIViewRepresentable {
     @Binding var text:String
     @Binding var focused:Bool

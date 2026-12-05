@@ -164,20 +164,46 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
 private struct WebPage: UIViewRepresentable {
     let web: WKWebView
-    func makeUIView(context: Context) -> WKWebView { web }
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    let editingAddress:Bool
+    let dismissAddress:() -> Void
+    final class Coordinator:NSObject {
+        var dismiss:(() -> Void)?
+        var bounces = false
+        @objc func scrollEnded(_ pan:UIPanGestureRecognizer) {
+            guard pan.state == .ended, let view = pan.view else { return }
+            let travel = pan.translation(in:view)
+            if travel.y > 40 && travel.y > abs(travel.x)*1.35 && pan.velocity(in:view).y >= -40 { dismiss?() }
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> WKWebView {
+        context.coordinator.bounces = web.scrollView.alwaysBounceVertical
+        web.scrollView.panGestureRecognizer.addTarget(context.coordinator,action:#selector(Coordinator.scrollEnded(_:)))
+        return web
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.dismiss = editingAddress ? dismissAddress : nil
+        view.scrollView.alwaysBounceVertical = editingAddress || context.coordinator.bounces
+        view.scrollView.keyboardDismissMode = editingAddress ? .interactive : .none
+    }
+    static func dismantleUIView(_ view:WKWebView,coordinator:Coordinator) {
+        view.scrollView.panGestureRecognizer.removeTarget(coordinator,action:#selector(Coordinator.scrollEnded(_:)))
+        view.scrollView.alwaysBounceVertical = coordinator.bounces
+        view.scrollView.keyboardDismissMode = .none
+    }
 }
 
 struct BrowserView: View {
     @ObservedObject var browser: PocketBrowser
     @State private var address = ""
+    @State private var submitted = false
     @FocusState private var editing: Bool
     var body: some View {
             ZStack {
-                WebPage(web:browser.web)
+                WebPage(web:browser.web,editingAddress:editing,dismissAddress:{ editing = false })
                 if browser.location.isEmpty && !browser.loading {
                     ContentUnavailableView("Browse with Pi",systemImage:"safari",
-                          description:Text("Open a page here or ask Pi to open one in the conversation."))
+                          description:Text("Open a page here or ask Pi to open one in the conversation.")).allowsHitTesting(false)
                 }
             }
             .navigationTitle(browser.title.isEmpty ? "Browser" : browser.title).navigationBarTitleDisplayMode(.inline)
@@ -189,14 +215,22 @@ struct BrowserView: View {
                         Button("Forward",systemImage:"chevron.forward") { browser.web.goForward() }.disabled(!browser.canGoForward)
                         TextField("Website address",text:$address).focused($editing).keyboardType(.URL).submitLabel(.go)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
-                            .onSubmit { do { try browser.navigate(address) } catch { browser.errorMessage=error.localizedDescription } }
+                            .onSubmit {
+                                do { try browser.navigate(address); submitted = true; editing = false }
+                                catch { browser.errorMessage=error.localizedDescription }
+                            }
                         Button(browser.loading ? "Stop loading" : "Reload",systemImage:browser.loading ? "xmark" : "arrow.clockwise") {
                             if browser.loading { browser.web.stopLoading() } else { browser.web.reload() }
                         }
                     }.labelStyle(.iconOnly).controlSize(.large)
                 }.padding(.horizontal).padding(.vertical,8).background(.bar)
             }
-            .onAppear { address=browser.location }
-            .onChange(of:browser.location) { if !editing { address=browser.location } }
+            .dismissKeyboardOnDownwardSwipe(while:editing) { editing = false }
+            .onAppear { if address.isEmpty { address=browser.location } }
+            .onDisappear { editing = false }
+            .onChange(of:editing) { if editing { submitted = false } }
+            .onChange(of:browser.location) { old,new in
+                if !editing && (submitted || address == old || address.isEmpty) { address=new }
+            }
     }
 }

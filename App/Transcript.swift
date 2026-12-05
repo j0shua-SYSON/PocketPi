@@ -7,6 +7,10 @@ struct ToolCall {
     var result: String?
     var failed = false
     var note:String?
+    var searchPage:WebSearch.Page? {
+        guard name == "web_search", !failed, let result else { return nil }
+        return try? JSONDecoder().decode(WebSearch.Page.self,from:Data(result.utf8))
+    }
 
     var activity:String {
         switch name {
@@ -46,6 +50,7 @@ struct Line: Identifiable {
     var command:String?
     var exitCode:Int?
     var photos:[Data] = []
+    var reply:ReplyActions?
 
     static func text(of message:[String:Any]) -> String {
         if let text = message["content"] as? String { return text }
@@ -57,6 +62,7 @@ struct Line: Identifiable {
     static func add(_ message:[String:Any],to transcript:inout [Line]) {
         switch message["role"] as? String {
         case "assistant":
+            let start = transcript.count
             if let blocks = message["content"] as? [[String:Any]] {
                 let firstCall = blocks.firstIndex { $0["type"] as? String == "toolCall" }
                 var notes = [String]()
@@ -72,6 +78,16 @@ struct Line: Identifiable {
                 }
             } else if let text = message["content"] as? String, !text.isEmpty { transcript.append(Line(id:transcript.count,kind:.assistant,text:text)) }
             if let error = message["errorMessage"] as? String, !error.isEmpty { transcript.append(Line(id:transcript.count,kind:.assistant,text:error)) }
+            else if let last = transcript.indices.last, last >= start, transcript[last].kind == .assistant,
+                    ["stop","length"].contains(message["stopReason"] as? String ?? "stop"),
+                    transcript[start...].allSatisfy({ $0.kind == .assistant }) {
+                let text = transcript[start...].map(\.text).joined(separator:"\n\n")
+                var seen = Set<String>()
+                let boundary = transcript[..<start].lastIndex { $0.kind == .user || $0.reply != nil }
+                let sources = transcript[(boundary.map { $0+1 } ?? 0)..<start].flatMap(\.steps).compactMap(\.searchPage)
+                    .flatMap(\.results).filter { seen.insert($0.url).inserted }
+                transcript[last].reply = ReplyActions(text:text,sources:sources)
+            }
         case "toolResult":
             let result = text(of:message)
             let failed = message["isError"] as? Bool ?? false
@@ -114,7 +130,11 @@ struct TranscriptLine: View {
         case .shell:
             OutputDisclosure(title:"Shell output",text:line.text,command:line.command,exitCode:line.exitCode)
         case .activity: ToolActivity(steps:line.steps,openLink:openLink)
-        case .assistant: AssistantText(source:line.text,onSelection:onSelection)
+        case .assistant:
+            VStack(alignment:.leading,spacing:4) {
+                AssistantText(source:line.text,onSelection:onSelection)
+                if let reply = line.reply { ReplyFooter(reply:reply,openLink:openLink) }
+            }
         }
     }
 }

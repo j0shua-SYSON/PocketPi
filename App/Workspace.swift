@@ -24,23 +24,33 @@ struct Workspace {
             // Photos from the composer are already encoded to the selected model's limits by ImageIO.
             try settings.apply(["images.autoResize":false])
         }
-        let root = support.appendingPathComponent("Linux-1.8.0-v1")
-        if !files.fileExists(atPath: root.path) {
-            progress("Installing Linux and Pi…")
+        let bundledRoot = support.appendingPathComponent("Linux-1.8.0-v1")
+        let previousRoot = support.appendingPathComponent("Linux-1.0.2-v3")
+        let upgrading = !files.fileExists(atPath:bundledRoot.path) && files.fileExists(atPath:previousRoot.path)
+        let root = upgrading ? previousRoot : bundledRoot
+        let modules = support.appendingPathComponent("PiModules-1.8.0")
+        let install = upgrading ? modules : root
+        if !files.fileExists(atPath:install.path) {
+            progress(upgrading ? "Updating Pi…" : "Installing Linux and Pi…")
             guard let archive = Bundle.main.url(forResource: "root.tar", withExtension: "gz") else {
                 throw PocketError("The bundled Linux filesystem is missing.")
             }
             let stage = support.appendingPathComponent(UUID().uuidString)
             defer { try? files.removeItem(at: stage) }
             var message = [CChar](repeating: 0, count: 1024)
-            guard pp_import(archive.path, stage.path, &message, 1024) == 0 else {
+            let result:Int32
+            if upgrading {
+                try files.createDirectory(at:stage,withIntermediateDirectories:false)
+                result = pp_extract_modules(archive.path,stage.resolvingSymlinksInPath().path,&message,1024)
+            } else { result = pp_import(archive.path,stage.path,&message,1024) }
+            guard result == 0 else {
                 throw PocketError(String(cString: message))
             }
-            try files.moveItem(at: stage, to: root)
+            try files.moveItem(at:stage,to:install)
         }
         progress("Starting the Linux workspace…")
         guard let tools = Bundle.main.url(forResource:"NativeTools",withExtension:nil) else { throw PocketError("The bundled Pi tools are missing.") }
-        let status = pp_boot(root.appendingPathComponent("data").path, documents.path, state.path, tools.path)
+        let status = pp_boot(root.appendingPathComponent("data").path,documents.path,state.path,tools.path,upgrading ? modules.path : "")
         if status != 0 { throw PocketError("Linux could not start (\(status)).") }
     }
 }

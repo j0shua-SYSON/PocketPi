@@ -21,6 +21,19 @@ xcrun simctl privacy "$device" grant location "$bundle"
 xcrun simctl location "$device" set 37.3349,-122.0090
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 state="$data/Library/Application Support/Pi"
+if [[ $family == iPad ]]; then
+  # Exercise the preview upgrade against an installed guest with an obsolete CLI.
+  support="$data/Library/Application Support"
+  fresh="$support/Linux-1.8.0-v1"
+  previous="$support/Linux-1.0.2-v3"
+  test ! -e "$previous"
+  xcrun simctl launch "$device" "$bundle"
+  for _ in {1..120}; do [[ -d "$fresh" ]] && break; sleep 1; done
+  test -f "$fresh/meta.db"
+  xcrun simctl terminate "$device" "$bundle"
+  mv "$fresh" "$previous"
+  echo 'throw Error("Previous Pi package is still active")' > "$previous/data/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+fi
 mkdir -p "$state"
 mkdir -p "$state/prompts"
 echo 'Summarize this workspace.' > "$state/prompts/check-project.md"
@@ -98,6 +111,11 @@ if ! xcodebuild "${settings[@]}" -resultBundlePath "work/$family.xcresult" -para
 fi
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 test "$(cat "$data/Documents/Mount fixture/guest-proof.txt")" = 'Folder-mounted.'
+if [[ $family == iPad ]]; then
+  support="$data/Library/Application Support"
+  test -f "$support/Linux-1.0.2-v3/meta.db" && test ! -e "$support/Linux-1.8.0-v1"
+  test -f "$support/PiModules-1.8.0/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
+fi
 python3 - "$data/Library/Application Support/Pi" <<'PY'
 from pathlib import Path
 import json,sys

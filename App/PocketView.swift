@@ -371,12 +371,7 @@ private struct ConversationView: View {
         .background(surface,in:RoundedRectangle(cornerRadius:26,style:.continuous))
         .overlay { RoundedRectangle(cornerRadius:26,style:.continuous)
                 .strokeBorder(writing ? inkAccent.opacity(0.7) : Color.primary.opacity(contrast == .increased ? 0.48 : 0.16),lineWidth:writing ? 1.5 : 1) }
-        .simultaneousGesture(DragGesture(minimumDistance:12,coordinateSpace:.global).onEnded { drag in
-            let down = drag.translation.height
-            if writing && down > 40 && down > abs(drag.translation.width)*1.35 && drag.predictedEndTranslation.height >= down-5 {
-                writing = false
-            }
-        })
+        .dismissKeyboardOnDownwardSwipe(while:writing) { writing = false }
         .shadow(color:.black.opacity(colorScheme == .dark ? 0.22 : 0.10),radius:12,y:4)
         .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.bottom,8)
         .animation(reduceMotion ? nil : .spring(response:0.26,dampingFraction:0.9),value:photoData != nil)
