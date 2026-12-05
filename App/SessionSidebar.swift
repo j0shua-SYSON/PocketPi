@@ -13,6 +13,17 @@ struct SessionSidebar: View {
     @State private var renaming = false
     @State private var proposedName = ""
     @FocusState private var searchFocused: Bool
+    private enum DayGroup:String,CaseIterable {
+        case today = "Today", yesterday = "Yesterday", week = "Previous 7 days", earlier = "Earlier"
+        static func group(_ date:Date) -> Self {
+            let calendar = Calendar.current
+            if calendar.isDateInToday(date) { return .today }
+            if calendar.isDateInYesterday(date) { return .yesterday }
+            let start = calendar.startOfDay(for:Date())
+            if let week = calendar.date(byAdding:.day,value:-6,to:start), date >= week { return .week }
+            return .earlier
+        }
+    }
     private var matches: [SavedSession] {
         search.isEmpty ? book.sessions : book.sessions.filter { $0.name.localizedCaseInsensitiveContains(search) }
     }
@@ -47,16 +58,22 @@ struct SessionSidebar: View {
                     ForEach(matches.filter { book.pinnedSessions.contains($0.id) }) { sessionRow($0) }
                 }
             }
-            Section(searching ? "Search results" : "Recents") {
-                ForEach(matches.filter { searching || !book.pinnedSessions.contains($0.id) }) { sessionRow($0) }
-                if matches.isEmpty {
-                    Text(search.isEmpty ? "No conversations yet" : "No matching conversations").foregroundStyle(.secondary)
+            if searching {
+                Section("Search results") { ForEach(matches) { sessionRow($0) } }
+            } else {
+                let groups = Dictionary(grouping:matches.filter { !book.pinnedSessions.contains($0.id) },by:{ DayGroup.group($0.date) })
+                ForEach(DayGroup.allCases,id:\.self) { group in
+                    if let sessions = groups[group] { Section(group.rawValue) { ForEach(sessions) { sessionRow($0) } } }
                 }
             }
+            if matches.isEmpty {
+                Text(search.isEmpty ? "No conversations yet" : "No matching conversations").foregroundStyle(.secondary)
+                    .listRowSeparator(.hidden)
+            }
         }
-        .listStyle(.sidebar)
-        .navigationTitle(showsDestinations ? "" : "PocketPi")
-        .navigationBarTitleDisplayMode(.inline)
+        .listStyle(.plain)
+        .navigationTitle(showsDestinations ? "" : "Chats")
+        .navigationBarTitleDisplayMode(showsDestinations ? .inline : .large)
         .toolbar {
             if showsDestinations {
                 ToolbarItem(placement:.topBarLeading) {
@@ -73,11 +90,11 @@ struct SessionSidebar: View {
         .safeAreaInset(edge:.bottom,alignment:.trailing) {
             HStack {
                 Button("Settings",systemImage:"gearshape",action:settings).labelStyle(.iconOnly)
-                    .buttonStyle(.bordered).buttonBorderShape(.circle).keyboardShortcut(",",modifiers:.command)
+                    .sidebarAction(circular:true).keyboardShortcut(",",modifiers:.command)
                 Spacer()
                 Button("New chat",systemImage:"square.and.pencil",action:newChat)
-                .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
-                .keyboardShortcut("n",modifiers:.command).disabled(!book.ready || book.busy)
+                .sidebarAction(circular:false)
+                .keyboardShortcut("n",modifiers:.command).disabled(!book.ready || book.busy || book.openingSession != nil)
             }.padding(.horizontal,16).padding(.vertical,10)
         }
         .onChange(of:searching) { if searching { searchFocused = true } }
@@ -90,27 +107,54 @@ struct SessionSidebar: View {
     }
 
     private func sessionRow(_ session:SavedSession) -> some View {
-        let selected = destination == .chat && book.sessionPath == session.id
+        let selected = destination == .chat && (book.openingSession?.id ?? book.sessionPath) == session.id
         let pinned = book.pinnedSessions.contains(session.id)
         return Button {
             open(session)
             searchFocused = false
         } label: {
-            Text(session.name).lineLimit(1).foregroundStyle(.primary)
-                .frame(maxWidth:.infinity,minHeight:32,alignment:.leading)
+            HStack(spacing:10) {
+                Text(session.name).font(.body.weight(selected ? .semibold : .regular)).lineLimit(2)
+                    .multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
+                if pinned { Image(systemName:"pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true) }
+                if !showsDestinations { Image(systemName:"chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true) }
+            }.foregroundStyle(.primary).padding(.horizontal,12).padding(.vertical,8)
+                .frame(minHeight:46).contentShape(Rectangle())
         }
-        .disabled(!book.ready || book.busy)
-        .listRowBackground(selected ? Color.primary.opacity(0.075) : Color.clear)
+        .buttonStyle(SessionButtonStyle(selected:selected))
+        .disabled(!book.ready || book.busy || book.shellRunning)
+        .listRowSeparator(.hidden).listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top:2,leading:10,bottom:2,trailing:10))
         .accessibilityValue(session.date.formatted(date:.abbreviated,time:.shortened))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
-            if selected {
+            if selected && book.openingSession == nil {
                 Button("Rename chat",systemImage:"pencil") { proposedName = session.name; renaming = true }
             }
         }
         .swipeActions(edge:.trailing,allowsFullSwipe:false) {
             Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
+        }
+    }
+}
+
+private struct SessionButtonStyle:ButtonStyle {
+    let selected:Bool
+    func makeBody(configuration:Configuration) -> some View {
+        configuration.label.background {
+            RoundedRectangle(cornerRadius:13,style:.continuous)
+                .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : (selected ? 0.075 : 0)))
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder func sidebarAction(circular:Bool) -> some View {
+        if #available(iOS 26, *) {
+            self.buttonStyle(.glass).buttonBorderShape(circular ? .circle : .capsule).controlSize(.large)
+        } else {
+            self.buttonStyle(.bordered).buttonBorderShape(circular ? .circle : .capsule).controlSize(.large)
         }
     }
 }

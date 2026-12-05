@@ -46,6 +46,10 @@ final class Notebook: ObservableObject {
     @Published var model: ModelChoice?
     @Published var sessions = [SavedSession]()
     @Published var sessionPath: String?
+    @Published private(set) var openingSession:SavedSession?
+    private var switchRequest:String?
+    private var switchingTo:String?
+    private var transcriptRequest:String?
     @Published var canConfigure = false
     @Published var ready = false
     @Published var busy = false { didSet { background.update(workInProgress:busy || shellRunning) } }
@@ -60,7 +64,6 @@ final class Notebook: ObservableObject {
     let providers = ProviderLibrary(state:Workspace().state)
     var settings:PiSettingsFile { PiSettingsFile(url:rpc.workspace.state.appendingPathComponent("settings.json")) }
     @Published var configuredProviders: [String] = []
-    @Published private(set) var recentModels = UserDefaults.standard.stringArray(forKey:"recentModels") ?? []
     let browser = PocketBrowser()
     @Published var folders: [MountedFolder] = []
     @Published var currentFolder: UUID?
@@ -90,6 +93,8 @@ final class Notebook: ObservableObject {
                 self.canConfigure = false
                 self.resetModelState()
                 self.sessions = []
+                self.endSessionSwitch()
+                self.sessionPath = nil
                 self.lines = []
                 self.transcriptIdentity = UUID()
                 self.draftReply = ""
@@ -106,6 +111,7 @@ final class Notebook: ObservableObject {
         rpc.failed = { [weak self] error in DispatchQueue.main.async {
             self?.ready = false; self?.busy = false; self?.shellRunning = false; self?.status = "Pi stopped"; self?.problem = error
             guard let self else { return }
+            self.endSessionSwitch()
             for index in self.pending.indices where self.pending[index].error == nil { self.pending[index].error = error }
         } }
         rpc.launch()
@@ -120,8 +126,6 @@ final class Notebook: ObservableObject {
     func select(_ choice: ModelChoice) {
         preferredModel = choice.id
         UserDefaults.standard.set(choice.id,forKey:"model")
-        recentModels = Array(([choice.id] + recentModels.filter { $0 != choice.id }).prefix(8))
-        UserDefaults.standard.set(recentModels,forKey:"recentModels")
         requestModel(choice)
     }
     private func requestModel(_ choice:ModelChoice) {
@@ -160,11 +164,19 @@ final class Notebook: ObservableObject {
             }
             seen[provider] = keys
             let imported = ((custom[provider] as? ProviderLibrary.Object)?["models"] as? [ProviderLibrary.Object])?.compactMap { $0["id"] as? String } ?? []
-            let upstream = providers.presets.first { $0.id == provider }?.defaultModel
-            var candidates = additions[provider] ?? []
-            if let upstream { candidates.append(upstream) }
-            if candidates.isEmpty { candidates = Array((imported.isEmpty ? keys : imported).prefix(3)) }
-            featured[provider] = candidates
+            let available = Set(keys)
+            let releases = (ProviderLibrary.releases[provider] ?? []).map(\.id).filter { available.contains($0) }
+            let orderedImports = imported.filter { available.contains($0) }
+            let newlyImported = Set(additions[provider] ?? [])
+            let newImports = orderedImports.filter { newlyImported.contains($0) }
+            var candidates = newImports + releases
+            if releases.isEmpty { candidates += orderedImports }
+            if candidates.isEmpty {
+                if let upstream = providers.presets.first(where:{ $0.id == provider })?.defaultModel { candidates.append(upstream) }
+                candidates += keys
+            }
+            var distinct = Set<String>()
+            featured[provider] = Array(candidates.filter { distinct.insert($0).inserted }.prefix(releases.isEmpty ? 3 : 5))
         }
         defaults.set(seen,forKey:"knownProviderModels")
         defaults.set(additions,forKey:"latestProviderModels")
@@ -192,7 +204,7 @@ final class Notebook: ObservableObject {
         rpc.reload { try file.apply(changes) }
     }
     func submit(_ text: String, photo: Data? = nil) {
-        guard ready, let model, photo == nil || model.acceptsImages else { problem = "Choose an available model for this message."; return }
+        guard openingSession == nil, ready, let model, photo == nil || model.acceptsImages else { problem = "Choose an available model for this message."; return }
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photo == nil { return }
         let mode = UserDefaults.standard.string(forKey:"duringTurn") == "followUp" ? "followUp" : "steer"
         var args: [String:Any] = ["message":text, "streamingBehavior":mode]
@@ -220,11 +232,47 @@ final class Notebook: ObservableObject {
         if !pinnedSessions.insert(id).inserted { pinnedSessions.remove(id) }
         UserDefaults.standard.set(pinnedSessions.sorted(),forKey:"pinnedSessions")
     }
+    func openSession(_ session:SavedSession) {
+        guard ready, !busy, !shellRunning else { return }
+        guard session.id != (openingSession?.id ?? sessionPath) else { return }
+        openingSession = session
+        if switchRequest == nil { requestSwitch(session) }
+    }
+    private func requestSwitch(_ session:SavedSession) {
+        let id = UUID().uuidString
+        switchingTo = session.id; switchRequest = id; transcriptRequest = nil
+        rpc.send(["type":"switch_session","id":id,"sessionPath":session.id])
+    }
+    private func endSessionSwitch() {
+        openingSession = nil; switchRequest = nil; transcriptRequest = nil; switchingTo = nil
+    }
     private func receive(_ item: [String:Any]) {
         let type = item["type"] as? String
         let data = item["data"] as? [String:Any] ?? [:]
         switch type {
         case "response":
+            if item["command"] as? String == "switch_session" {
+                guard let target = openingSession, let id = item["id"] as? String, id == switchRequest else { return }
+                if switchingTo != target.id { requestSwitch(target); return }
+                if item["success"] as? Bool != true || data["cancelled"] as? Bool == true {
+                    endSessionSwitch()
+                    problem = item["error"] as? String ?? "Pi canceled the conversation switch."
+                    send("get_state"); send("get_messages"); return
+                }
+                let messagesID = UUID().uuidString
+                transcriptRequest = messagesID
+                rpc.send(["type":"get_messages","id":messagesID])
+                return
+            }
+            if item["command"] as? String == "get_messages", let target = openingSession {
+                guard let id = item["id"] as? String, id == transcriptRequest else { return }
+                if target.id != switchingTo { requestSwitch(target); return }
+                sessionPath = target.id
+                transcriptIdentity = UUID()
+                lines = []; draftReply = ""; pending = []
+                endSessionSwitch()
+                send("get_state")
+            }
             if item["command"] as? String == "bash" { shellRunning = false }
             if item["success"] as? Bool == false {
                 if item["command"] as? String == "set_model" {
@@ -253,7 +301,7 @@ final class Notebook: ObservableObject {
                 reportedModel = (data["model"] as? [String:Any]).flatMap(ModelChoice.init)
                 matchModel()
                 busy = data["isStreaming"] as? Bool ?? false
-                sessionPath = data["sessionFile"] as? String
+                if openingSession == nil { sessionPath = data["sessionFile"] as? String }
                 refreshSessions()
             case "get_messages": lines = (data["messages"] as? [[String:Any]] ?? []).reduce(into:[Line]()) { Line.add($1,to:&$0) }
             case "get_available_models":
@@ -273,7 +321,7 @@ final class Notebook: ObservableObject {
             case "get_commands": commands = (data["commands"] as? [[String:Any]] ?? []).compactMap(PiCommand.init)
             case "set_session_name": refreshSessions()
             case "bash": send("get_messages")
-            case "switch_session", "new_session":
+            case "new_session":
                 transcriptIdentity = UUID()
                 draftReply = ""; lines = []; pending = []; send("get_state"); send("get_messages")
             case "prompt":

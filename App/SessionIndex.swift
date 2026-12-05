@@ -49,16 +49,19 @@ final class SessionIndex {
         while entry.offset < data.count, let end = data[entry.offset...].firstIndex(of:10) {
             let line = data[entry.offset..<end]
             entry.offset = end+1
-            guard line.count <= 262144,
-                  entry.descriptivePrompt == nil || line.range(of:nameKind) != nil,
+            let possiblePrompt = entry.descriptivePrompt == nil && line.prefix(2048).range(of:Data("\"user\"".utf8)) != nil
+            guard (line.count <= 262144 || (possiblePrompt && line.count <= 16*1024*1024)),
+                  possiblePrompt || line.prefix(1024).range(of:nameKind) != nil,
                   let record = try? JSONSerialization.jsonObject(with:line) as? [String:Any] else { continue }
             if record["type"] as? String == "session_info" {
                 entry.name = record["name"] as? String
             } else if let message = record["message"] as? [String:Any], message["role"] as? String == "user" {
-                let prompt = Line.text(of:message)
+                let blocks = message["content"] as? [[String:Any]] ?? []
+                let prompt = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator:" ")
                 let title = String(prompt.split(whereSeparator:{ $0.isWhitespace }).joined(separator:" ").prefix(80))
+                if title.isEmpty, entry.firstPrompt == nil, blocks.contains(where:{ $0["type"] as? String == "image" }) { entry.firstPrompt = "Photo" }
                 guard !title.isEmpty else { continue }
-                if entry.firstPrompt == nil { entry.firstPrompt = title }
+                if entry.firstPrompt == nil || entry.firstPrompt == "Photo" { entry.firstPrompt = title }
                 if entry.descriptivePrompt == nil && title.count >= 18 { entry.descriptivePrompt = title }
             }
         }

@@ -48,7 +48,8 @@ state=Path(sys.argv[1])
 endpoint=json.loads((state/'models.json').read_bytes())['providers']['fixture']['baseUrl'].removesuffix('/v1')
 (state.parent/'WebSearch.json').write_text(json.dumps({'engine':'SearXNG','server':endpoint,'key':''}))
 PY
-echo '{"fixture":{"type":"api_key","key":"test-only"}}' > "$state/auth.json"
+echo '{"fixture":{"type":"api_key","key":"test-only"},"google":{"type":"api_key","key":"fixture-catalog-only"}}' > "$state/auth.json"
+echo '{"defaultProvider":"fixture","defaultModel":"offline-test"}' > "$state/settings.json"
 cp Scripts/trace-start.mjs "$state/trace.mjs"
 launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")
 pid=$(echo "$launch" | awk '/: [0-9]+$/ {print $NF}' | tail -1)

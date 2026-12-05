@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-const installed = path.resolve("work/guest/opt/pi");
+const installed = path.resolve(process.argv[2] ?? "work/guest/opt/pi");
 const cli = path.join(installed, "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
 const run = await mkdtemp(path.resolve("work/tmp/pi-rpc-"));
 const state = path.join(run, "state");

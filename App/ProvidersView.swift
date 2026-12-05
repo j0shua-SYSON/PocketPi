@@ -101,26 +101,18 @@ private struct ProviderModelsView:View {
     var body:some View {
         let items = book.models.filter { $0.provider == provider }
         let byID = Dictionary(items.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
-        let active = book.model.flatMap { $0.provider == provider ? $0.id : nil }
+        let active = book.model.flatMap { $0.provider == provider ? $0 : nil }
         let featured = (book.featuredModels[provider] ?? []).map { provider + "/" + $0 }
-        let priorities = [active].compactMap { $0 } + featured + book.recentModels
-        var seen = Set<String>()
-        let first = Array(priorities.compactMap { seen.insert($0).inserted ? byID[$0] : nil }.prefix(5))
-        let firstIDs = Set(first.map(\.id))
-        let more = items.filter { !firstIDs.contains($0.id) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let first = featured.compactMap { byID[$0] }
+        let more = items.filter { !featured.contains($0.id) && $0.id != active?.id }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         let rows = query.isEmpty ? (showMore ? more : first) : items.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.model.localizedCaseInsensitiveContains(query) }
+        let dates = ProviderLibrary.releases[provider] ?? []
         return List {
+            if !showMore && query.isEmpty, let active, !featured.contains(active.id) {
+                Section("Selected") { row(active,date:nil) }
+            }
             ForEach(rows) { item in
-                Button { choose(item) } label: {
-                    HStack {
-                        VStack(alignment:.leading,spacing:3) {
-                            Text(item.name).foregroundStyle(.primary)
-                            if item.name != item.model { Text(item.model).font(.caption).foregroundStyle(.secondary) }
-                        }
-                        Spacer()
-                        if book.model?.id == item.id { Image(systemName:"checkmark").accessibilityLabel("Selected") }
-                    }
-                }.disabled(book.busy).accessibilityIdentifier("model-" + item.id)
+                row(item,date:dates.first(where:{ $0.id == item.model })?.date)
             }
             if !showMore && !more.isEmpty && query.isEmpty {
                 NavigationLink(value:ProviderRoute.more(provider)) {
@@ -131,6 +123,19 @@ private struct ProviderModelsView:View {
             else if !query.isEmpty && rows.isEmpty { ContentUnavailableView.search(text:query) }
         }.navigationTitle(showMore ? "More models" : book.providers.name(provider)).navigationBarTitleDisplayMode(.inline)
          .searchable(text:$query,prompt:"Search this provider")
+    }
+    private func row(_ item:ModelChoice,date:String?) -> some View {
+        Button { choose(item) } label: {
+            HStack {
+                VStack(alignment:.leading,spacing:3) {
+                    Text(item.name).foregroundStyle(.primary)
+                    if let date { Text("Released " + date).font(.caption).foregroundStyle(.secondary) }
+                    else if item.name != item.model { Text(item.model).font(.caption).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                if book.model?.id == item.id { Image(systemName:"checkmark").foregroundStyle(Color.accentColor).accessibilityLabel("Selected") }
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(book.busy).accessibilityIdentifier("model-" + item.id)
     }
 }
 

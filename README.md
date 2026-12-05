@@ -13,7 +13,7 @@ PocketPi runs the Pi coding agent on iPhone and iPad. It saves files and chat hi
 | To… | Open… |
 | --- | --- |
 | Work on an existing directory | **Folders → Mount folder**. Select it in Files and Pi reads and writes there directly. |
-| Change models | Tap the model beside the message field, then choose a provider. **More models** shows the rest of its catalog. Your choice is remembered across launches. |
+| Change models | Tap the model beside the message field, then choose a provider. Recent releases appear first. **More models** opens the rest of Pi’s catalog. Your choice is remembered across launches. |
 | Attach a photo or file | Tap **+** in the composer. Photos require a model that accepts images. |
 | Search the web | Ask Pi to search, or choose **+ → Web search** to add a link to your draft. |
 | Use a browser | Open **Browser**, or ask Pi to open and interact with a page. You share the same tab. |
@@ -28,4 +28,4 @@ Open **Settings** from the chat menu or sidebar to adjust message queues, contex
 
 GitHub Actions builds the unsigned IPA and runs iPhone and iPad simulator tests. Local dependencies and build products go in the ignored `work/` directory. [Build workflow](https://github.com/j0shua-SYSON/PocketPi/actions/workflows/build.yml) · [Build scripts](Scripts)
 
-PocketPi uses the upstream [Pi agent](https://github.com/earendil-works/pi/tree/cd32f7725fdbddbaecdff5b1e68491563394e0ca), [ios-linuxkit interpreter](https://github.com/rcarmo/ios-linuxkit/tree/d23ae89c0c3302e175879d20bbcc4136ff16021d), [Alpine Linux](https://alpinelinux.org/) and [Bun](https://github.com/oven-sh/bun/tree/bun-v1.4.4). Its WebKit integration uses page-inspection helpers from [ego-lite](https://github.com/citrolabs/ego-lite/tree/1d6c2e61c99f445f97c5ab1e91b47ee86f207ff9). PocketPi is licensed under [GPL-3.0](LICENSE). Upstream components retain their licenses.
+PocketPi uses the upstream [Pi agent](https://github.com/earendil-works/pi/tree/867444aa64f64a5dd69efe74a620530fa5fd37ea), [ios-linuxkit interpreter](https://github.com/rcarmo/ios-linuxkit/tree/d23ae89c0c3302e175879d20bbcc4136ff16021d), [Alpine Linux](https://alpinelinux.org/) and [Bun](https://github.com/oven-sh/bun/tree/bun-v1.4.4). Its WebKit integration uses page-inspection helpers from [ego-lite](https://github.com/citrolabs/ego-lite/tree/1d6c2e61c99f445f97c5ab1e91b47ee86f207ff9). PocketPi is licensed under [GPL-3.0](LICENSE). Upstream components retain their licenses.

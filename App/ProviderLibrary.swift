@@ -24,6 +24,12 @@ struct EndpointDraft {
 }
 
 final class ProviderLibrary {
+    struct Release:Decodable {
+        let id:String
+        let date:String
+    }
+    static let releases = Bundle.main.url(forResource:"FeaturedModels",withExtension:"json")
+        .flatMap { try? Data(contentsOf:$0) }.flatMap { try? JSONDecoder().decode([String:[Release]].self,from:$0) } ?? [:]
     typealias Object = [String:Any]
     let state: URL
     let presets: [ProviderPreset]

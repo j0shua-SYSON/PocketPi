@@ -24,7 +24,7 @@ struct Workspace {
             // Photos from the composer are already encoded to the selected model's limits by ImageIO.
             try settings.apply(["images.autoResize":false])
         }
-        let root = support.appendingPathComponent("Linux-1.0.2-v3")
+        let root = support.appendingPathComponent("Linux-1.8.0-v1")
         if !files.fileExists(atPath: root.path) {
             progress("Installing Linux and Pi…")
             guard let archive = Bundle.main.url(forResource: "root.tar", withExtension: "gz") else {

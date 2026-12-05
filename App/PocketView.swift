@@ -57,6 +57,7 @@ private struct ConversationView: View {
     @State private var shell = false
     @AppStorage("duringTurn") private var duringTurn = "steer"
     @State private var column: NavigationSplitViewColumn = .detail
+    @State private var compactChatOpen = true
     @State private var dialogText = ""
     @State private var showCommands = false
     @State private var searchPanel = false
@@ -64,7 +65,7 @@ private struct ConversationView: View {
     @State private var showFile = false
     @State private var preparingPhoto = false
     @State private var photoData: Data?
-    @FocusState private var writing: Bool
+    @State private var writing = false
     private var activeFolder: String { book.folders.first(where: { $0.id == book.currentFolder })?.name ?? "PocketPi" }
     private var usePopover: Bool { widthClass == .regular && !typeSize.isAccessibilitySize }
     private var pickerWidth: CGFloat { min(392,max(260,windowSize.width-48)) }
@@ -72,7 +73,7 @@ private struct ConversationView: View {
         book.dialog.flatMap { ["confirm","input"].contains($0.method) ? $0 : nil }
     }
     private var canSend:Bool {
-        !preparingPhoto && book.ready && (shell ? !book.shellRunning : book.model != nil)
+        book.openingSession == nil && !preparingPhoto && book.ready && (shell ? !book.shellRunning : book.model != nil)
         && (!draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || (photoData != nil && !shell))
         && (photoData == nil || shell || book.model?.acceptsImages == true)
     }
@@ -98,9 +99,11 @@ private struct ConversationView: View {
                 }.navigationSplitViewStyle(.balanced)
             } else {
                 TabView(selection:$destination) {
-                    NavigationSplitView(preferredCompactColumn:$column) { sidebar } detail: {
-                        conversation.navigationTitle(activeFolder).navigationBarTitleDisplayMode(.inline)
-                            .toolbar { ToolbarItem(placement:.primaryAction) { actions } }
+                    NavigationStack {
+                        sidebar.navigationDestination(isPresented:$compactChatOpen) {
+                            conversation.navigationTitle(activeFolder).navigationBarTitleDisplayMode(.inline)
+                                .toolbar { ToolbarItem(placement:.primaryAction) { actions } }
+                        }
                     }
                         .tabItem { Label("Chat",systemImage:Destination.chat.symbol) }.tag(Destination.chat)
                     NavigationStack { BrowserView(browser:book.browser) }
@@ -116,6 +119,7 @@ private struct ConversationView: View {
             }
         }
         .onChange(of:scenePhase) { if scenePhase == .active { book.background.resume() } }
+        .onChange(of:destination) { if destination != .chat { writing = false } }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
         .sheet(isPresented:$showPhoto) {
             PhotoPicker { provider in
@@ -123,9 +127,13 @@ private struct ConversationView: View {
                 guard let provider else { return }
                 preparingPhoto = true
                 let model = book.model
+                let session = book.transcriptIdentity
                 Task {
                     defer { preparingPhoto = false }
-                    do { photoData = try await ComposerInputs.photo(provider,maxDimension:model?.photoSide ?? 1600,maxBytes:model?.photoBytes ?? 4000000) }
+                    do {
+                        let prepared = try await ComposerInputs.photo(provider,maxDimension:model?.photoSide ?? 1600,maxBytes:model?.photoBytes ?? 4000000)
+                        if book.transcriptIdentity == session { photoData = prepared }
+                    }
                     catch { book.problem = error.localizedDescription }
                 }
             }.ignoresSafeArea()
@@ -166,14 +174,24 @@ private struct ConversationView: View {
     }
     private var sidebar: some View {
         SessionSidebar(book:book,destination:$destination,open:{ session in
-            if session.id != book.sessionPath { book.send("switch_session",["sessionPath":session.id]) }
             destination = .chat
             column = .detail
+            compactChatOpen = true
+            if session.id != (book.openingSession?.id ?? book.sessionPath) {
+                writing = false; photoData = nil; shell = false
+                book.openSession(session)
+            }
         },newChat:newChat,settings:{ showSettings = true },showsDestinations:widthClass == .regular)
     }
     private var conversation: some View {
         ZStack {
-            if book.lines.isEmpty && book.draftReply.isEmpty && book.pending.isEmpty && !book.busy && !book.shellRunning {
+            if let session = book.openingSession {
+                VStack(spacing:12) {
+                    ProgressView()
+                    Text(session.name).font(.headline).multilineTextAlignment(.center).lineLimit(2)
+                    Text("Opening conversation…").font(.subheadline).foregroundStyle(.secondary)
+                }.padding().accessibilityElement(children:.combine)
+            } else if book.lines.isEmpty && book.draftReply.isEmpty && book.pending.isEmpty && !book.busy && !book.shellRunning {
                 VStack(spacing:16) {
                     PiMark().frame(width:48,height:48)
                     Text(book.ready ? "What are we building?" : book.status)
@@ -232,13 +250,14 @@ private struct ConversationView: View {
     }
     private func newChat() {
         book.send("new_session"); destination = .chat; column = .detail; draft = ""; shell = false
+        compactChatOpen = true; writing = false; photoData = nil
     }
     private var actions: some View {
         Menu {
             Button(shell ? "Message Pi" : "Shell command",systemImage:"terminal") { shell.toggle() }
             Button("Models",systemImage:"cpu") { showModels = true }
             Button("Settings",systemImage:"gearshape") { showSettings = true }
-            Button("New chat",systemImage:"square.and.pencil") { newChat() }.disabled(!book.ready || book.busy)
+            Button("New chat",systemImage:"square.and.pencil") { newChat() }.disabled(!book.ready || book.busy || book.openingSession != nil)
         } label: { Image(systemName:"ellipsis.circle") }.accessibilityLabel("Conversation actions")
     }
     private var composer: some View {
@@ -253,10 +272,9 @@ private struct ConversationView: View {
                 }.padding(4).background(controlSurface,in:RoundedRectangle(cornerRadius:13))
                     .transition(reduceMotion ? .identity : .opacity.combined(with:.move(edge:.bottom)))
             }
-            TextField(shell ? "Shell command" : (book.busy ? (duringTurn == "followUp" ? "Queue a follow-up" : "Steer Pi") : "Ask Pi"),text:$draft,axis:.vertical)
-                .focused($writing).lineLimit(1...7).font(.title3).padding(.horizontal,7).padding(.top,5)
-                .autocorrectionDisabled(shell).textInputAutocapitalization(shell ? .never : .sentences)
-                .accessibilityIdentifier("composer")
+            ComposerEditor(text:$draft,focused:$writing,
+                           prompt:shell ? "Shell command" : (book.busy ? (duringTurn == "followUp" ? "Queue a follow-up" : "Steer Pi") : "Ask Pi"),shell:shell)
+                .padding(.horizontal,7).padding(.top,5)
             HStack(spacing:7) {
                 Menu {
                     Button("Photo",systemImage:"photo") { writing = false; showPhoto=true }.disabled(book.model?.acceptsImages != true || shell || preparingPhoto)
@@ -319,6 +337,12 @@ private struct ConversationView: View {
         .background(surface,in:RoundedRectangle(cornerRadius:26,style:.continuous))
         .overlay { RoundedRectangle(cornerRadius:26,style:.continuous)
                 .strokeBorder(writing ? inkAccent.opacity(0.7) : Color.primary.opacity(contrast == .increased ? 0.48 : 0.16),lineWidth:writing ? 1.5 : 1) }
+        .simultaneousGesture(DragGesture(minimumDistance:12,coordinateSpace:.global).onEnded { drag in
+            let down = drag.translation.height
+            if writing && down > 40 && down > abs(drag.translation.width)*1.35 && drag.predictedEndTranslation.height >= down-5 {
+                writing = false
+            }
+        })
         .shadow(color:.black.opacity(colorScheme == .dark ? 0.22 : 0.10),radius:12,y:4)
         .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.bottom,8)
         .animation(reduceMotion ? nil : .spring(response:0.26,dampingFraction:0.9),value:photoData != nil)

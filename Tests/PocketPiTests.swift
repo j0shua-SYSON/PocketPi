@@ -66,9 +66,17 @@ final class PocketPiTests: XCTestCase {
             XCTAssertLessThan(model.frame.midY,modelAnchor.midY)
         }
         model.tap()
-        let composer = app.descendants(matching:.any)["composer"].firstMatch
+        let composer = app.textViews["composer"].firstMatch
         composer.tap()
         composer.typeText("Write result.txt.")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout:8))
+        let start = composer.coordinate(withNormalizedOffset:CGVector(dx:0.45,dy:0.5))
+        start.press(forDuration:0.08,thenDragTo:start.withOffset(CGVector(dx:0,dy:145)))
+        let dismissed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:keyboard)
+        XCTAssertEqual(XCTWaiter.wait(for:[dismissed],timeout:8),.completed)
+        XCTAssertEqual(composer.value as? String,"Write result.txt.")
+        capture(app,"Draft after keyboard dismissal")
         app.buttons["Send message"].tap()
         XCTAssertTrue(app.staticTexts["Finished."].waitForExistence(timeout:120), app.debugDescription)
         let code = app.descendants(matching:.any)["code-output"].firstMatch
@@ -96,9 +104,11 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Send message"].tap()
         XCTAssertTrue(app.staticTexts["Browser verified."].waitForExistence(timeout:160), app.debugDescription)
         let scroll = app.scrollViews.containing(.staticText,identifier:"Browser verified.").firstMatch
-        if scroll.exists { scroll.swipeDown(velocity:.slow) }
+        XCTAssertTrue(scroll.exists)
+        let from = scroll.coordinate(withNormalizedOffset:CGVector(dx:0.55,dy:0.40))
+        from.press(forDuration:0.10,thenDragTo:from.withOffset(CGVector(dx:0,dy:110)),withVelocity:.slow,thenHoldForDuration:0.25)
         let anchorRow = app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH %@","Browser step ")).allElementsBoundByIndex.first { row in
-            row.isHittable && row.frame.midY > app.frame.height * 0.35 && row.frame.midY < app.frame.height * 0.73
+            row.frame.midY > scroll.frame.minY+20 && row.frame.midY < composer.frame.minY-24 && row.isHittable
         }
         let visibleRow = try XCTUnwrap(anchorRow,app.debugDescription)
         let before = visibleRow.frame.midY
@@ -184,6 +194,7 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Conversation actions"].tap()
         app.buttons["Settings"].firstMatch.tap()
         let retry = app.switches["retry-enabled"].firstMatch
+        for _ in 0..<4 where !retry.exists || !retry.isHittable { app.swipeUp() }
         XCTAssertTrue(retry.waitForExistence(timeout:8),app.debugDescription)
         flip(retry,in:app)
         let save = app.buttons["Save"].firstMatch
@@ -198,6 +209,18 @@ final class PocketPiTests: XCTestCase {
         launchChat(app)
         let pill = app.buttons["Choose model"].firstMatch
         pill.tap()
+        app.buttons["models-provider-google"].firstMatch.tap()
+        let current = app.buttons["model-google/gemini-4-neon"].firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout:8),app.debugDescription)
+        XCTAssertFalse(app.buttons["model-google/gemini-3.1-pro-preview"].firstMatch.exists)
+        capture(app,"Google releases")
+        app.buttons["more-models"].firstMatch.tap()
+        let older = app.buttons["model-google/gemini-3.1-pro-preview"].firstMatch
+        let providerSearch = app.searchFields.firstMatch
+        if !older.exists && providerSearch.exists { providerSearch.tap(); providerSearch.typeText("gemini-3.1-pro-preview") }
+        XCTAssertTrue(older.waitForExistence(timeout:8),app.debugDescription)
+        app.navigationBars.buttons.element(boundBy:0).tap()
+        app.navigationBars.buttons.element(boundBy:0).tap()
         let provider = app.buttons["models-provider-fixture"].firstMatch
         XCTAssertTrue(provider.waitForExistence(timeout:120),app.debugDescription)
         provider.tap()
@@ -211,10 +234,23 @@ final class PocketPiTests: XCTestCase {
         app.launch()
         let restored = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@","fixture/legacy-1"),object:pill)
         XCTAssertEqual(XCTWaiter.wait(for:[restored],timeout:180),.completed,app.debugDescription)
+        app.buttons["Conversation actions"].tap()
+        app.buttons["New chat"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout:25))
         let composer = app.descendants(matching:.any)["composer"].firstMatch
         composer.tap(); composer.typeText("Model identity")
         app.buttons["Send message"].tap()
         XCTAssertTrue(app.staticTexts["Serving legacy-1"].waitForExistence(timeout:90),app.debugDescription)
+        app.buttons["Conversation actions"].tap()
+        app.buttons["New chat"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout:25))
+        if UIDevice.current.userInterfaceIdiom != .pad { app.navigationBars.buttons.element(boundBy:0).tap() }
+        let savedChat = app.buttons["Model identity"].firstMatch
+        XCTAssertTrue(savedChat.waitForExistence(timeout:15),app.debugDescription)
+        capture(app,"Conversation picker")
+        savedChat.tap()
+        XCTAssertTrue(app.textViews["composer"].firstMatch.waitForExistence(timeout:3))
+        XCTAssertTrue(app.staticTexts["Serving legacy-1"].waitForExistence(timeout:30),app.debugDescription)
         pill.tap(); provider.tap()
         app.buttons["model-fixture/offline-test"].firstMatch.tap()
     }
@@ -231,7 +267,7 @@ final class PocketPiTests: XCTestCase {
         for caption in ["","Caption proof"] {
             app.buttons["Add to message"].tap()
             app.buttons["Photo"].firstMatch.tap()
-            let assets = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Screenshot,' OR label BEGINSWITH[c] 'Image,'"))
+            let assets = app.images.matching(NSPredicate(format:"label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Screenshot,' OR label BEGINSWITH[c] 'Image,'"))
             if assets.firstMatch.waitForExistence(timeout:8) { assets.firstMatch.tap() }
             else {
                 let cells = app.collectionViews.cells.allElementsBoundByIndex
@@ -282,7 +318,7 @@ final class PocketPiTests: XCTestCase {
         wait(for:[stayedAway],timeout:60)
         let returned = Int(Date().timeIntervalSince1970)
         app.activate()
-        let row = app.descendants(matching:.any)["shell-output"].firstMatch
+        let row = app.buttons.matching(NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "shell-output","sleep 42")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:35),app.debugDescription)
         row.tap()
         let output = app.staticTexts.matching(NSPredicate(format:"label MATCHES %@", "background-[0-9]+\\s*")).firstMatch

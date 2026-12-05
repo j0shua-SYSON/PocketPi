@@ -26,6 +26,8 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
     sources:
       - App
+      - path: AppSupport/FeaturedModels.json
+        buildPhase: resources
       - path: Artwork/PocketPi.icon
         type: file
         buildPhase: resources
