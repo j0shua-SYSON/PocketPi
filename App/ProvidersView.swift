@@ -227,7 +227,7 @@ private struct ProviderEditor: View {
             models:existing ? entries.compactMap { $0["id"] as? String }.joined(separator:"\n") : presetModel,
             visionModels:Set(entries.compactMap { entry in
                 (entry["input"] as? [String])?.contains("image") == true ? entry["id"] as? String : nil
-            })))
+            }),name:config["name"] as? String ?? (endpoint == "ollama" ? "Ollama" : endpoint == "lm-studio" ? "LM Studio" : "")))
     }
     var body: some View {
         Form {
@@ -245,6 +245,7 @@ private struct ProviderEditor: View {
                 } footer: { Text("Pi sends conversations and tool results to the model provider you select.") }
             } else {
                 Section {
+                    TextField("Provider name",text:$draft.name)
                     TextField("Provider ID",text:$draft.id).disabled(existing)
                     TextField("Base URL",text:$draft.baseURL).keyboardType(.URL)
                     Picker("Protocol",selection:$draft.api) {
@@ -282,7 +283,7 @@ private struct ProviderEditor: View {
                 }
             }
         }.autocorrectionDisabled().textInputAutocapitalization(.never)
-         .navigationTitle(preset?.name ?? (existing ? draft.id : "Custom endpoint")).navigationBarTitleDisplayMode(.inline)
+         .navigationTitle(preset?.name ?? (existing ? book.providers.name(draft.id) : "Custom endpoint")).navigationBarTitleDisplayMode(.inline)
          .alert("Remove provider?",isPresented:$confirmRemove) {
              Button("Remove",role:.destructive) {
                  do { try book.changeProviders { try $0.remove(draft.id) }; saved() } catch { self.error = error.localizedDescription }

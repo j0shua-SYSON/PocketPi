@@ -12,11 +12,13 @@ fi
 settings=(-project PocketPi.xcodeproj -scheme PocketPi -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath work/simulator)
 xcodebuild -quiet "${settings[@]}" build-for-testing
 xcrun simctl bootstatus "$device" -b
+if [[ $family == iPad ]]; then xcrun simctl ui "$device" appearance dark; else xcrun simctl ui "$device" appearance light; fi
 app=work/simulator/Build/Products/Debug-iphonesimulator/PocketPi.app
 xcrun simctl install "$device" "$app"
 log="$PWD/work/$family-stderr.log"
 bundle=io.github.j0shua-SYSON.PocketPi
 xcrun simctl privacy "$device" grant location "$bundle"
+xcrun simctl location "$device" set 37.3349,-122.0090
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 state="$data/Library/Application Support/Pi"
 mkdir -p "$state"

@@ -11,12 +11,14 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
         let manager = CLLocationManager()
         manager.desiredAccuracy = kCLLocationAccuracyThreeKilometers
         manager.distanceFilter = 3000
+        manager.pausesLocationUpdatesAutomatically = false
         manager.showsBackgroundLocationIndicator = true
         manager.delegate = self
         return manager
     }()
     private var running = false
     private var tracking = false
+    private var receivingUpdates = false
     private var grace = UIBackgroundTaskIdentifier.invalid
 
     func configure(_ value:Bool) {
@@ -37,7 +39,13 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
     nonisolated func locationManagerDidChangeAuthorization(_ manager:CLLocationManager) {
         Task { @MainActor [weak self] in self?.reconcile() }
     }
-    nonisolated func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]) {}
+    nonisolated func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]) {
+        Task { @MainActor [weak self] in
+            guard let self, self.tracking else { return }
+            self.receivingUpdates = true
+            self.endGrace()
+        }
+    }
     nonisolated func locationManager(_ manager:CLLocationManager,didFailWithError error:Error) {
         if (error as? CLError)?.code == .denied { Task { @MainActor [weak self] in self?.stopLocation() } }
     }
@@ -53,13 +61,14 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
                 tracking = true
             }
         } else { stopLocation() }
-        if running && grace == .invalid && !expired {
+        if running && !receivingUpdates && grace == .invalid && !expired {
             grace = UIApplication.shared.beginBackgroundTask(withName:"Pi work") { [weak self] in
                 Task { @MainActor in self?.expired = true; self?.endGrace() }
             }
         } else if !running { endGrace() }
     }
     private func stopLocation() {
+        receivingUpdates = false
         if tracking { location.stopUpdatingLocation(); location.allowsBackgroundLocationUpdates = false; tracking = false }
     }
     private func endGrace() {

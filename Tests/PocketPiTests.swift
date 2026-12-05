@@ -52,6 +52,7 @@ final class PocketPiTests: XCTestCase {
         picker.tap()
         let provider = app.buttons["models-provider-fixture"].firstMatch
         XCTAssertTrue(provider.waitForExistence(timeout:60),app.debugDescription)
+        XCTAssertTrue(provider.label.contains("Workbench"),provider.label)
         provider.tap()
         let model = app.buttons["model-fixture/offline-test"]
         if !model.waitForExistence(timeout:8) {
@@ -273,12 +274,12 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Shell command"].firstMatch.tap()
         let composer = app.descendants(matching:.any)["composer"].firstMatch
         composer.tap()
-        composer.typeText("sleep 12 && date +background-%s")
+        composer.typeText("sleep 42 && date +background-%s")
         app.buttons["Send message"].tap()
         XCUIDevice.shared.press(.home)
         let stayedAway = XCTestExpectation(description:"Stay on the Home Screen until the guest command finishes")
-        DispatchQueue.main.asyncAfter(deadline:.now()+19) { stayedAway.fulfill() }
-        wait(for:[stayedAway],timeout:25)
+        DispatchQueue.main.asyncAfter(deadline:.now()+55) { stayedAway.fulfill() }
+        wait(for:[stayedAway],timeout:60)
         let returned = Int(Date().timeIntervalSince1970)
         app.activate()
         let row = app.descendants(matching:.any)["shell-output"].firstMatch

@@ -89,7 +89,7 @@ export async function startFixture() {
   endpoint.listen(0, "127.0.0.1");
   await once(endpoint,"listening");
   const customModels = JSON.stringify({providers:{fixture:{
-    baseUrl:"http://127.0.0.1:" + endpoint.address().port + "/v1",api:"openai-completions",authHeader:true,
+    name:"Workbench",baseUrl:"http://127.0.0.1:" + endpoint.address().port + "/v1",api:"openai-completions",authHeader:true,
     models:ids.map(id=>({id,reasoning:false,input:["text","image"]}))}}});
   return {endpoint, customModels, requests:() => requests};
 }

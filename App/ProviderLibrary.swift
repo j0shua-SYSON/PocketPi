@@ -19,6 +19,7 @@ struct EndpointDraft {
     var api: String
     var models: String
     var visionModels = Set<String>()
+    var name = ""
     var modelIDs:[String] { models.split(whereSeparator:{ $0.isWhitespace || $0 == "," }).map(String.init) }
 }
 
@@ -26,12 +27,13 @@ final class ProviderLibrary {
     typealias Object = [String:Any]
     let state: URL
     let presets: [ProviderPreset]
+    private var importedNames:[String:String] = [:]
     init(state:URL) {
         self.state = state
         presets = Bundle.main.url(forResource:"ProviderPresets",withExtension:"json")
             .flatMap { try? Data(contentsOf:$0) }.flatMap { try? JSONDecoder().decode([ProviderPreset].self,from:$0) } ?? []
     }
-    func name(_ id:String) -> String { presets.first { $0.id == id }?.name ?? id }
+    func name(_ id:String) -> String { importedNames[id] ?? presets.first { $0.id == id }?.name ?? id }
     private func read(_ name:String) throws -> Object {
         let url = state.appendingPathComponent(name)
         guard FileManager.default.fileExists(atPath:url.path) else { return [:] }
@@ -47,6 +49,10 @@ final class ProviderLibrary {
     func configured() throws -> [String] {
         let auth = try read("auth.json")
         let custom = try configurations()
+        importedNames = custom.compactMapValues { value in
+            guard let name = (value as? Object)?["name"] as? String, !name.isEmpty else { return nil }
+            return name
+        }
         return Set(auth.keys).union(custom.keys).sorted { name($0).localizedCaseInsensitiveCompare(name($1)) == .orderedAscending }
     }
     func configurations() throws -> Object {
@@ -98,6 +104,8 @@ final class ProviderLibrary {
         }
         provider["baseUrl"] = url.absoluteString
         provider["api"] = draft.api
+        let displayName = draft.name.trimmingCharacters(in:.whitespacesAndNewlines)
+        if displayName.isEmpty { provider.removeValue(forKey:"name") } else { provider["name"] = displayName }
         var auth: Object = [:]
         if !key.isEmpty {
             auth[id] = ["type":"api_key","key":key]

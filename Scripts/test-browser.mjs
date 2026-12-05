@@ -15,16 +15,21 @@ try {
   const tools = await client.listTools();
   assert(tools.tools.some(t=>t.name==="browser" && t.inputSchema.properties.action.enum.includes("snapshot")));
   assert(tools.tools.some(t=>t.name==="web_search" && t.inputSchema.required.includes("query")));
-  const call = client.callTool({name:"browser",arguments:{action:"snapshot"}});
-  let name;
-  for(let i=0;i<80 && !name;i++) { name=(await readdir(dir)).find(f=>f.endsWith(".request")); if(!name) await delay(50); }
-  assert(name,"MCP did not dispatch the browser request");
-  const request = JSON.parse(await readFile(path.join(dir,name),"utf8"));
-  assert.equal(request.epoch,"test-session");
-  assert.equal(request.args.action,"snapshot");
-  const reply=path.join(dir,name.replace(".request",".reply"));
-  await writeFile(reply+".tmp",JSON.stringify({result:{title:"WebKit fixture"}}));
-  await rename(reply+".tmp",reply);
-  assert.equal(JSON.parse((await call).content[0].text).title,"WebKit fixture");
-  console.log("PASS: MCP initialized, listed the native browser tool and completed a tool call.");
+  async function check(tool,args,result) {
+    const call = client.callTool({name:tool,arguments:args});
+    let name;
+    for(let i=0;i<80 && !name;i++) { name=(await readdir(dir)).find(f=>f.endsWith(".request")); if(!name) await delay(50); }
+    assert(name,"MCP did not dispatch " + tool);
+    const request = JSON.parse(await readFile(path.join(dir,name),"utf8"));
+    assert.equal(request.epoch,"test-session");
+    assert.equal(request.tool,tool);
+    assert.deepEqual(request.args,args);
+    const reply=path.join(dir,name.replace(".request",".reply"));
+    await writeFile(reply+".tmp",JSON.stringify({result}));
+    await rename(reply+".tmp",reply);
+    assert.deepEqual(JSON.parse((await call).content[0].text),result);
+  }
+  await check("browser",{action:"snapshot"},{title:"WebKit fixture"});
+  await check("web_search",{query:"Pi tools",count:2},{results:[{title:"Search fixture",url:"https://example.org/"}]});
+  console.log("PASS: MCP initialized and completed separate browser and web search calls.");
 } finally { await client.close(); }
