@@ -7,18 +7,49 @@ final class RPC {
     private var booted = false
     private var running = false
     private var restart = false
+    private var queuedLogin:(id:String,provider:String)?
+    private var activeLogin:String?
     private var beforeStart: (() throws -> Void)?
     private var input: FileHandle?
     private let folders = Folders()
     var folderList: ([MountedFolder], UUID?) -> Void = { _,_ in }
     var notice: (String) -> Void = { _ in }
     var record: ([String: Any]) -> Void = { _ in }
+    var loginRecord: ([String:Any]) -> Void = { _ in }
     var failed: (String) -> Void = { _ in }
     var status: (String) -> Void = { _ in }
     var configurable: () -> Void = {}
     private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.j0shua.PocketPi", category: "Startup")
 
     func launch() { control.async { self.startIfConfigured() } }
+
+    func beginLogin(_ id:String, provider:String) {
+        control.async {
+            self.queuedLogin = (id,provider)
+            if self.running {
+                self.restart = true
+                try? self.input?.close()
+                self.input = nil
+            } else { self.startIfConfigured() }
+        }
+    }
+
+    func answerLogin(_ id:String, prompt:String, value:String) {
+        control.async {
+            guard self.activeLogin == id else { return }
+            try? self.write(["type":"answer","attempt":id,"id":prompt,"value":value])
+        }
+    }
+
+    func cancelLogin(_ id:String) {
+        control.async {
+            if self.queuedLogin?.id == id { self.queuedLogin = nil }
+            guard self.activeLogin == id else { return }
+            try? self.write(["type":"cancel","attempt":id])
+            try? self.input?.close()
+            self.input = nil
+        }
+    }
 
     func editFolders(_ operation: @escaping (Folders) throws -> Void) {
         control.async {
@@ -48,6 +79,8 @@ final class RPC {
 
     private func startIfConfigured() {
         guard !running else { return }
+        let login = queuedLogin
+        queuedLogin = nil
         do {
             if !booted {
                 try workspace.boot { phase in
@@ -63,37 +96,46 @@ final class RPC {
                 beforeStart = nil
                 do { try prepare() } catch { notice(error.localizedDescription) }
             }
-            guard workspace.hasConfiguration else {
+            guard login != nil || workspace.hasConfiguration else {
                 status("Connect a Pi provider")
                 configurable()
                 return
             }
-            status("Loading Pi…")
+            status(login == nil ? "Loading Pi…" : "Starting sign-in…")
             let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
             let pid = pp_start(stdin.fileHandleForReading.fileDescriptor, stdout.fileHandleForWriting.fileDescriptor,
-                               stderr.fileHandleForWriting.fileDescriptor, folders.cwd)
+                               stderr.fileHandleForWriting.fileDescriptor, folders.cwd, login == nil ? 0 : 1)
             guard pid > 0 else { throw PocketError("Pi failed to launch (\(pid)).") }
             running = true
+            activeLogin = login?.id
             try? stdin.fileHandleForReading.close()
             try? stdout.fileHandleForWriting.close()
             try? stderr.fileHandleForWriting.close()
             input = stdin.fileHandleForWriting
-            readOutput(stdout.fileHandleForReading)
+            let output = readOutput(stdout.fileHandleForReading, login:login?.id)
             let diagnostics = stderr.fileHandleForReading
             DispatchQueue.global().async {
                 var tail = Data()
                 while true {
                     let bytes = diagnostics.availableData
                     if bytes.isEmpty { break }
-                    tail.append(bytes)
-                    tail = Data(tail.suffix(3000))
+                    if login == nil {
+                        tail.append(bytes)
+                        tail = Data(tail.suffix(3000))
+                    }
                 }
                 let waitStatus = pp_wait(pid)
+                output.wait()
                 let reason = "Pi exited (wait status \(waitStatus)). " + String(decoding: tail, as: UTF8.self)
                 self.control.async {
                     self.running = false
                     self.input = nil
-                    if self.restart {
+                    self.activeLogin = nil
+                    if let login {
+                        // Only reaches the UI if no terminal record arrived before EOF.
+                        self.loginRecord(["attempt":login.id,"outcome":"failed"])
+                    }
+                    if self.restart || login != nil {
                         self.restart = false
                         self.startIfConfigured()
                     } else {
@@ -101,8 +143,18 @@ final class RPC {
                     }
                 }
             }
-            for type in ["get_state","get_messages","get_available_models","get_available_thinking_levels","get_commands"] { send(["type":type]) }
+            if let login {
+                do { try write(["type":"begin","attempt":login.id,"provider":login.provider]) }
+                catch { try? input?.close() }
+            } else {
+                for type in ["get_state","get_messages","get_available_models","get_available_thinking_levels","get_commands"] { send(["type":type]) }
+            }
         } catch {
+            if let login {
+                loginRecord(["attempt":login.id,"outcome":"failed"])
+                startIfConfigured()
+                return
+            }
             reportFailure(error.localizedDescription)
         }
     }
@@ -115,8 +167,11 @@ final class RPC {
         if booted { configurable() }
     }
 
-    private func readOutput(_ pipe: FileHandle) {
+    private func readOutput(_ pipe: FileHandle, login:String?) -> DispatchGroup {
+        let finished = DispatchGroup()
+        finished.enter()
         DispatchQueue.global(qos: .userInitiated).async {
+            defer { finished.leave() }
             var pending = Data()
             while true {
                 let chunk = pipe.availableData
@@ -125,22 +180,27 @@ final class RPC {
                 var cursor = pending.startIndex
                 while let end = pending[cursor...].firstIndex(of: 10) {
                     if let value = try? JSONSerialization.jsonObject(with: pending[cursor..<end]) as? [String:Any] {
-                        self.record(value)
+                        if let login {
+                            if value["type"] as? String == "pocketpi_login", value["attempt"] as? String == login { self.loginRecord(value) }
+                        } else { self.record(value) }
                     }
                     cursor = pending.index(after: end)
                 }
                 if cursor != pending.startIndex { pending.removeSubrange(..<cursor) }
             }
         }
+        return finished
     }
     func send(_ value: [String: Any]) {
         control.async {
-            do {
-                guard let handle = self.input else { throw PocketError("Pi is still starting.") }
-                var data = try JSONSerialization.data(withJSONObject: value)
-                data.append(10)
-                try handle.write(contentsOf: data)
-            } catch { self.failed(error.localizedDescription) }
+            guard self.activeLogin == nil && self.queuedLogin == nil else { return }
+            do { try self.write(value) } catch { self.failed(error.localizedDescription) }
         }
+    }
+    private func write(_ value:[String:Any]) throws {
+        guard let handle = input else { throw PocketError("Pi is still starting.") }
+        var data = try JSONSerialization.data(withJSONObject:value)
+        data.append(10)
+        try handle.write(contentsOf:data)
     }
 }

@@ -5,7 +5,7 @@ PocketPi runs the Pi coding agent on iPhone and iPad. It saves files and chat hi
 ## Get started
 
 1. Download `PocketPi-unsigned.ipa` from [Releases](https://github.com/j0shua-SYSON/PocketPi/releases). Sign and sideload it on a device running iOS or iPadOS 17 or later.
-2. Open **Models → Connect a provider → Add provider**. Choose your service and enter its API key. For Ollama, LM Studio or a compatible endpoint, enter the server address and model IDs.
+2. Open **Models → Connect a provider → Add provider**. Choose a service and sign in or enter its API key. Sign-in opens in your default browser. Return to PocketPi to finish. For Ollama, LM Studio or a compatible endpoint, enter the server address and model IDs.
 3. Pick a model and ask Pi to work. Try “Create a hello.txt file in this folder.” Find the result in **Files → On My iPhone/iPad → PocketPi**.
 
 ## Everyday use

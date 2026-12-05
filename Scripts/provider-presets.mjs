@@ -7,7 +7,10 @@ import { writeFile } from "node:fs/promises";
 const presets = [];
 for (const provider of builtinProviders()) {
   const login = provider.auth.apiKey?.login;
-  if (!login) continue;
+  // Anthropic directs third-party clients to its API-key flow.
+  const oauth = provider.auth.oauth && provider.id !== "anthropic" ? provider.auth.oauth.loginLabel || "Sign in with " + provider.name : undefined;
+  const preset = {id:provider.id,name:provider.name,fields:[],defaultModel:defaultModelPerProvider[provider.id],oauth};
+  if (!login) { if (oauth) presets.push(preset); continue; }
   const prompts = new Map();
   const credential = await login({
     signal: new AbortController().signal,
@@ -31,7 +34,7 @@ for (const provider of builtinProviders()) {
   }
   if (provider.id === "azure-openai-responses") fields.push({key:"AZURE_OPENAI_RESOURCE_NAME",label:"Azure resource name",secret:false});
   if (provider.id === "amazon-bedrock") fields.push({key:"AWS_REGION",label:"AWS region",secret:false});
-  if (fields.length) presets.push({id:provider.id,name:provider.name,fields,defaultModel:defaultModelPerProvider[provider.id]});
+  if (fields.length || oauth) presets.push({...preset,fields});
 }
 if (!presets.some(p=>p.id==="google") || !presets.some(p=>p.id==="openai")) throw Error("Incomplete Pi catalog");
 await writeFile("work/resources/ProviderPresets.json",JSON.stringify(presets));

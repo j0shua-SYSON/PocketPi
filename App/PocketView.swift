@@ -101,14 +101,14 @@ private struct ConversationView: View {
                         if destination == .folders { FolderView(book:book) }
                     }.navigationTitle(destination == .chat ? activeFolder : destination.rawValue)
                      .navigationBarTitleDisplayMode(.inline)
-                     .toolbar { if destination == .chat { ToolbarItem(placement:.primaryAction) { actions } } }
+                     .toolbar { if destination == .chat { chatActions } }
                 }.navigationSplitViewStyle(.balanced)
             } else {
                 TabView(selection:$destination) {
                     NavigationStack {
                         sidebar.navigationDestination(isPresented:$compactChatOpen) {
                             conversation.navigationTitle(activeFolder).navigationBarTitleDisplayMode(.inline)
-                                .toolbar { ToolbarItem(placement:.primaryAction) { actions } }
+                                .toolbar { chatActions }
                         }
                     }
                         .tabItem { Label("Chat",systemImage:Destination.chat.symbol) }.tag(Destination.chat)
@@ -286,12 +286,19 @@ private struct ConversationView: View {
         let saved = drafts[id] ?? SavedDraft()
         draft = saved.text; photoData = saved.photo; shell = saved.shell
     }
+    @ToolbarContentBuilder private var chatActions:some ToolbarContent {
+        ToolbarItemGroup(placement:.topBarTrailing) {
+            Button("New chat",systemImage:"square.and.pencil") { newChat() }
+                .disabled(!book.ready || book.busy || book.openingSession != nil)
+                .accessibilityIdentifier("new-chat-toolbar")
+            actions
+        }
+    }
     private var actions: some View {
         Menu {
             Button(shell ? "Message Pi" : "Shell command",systemImage:"terminal") { shell.toggle() }
             Button("Models",systemImage:"cpu") { showModels = true }
             Button("Settings",systemImage:"gearshape") { showSettings = true }
-            Button("New chat",systemImage:"square.and.pencil") { newChat() }.disabled(!book.ready || book.busy || book.openingSession != nil)
         } label: { Image(systemName:"ellipsis.circle") }.accessibilityLabel("Conversation actions")
     }
     private var composer: some View {

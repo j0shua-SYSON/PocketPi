@@ -260,8 +260,10 @@ final class PocketPiTests: XCTestCase {
         let providerSearch = app.searchFields.firstMatch
         if !older.exists && providerSearch.exists { providerSearch.tap(); providerSearch.typeText("gemini-3.1-pro-preview") }
         XCTAssertTrue(older.waitForExistence(timeout:8),app.debugDescription)
-        app.navigationBars.buttons.element(boundBy:0).tap()
-        app.navigationBars.buttons.element(boundBy:0).tap()
+        older.tap()
+        let switched = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@","google/gemini-3.1-pro-preview"),object:pill)
+        XCTAssertEqual(XCTWaiter.wait(for:[switched],timeout:45),.completed,app.debugDescription)
+        pill.tap()
         let provider = app.buttons["models-provider-fixture"].firstMatch
         XCTAssertTrue(provider.waitForExistence(timeout:120),app.debugDescription)
         provider.tap()
@@ -275,15 +277,13 @@ final class PocketPiTests: XCTestCase {
         app.launch()
         let restored = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@","fixture/legacy-1"),object:pill)
         XCTAssertEqual(XCTWaiter.wait(for:[restored],timeout:180),.completed,app.debugDescription)
-        app.buttons["Conversation actions"].tap()
-        app.buttons["New chat"].firstMatch.tap()
+        app.buttons["new-chat-toolbar"].tap()
         XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout:25))
         let composer = app.descendants(matching:.any)["composer"].firstMatch
         composer.tap(); composer.typeText("Model identity")
         app.buttons["Send message"].tap()
         XCTAssertTrue(rendered("Serving legacy-1",in:app).waitForExistence(timeout:90),app.debugDescription)
-        app.buttons["Conversation actions"].tap()
-        app.buttons["New chat"].firstMatch.tap()
+        app.buttons["new-chat-toolbar"].tap()
         XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout:25))
         if UIDevice.current.userInterfaceIdiom != .pad { app.navigationBars.buttons.element(boundBy:0).tap() }
         let savedChat = app.buttons["Model identity"].firstMatch
@@ -313,15 +313,20 @@ final class PocketPiTests: XCTestCase {
         let app = XCUIApplication()
         launchChat(app)
         let ready = NSPredicate(format:"enabled == true AND exists == true")
-        app.buttons["Conversation actions"].firstMatch.tap()
-        let fresh = app.buttons["New chat"].firstMatch
+        let fresh = app.buttons["new-chat-toolbar"].firstMatch
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:fresh)],timeout:160),.completed,app.debugDescription)
         fresh.tap()
         for caption in ["","Caption proof"] {
             app.buttons["Add to message"].tap()
             app.buttons["Photo"].firstMatch.tap()
             let assets = app.images.matching(NSPredicate(format:"label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Screenshot,' OR label BEGINSWITH[c] 'Image,'"))
-            if assets.firstMatch.waitForExistence(timeout:8) { assets.firstMatch.tap() }
+            if assets.firstMatch.waitForExistence(timeout:8) {
+                // Photos reports its remote grid images as non-hittable on some iPads.
+                // Tap the visible asset at its accessibility frame in the app window.
+                let asset = assets.firstMatch.frame
+                XCTAssertTrue(app.frame.contains(CGPoint(x:asset.midX,y:asset.midY)))
+                app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:asset.midX-app.frame.minX,dy:asset.midY-app.frame.minY)).tap()
+            }
             else {
                 let cells = app.collectionViews.cells.allElementsBoundByIndex
                 let asset = cells.first { cell in
@@ -380,6 +385,29 @@ final class PocketPiTests: XCTestCase {
         let stamp = try XCTUnwrap(value.range(of:"background-[0-9]+",options:.regularExpression))
         let timestamp = try XCTUnwrap(Int(value[stamp].dropFirst("background-".count)))
         XCTAssertLessThan(timestamp,returned,"The shell command finished after returning to the app.")
+    }
+
+    func testWebAccountSignIn() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        launchChat(app)
+        app.buttons["Choose model"].firstMatch.tap()
+        app.buttons["manage-providers"].firstMatch.tap()
+        app.buttons["add-provider"].firstMatch.tap()
+        app.buttons["preset-openrouter"].firstMatch.tap()
+        app.buttons["sign-in-provider"].firstMatch.tap()
+        let open = app.buttons["Open sign-in page"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout:140),app.debugDescription)
+        capture(app,"OpenRouter sign-in")
+        open.tap()
+        let browser = XCUIApplication(bundleIdentifier:"com.apple.mobilesafari")
+        XCTAssertTrue(browser.wait(for:.runningForeground,timeout:20))
+        app.activate()
+        XCTAssertTrue(open.waitForExistence(timeout:8))
+        app.buttons["Cancel"].firstMatch.tap()
+        let signIn = app.buttons["sign-in-provider"].firstMatch
+        let available = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true"),object:signIn)
+        XCTAssertEqual(XCTWaiter.wait(for:[available],timeout:160),.completed,app.debugDescription)
     }
 
     func testWorkingFolderFromFiles() throws {

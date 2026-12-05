@@ -11,6 +11,7 @@ struct ProviderPreset: Decodable, Identifiable {
     let name: String
     let fields: [Field]
     let defaultModel:String?
+    var oauth:String? = nil
 }
 
 struct EndpointDraft {

@@ -51,6 +51,7 @@ final class Notebook: ObservableObject {
     private var switchingTo:String?
     private var transcriptRequest:String?
     @Published var canConfigure = false
+    private var signingIn:ProviderSignIn?
     @Published var ready = false
     @Published var busy = false { didSet { background.update(workInProgress:busy || shellRunning) } }
     @Published var shellRunning = false { didSet { background.update(workInProgress:busy || shellRunning) } }
@@ -108,13 +109,28 @@ final class Notebook: ObservableObject {
         } }
         rpc.notice = { [weak self] message in DispatchQueue.main.async { self?.problem = message } }
         rpc.status = { [weak self] phase in DispatchQueue.main.async { self?.status = phase } }
-        rpc.configurable = { [weak self] in DispatchQueue.main.async { self?.canConfigure = true; self?.refreshProviders() } }
+        rpc.configurable = { [weak self] in DispatchQueue.main.async {
+            guard let self, self.signingIn == nil else { return }
+            self.canConfigure = true
+            self.refreshProviders()
+        } }
+        rpc.loginRecord = { [weak self] item in DispatchQueue.main.async {
+            guard let self, let flow = self.signingIn, item["attempt"] as? String == flow.id else { return }
+            flow.receive(item)
+            if flow.outcome != nil {
+                self.signingIn = nil
+                self.refreshProviders()
+            }
+        } }
         rpc.record = { [weak self] item in
             // Pi delivers records in order on its reader queue. Decode saved photos and
             // pair tool calls here so opening a long chat leaves the main thread free.
             let data = item["data"] as? [String:Any]
             let history = (data?["messages"] as? [[String:Any]])?.reduce(into:[Line]()) { Line.add($1,to:&$0) }
-            DispatchQueue.main.async { self?.receive(item,history:history) }
+            DispatchQueue.main.async {
+                guard let self, self.signingIn == nil else { return }
+                self.receive(item,history:history)
+            }
         }
         rpc.failed = { [weak self] error in DispatchQueue.main.async {
             self?.ready = false; self?.busy = false; self?.shellRunning = false; self?.status = "Pi stopped"; self?.problem = error
@@ -192,6 +208,22 @@ final class Notebook: ObservableObject {
     }
     func refreshProviders() {
         do { configuredProviders = try providers.configured() } catch { problem = error.localizedDescription }
+    }
+    func startSignIn(_ preset:ProviderPreset) throws -> ProviderSignIn {
+        guard preset.oauth != nil, canConfigure, !busy, !shellRunning, signingIn == nil else { throw PocketError("Wait for Pi to finish its current work.") }
+        let flow = ProviderSignIn(preset)
+        signingIn = flow
+        ready = false
+        canConfigure = false
+        resetModelState()
+        status = "Starting sign-in…"
+        rpc.beginLogin(flow.id,provider:preset.id)
+        return flow
+    }
+    func cancelSignIn(_ flow:ProviderSignIn) {
+        guard signingIn?.id == flow.id else { return }
+        signingIn = nil
+        rpc.cancelLogin(flow.id)
     }
     func changeProviders(_ action:(ProviderLibrary) throws -> Void) throws {
         guard canConfigure && !busy && !shellRunning else { throw PocketError("Wait for Pi to finish its current work.") }

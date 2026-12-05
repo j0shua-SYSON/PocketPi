@@ -103,7 +103,7 @@ static int install_pipe(int source, int slot) {
     return f_install(fd, 0) == slot ? 0 : _EBADF;
 }
 
-int pp_start(int input, int output, int error, const char *cwd) {
+int pp_start(int input, int output, int error, const char *cwd, int login) {
     if (!init_task) return _EINVAL;
     current = init_task;
     int err = become_new_init_child();
@@ -128,6 +128,7 @@ int pp_start(int input, int output, int error, const char *cwd) {
             "2>/state/guest-stderr.log\0pocketpi\0";
     }
 #endif
+    if (login) arguments = "sh\0-c\0cd \"$1\" && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs /opt/pi/browser/login.mjs\0pocketpi\0";
     size_t prefix = 0;
     for (int i = 0; i < 4; i++) prefix += strlen(arguments + prefix) + 1;
     char launch_args[2048];
