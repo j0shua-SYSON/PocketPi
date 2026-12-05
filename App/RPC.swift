@@ -8,6 +8,9 @@ final class RPC {
     private var running = false
     private var restart = false
     private var input: FileHandle?
+    private let folders = Folders()
+    var folderList: ([MountedFolder], UUID?) -> Void = { _,_ in }
+    var notice: (String) -> Void = { _ in }
     var record: ([String: Any]) -> Void = { _ in }
     var failed: (String) -> Void = { _ in }
     var status: (String) -> Void = { _ in }
@@ -15,6 +18,18 @@ final class RPC {
     private let log = Logger(subsystem: "io.github.j0shua-SYSON.PocketPi", category: "Startup")
 
     func launch() { control.async { self.startIfConfigured() } }
+
+    func editFolders(_ operation: @escaping (Folders) throws -> Void) {
+        control.async {
+            guard self.booted else { self.notice("The workspace is still starting."); return }
+            do {
+                let old = self.folders.active
+                try operation(self.folders)
+                self.folderList(self.folders.entries,self.folders.active)
+                if old != self.folders.active { self.reload() }
+            } catch { self.notice(error.localizedDescription) }
+        }
+    }
 
     func reload() {
         control.async {
@@ -38,6 +53,9 @@ final class RPC {
                     self.status(phase)
                 }
                 booted = true
+                let unavailable = folders.restore()
+                folderList(folders.entries,folders.active)
+                if !unavailable.isEmpty { notice("Renew access in Files for " + unavailable.joined(separator:", ")) }
             }
             guard workspace.hasConfiguration else {
                 status("Connect a Pi provider")
@@ -47,7 +65,7 @@ final class RPC {
             status("Loading Pi…")
             let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
             let pid = pp_start(stdin.fileHandleForReading.fileDescriptor, stdout.fileHandleForWriting.fileDescriptor,
-                               stderr.fileHandleForWriting.fileDescriptor)
+                               stderr.fileHandleForWriting.fileDescriptor, folders.cwd)
             guard pid > 0 else { throw PocketError("Pi failed to launch (\(pid)).") }
             running = true
             try? stdin.fileHandleForReading.close()

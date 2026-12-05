@@ -66,12 +66,21 @@ final class Notebook: ObservableObject {
     @Published var dialog: Dialog?
     @Published var status = "Starting Pi…"
     let rpc = RPC()
+    let browser = PocketBrowser()
+    @Published var folders: [MountedFolder] = []
+    @Published var currentFolder: UUID?
     private var started = false
     private var restoreModel = true
 
     func start() {
         guard !started else { return }
         started = true
+        do { try browser.start() } catch { problem = error.localizedDescription }
+        rpc.folderList = { [weak self] rows, id in DispatchQueue.main.async {
+            self?.folders = rows
+            self?.currentFolder = id
+        } }
+        rpc.notice = { [weak self] message in DispatchQueue.main.async { self?.problem = message } }
         rpc.status = { [weak self] phase in DispatchQueue.main.async { self?.status = phase } }
         rpc.configurable = { [weak self] in DispatchQueue.main.async { self?.canConfigure = true } }
         rpc.record = { [weak self] item in DispatchQueue.main.async { self?.receive(item) } }

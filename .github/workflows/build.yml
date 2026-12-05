@@ -22,6 +22,8 @@ jobs:
           path: |
             work/libvdso.so.elf
             work/resources/root.tar.gz
+            work/resources/PocketBrowser.js
+            work/resources/Ego-LICENSE.txt
           retention-days: 1
   ios:
     needs: vdso

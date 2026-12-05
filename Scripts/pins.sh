@@ -1,2 +1,3 @@
 linuxkit_revision=d23ae89c0c3302e175879d20bbcc4136ff16021d
 pi_revision=cd32f7725fdbddbaecdff5b1e68491563394e0ca
+ego_revision=1d6c2e61c99f445f97c5ab1e91b47ee86f207ff9

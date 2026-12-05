@@ -1,0 +1,194 @@
+import SwiftUI
+import WebKit
+
+@MainActor
+final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+    @Published var location = ""
+    @Published var title = ""
+    @Published var loading = false
+    @Published var canGoBack = false
+    @Published var canGoForward = false
+    @Published var errorMessage: String?
+    private let world = WKContentWorld.world(name: "PocketPi.Browser")
+    private var watch: DispatchSourceFileSystemObject?
+    private var processing = false
+    private let epoch = UUID().uuidString
+    private let directory = Workspace().state.appendingPathComponent("browser-ipc", isDirectory: true)
+    private lazy var script = Bundle.main.url(forResource:"PocketBrowser", withExtension:"js").flatMap { try? String(contentsOf:$0, encoding:.utf8) }
+
+    lazy var web: WKWebView = {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        if let script {
+            config.userContentController.addUserScript(WKUserScript(source:script, injectionTime:.atDocumentStart,
+                                                                      forMainFrameOnly:true, in:world))
+        }
+        // Pi can open a page while Chat is visible. Give WebKit the scene's
+        // viewport until SwiftUI lays it out in the Browser tab.
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
+        let frame = scene?.keyWindow?.bounds ?? CGRect(x:0,y:0,width:390,height:700)
+        let view = WKWebView(frame:frame, configuration:config)
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        view.allowsBackForwardNavigationGestures = true
+        return view
+    }()
+
+    func start() throws {
+        guard watch == nil else { return }
+        let files = FileManager.default
+        try files.createDirectory(at:directory, withIntermediateDirectories:true)
+        for url in try files.contentsOfDirectory(at:directory, includingPropertiesForKeys:nil)
+            where UUID(uuidString:url.deletingPathExtension().lastPathComponent) != nil {
+                try? files.removeItem(at:url)
+        }
+        try Data(epoch.utf8).write(to:directory.appendingPathComponent("epoch"), options:.atomic)
+        let fd = open(directory.path,O_EVTONLY)
+        guard fd >= 0 else { throw PocketError("The browser connection could not start.") }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask:.write,queue:.main)
+        source.setCancelHandler { close(fd) }
+        source.setEventHandler { [weak self] in self?.scan() }
+        watch = source
+        source.resume()
+        scan()
+    }
+
+    private func scan() {
+        guard !processing else { return }
+        let files = FileManager.default
+        let requests = (try? files.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil)) ?? []
+        guard let file = requests.first(where: {
+            $0.pathExtension == "request" && UUID(uuidString:$0.deletingPathExtension().lastPathComponent) != nil
+            && !files.fileExists(atPath:$0.deletingPathExtension().appendingPathExtension("reply").path)
+        }) else { return }
+        processing = true
+        Task {
+            let reply = file.deletingPathExtension().appendingPathExtension("reply")
+            do {
+                guard let size = try file.resourceValues(forKeys:[.fileSizeKey]).fileSize, size <= 131072,
+                      let req = try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as? [String:Any],
+                      req["epoch"] as? String == epoch, let deadline = req["deadline"] as? Double,
+                      deadline > Date().timeIntervalSince1970 * 1000, let args = req["args"] as? [String:Any] else {
+                    throw PocketError("Expired or unreadable browser request.")
+                }
+                let result = try await perform(args)
+                if files.fileExists(atPath:file.path) { try JSONSerialization.data(withJSONObject:result).write(to:reply,options:.atomic) }
+            } catch {
+                if files.fileExists(atPath:file.path) {
+                    try? JSONSerialization.data(withJSONObject:["error":error.localizedDescription]).write(to:reply,options:.atomic)
+                }
+            }
+            processing = false
+            scan()
+        }
+    }
+
+    func navigate(_ address: String) throws {
+        let text = address.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty, let url = URL(string:text.contains(":") ? text : "https://" + text),
+              ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
+            throw PocketError("Enter an HTTP or HTTPS address.")
+        }
+        errorMessage = nil
+        web.load(URLRequest(url:url))
+        loading = true
+    }
+
+    private func perform(_ args: [String:Any]) async throws -> [String:Any] {
+        let action = args["action"] as? String
+        switch action {
+        case "open": try navigate(args["url"] as? String ?? "")
+        case "back": guard web.canGoBack else { throw PocketError("No previous page.") }; web.goBack()
+        case "forward": guard web.canGoForward else { throw PocketError("No next page.") }; web.goForward()
+        case "screenshot":
+            guard web.bounds.width > 0 else { throw PocketError("Open the Browser tab to capture its visible contents.") }
+            let config = WKSnapshotConfiguration()
+            config.snapshotWidth = 800
+            let picture = try await web.takeSnapshot(configuration:config)
+            guard let bytes = picture.jpegData(compressionQuality:0.72) else { throw PocketError("The page could not be captured.") }
+            return ["image":bytes.base64EncodedString()]
+        case "snapshot","click","fill":
+            guard let scheme = web.url?.scheme, ["https","http"].contains(scheme), script != nil else { throw PocketError("Open a web page first.") }
+            let result = try await web.callAsyncJavaScript("return globalThis.pocketBrowser.perform(request)",
+                arguments:["request":args], in:nil, in:world)
+            return ["result":result ?? NSNull()]
+        default: throw PocketError("Unknown browser operation.")
+        }
+        let limit = Date().addingTimeInterval(25)
+        while web.isLoading && Date() < limit { try await Task.sleep(nanoseconds:100_000_000) }
+        if web.isLoading { throw PocketError("The page is still loading.") }
+        if let errorMessage { throw PocketError(errorMessage) }
+        return ["result":["url":web.url?.absoluteString ?? "", "title":web.title ?? ""]]
+    }
+
+    private func update(_ view: WKWebView) {
+        location = view.url?.absoluteString ?? ""
+        title = view.title ?? ""
+        loading = view.isLoading
+        canGoBack = view.canGoBack
+        canGoForward = view.canGoForward
+    }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { errorMessage=nil; update(webView) }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { update(webView) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { didFail(webView,error) }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { didFail(webView,error) }
+    private func didFail(_ webView: WKWebView,_ error: Error) {
+        update(webView)
+        if (error as NSError).code != NSURLErrorCancelled { errorMessage = error.localizedDescription }
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        update(webView); errorMessage = "The web page closed. Reload it to continue."
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let scheme = action.request.url?.scheme?.lowercased(), ["http","https","about"].contains(scheme)
+        else { decisionHandler(.cancel); return }
+        decisionHandler(.allow)
+    }
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if action.targetFrame == nil, let url = action.request.url { try? navigate(url.absoluteString) }
+        return nil
+    }
+}
+
+private struct WebPage: UIViewRepresentable {
+    let web: WKWebView
+    func makeUIView(context: Context) -> WKWebView { web }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+}
+
+struct BrowserView: View {
+    @ObservedObject var browser: PocketBrowser
+    @State private var address = ""
+    @FocusState private var editing: Bool
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                WebPage(web:browser.web)
+                if browser.location.isEmpty && !browser.loading {
+                    ContentUnavailableView("Browse with Pi",systemImage:"safari",
+                          description:Text("Open a page here or ask Pi to open one in the conversation."))
+                }
+            }
+            .navigationTitle(browser.title.isEmpty ? "Browser" : browser.title).navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge:.bottom) {
+                VStack(spacing:6) {
+                    if let issue = browser.errorMessage { Text(issue).font(.footnote).foregroundStyle(.secondary) }
+                    HStack {
+                        Button("Back",systemImage:"chevron.backward") { browser.web.goBack() }.disabled(!browser.canGoBack)
+                        Button("Forward",systemImage:"chevron.forward") { browser.web.goForward() }.disabled(!browser.canGoForward)
+                        TextField("Website address",text:$address).focused($editing).keyboardType(.URL).submitLabel(.go)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                            .onSubmit { do { try browser.navigate(address) } catch { browser.errorMessage=error.localizedDescription } }
+                        Button(browser.loading ? "Stop loading" : "Reload",systemImage:browser.loading ? "xmark" : "arrow.clockwise") {
+                            if browser.loading { browser.web.stopLoading() } else { browser.web.reload() }
+                        }
+                    }.labelStyle(.iconOnly).controlSize(.large)
+                }.padding(.horizontal).padding(.vertical,8).background(.bar)
+            }
+            .onAppear { address=browser.location }
+            .onChange(of:browser.location) { if !editing { address=browser.location } }
+        }
+    }
+}

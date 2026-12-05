@@ -10,6 +10,14 @@ The workspace appears in **Files → On My iPhone/iPad → PocketPi**. Pi’s re
 
 To use an OpenAI-compatible server or another custom provider, choose **Models → Import models.json** and select your Pi configuration in Files. Imports replace the local model configuration. Credentials stay in Pi’s private agent directory, separate from the workspace exposed in Files.
 
+### Folders and browser
+
+In **Folders**, choose **Mount folder** and select a directory in Files. Pi switches its working directory to that folder and opens its session there. Its file and shell tools operate on the selected files in place. Bookmarks restore folder access on the next launch. Select another working folder before swiping to unmount a directory.
+
+**Browser** opens a persistent native WebKit tab. You and Pi use the same page and website data. Ask Pi to open an HTTP or HTTPS address, inspect a page, fill a field, click a control or take a screenshot. The browser tool returns a document ID and element references with each snapshot. Navigation invalidates references to the previous page. Page content returned to a model goes to the provider selected in Pi.
+
+The in-guest command `pocketpi-browser-mcp` also exposes the shared tab to local MCP clients over standard input and output. Its `browser` tool supports `open`, `snapshot`, `click`, `fill`, `back`, `forward` and `screenshot`. Pi registers the same operations directly. Both clients communicate with the native tab through the app’s private directory.
+
 ## Build
 
 The **Build PocketPi** GitHub Actions workflow produces an unsigned device IPA for signing and a simulator test run. Local project checkouts, tool installations, generated Xcode projects, caches, build products and downloaded artifacts belong in the ignored paths. The Windows development host needs Git and an authenticated GitHub CLI.
@@ -21,6 +29,7 @@ The default runtime uses ios-linuxkit’s interpreter with runtime code generati
 ## Upstream source
 
 - [Pi 1.0.2](https://github.com/earendil-works/pi/tree/cd32f7725fdbddbaecdff5b1e68491563394e0ca) supplies the agent, tools, provider implementations and RPC protocol.
+- [ego-lite](https://github.com/citrolabs/ego-lite/tree/1d6c2e61c99f445f97c5ab1e91b47ee86f207ff9) supplies the MIT-licensed page-reference registry, snapshot compaction, composed-tree traversal, editing and hit-testing helpers compiled into PocketPi’s isolated WebKit content world. The public project distributes its desktop browser separately. PocketPi supplies the native browser interface, WebKit integration and MCP server.
 - [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit/tree/d23ae89c0c3302e175879d20bbcc4136ff16021d) supplies the Linux kernel emulation, Asbestos interpreter and filesystem importer. Its GPL license and iOS additional terms apply.
 - [Alpine Linux](https://alpinelinux.org/) supplies the ARM64 userland. [Bun](https://github.com/oven-sh/bun/tree/bun-v1.4.4) runs Pi inside the guest.
 

@@ -22,7 +22,7 @@ struct Workspace {
         for directory in [support, documents, state] {
             try files.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        let root = support.appendingPathComponent("Linux-1.0.2-v1")
+        let root = support.appendingPathComponent("Linux-1.0.2-v2")
         if !files.fileExists(atPath: root.path) {
             progress("Installing Linux and Pi…")
             guard let archive = Bundle.main.url(forResource: "root.tar", withExtension: "gz") else {

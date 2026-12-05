@@ -3,92 +3,91 @@ import UniformTypeIdentifiers
 
 struct PocketView: View {
     @EnvironmentObject var book: Notebook
+    var body: some View {
+        TabView {
+            ConversationView(book:book).tabItem { Label("Chat",systemImage:"bubble.left.and.bubble.right") }
+            BrowserView(browser:book.browser).tabItem { Label("Browser",systemImage:"safari") }
+            FolderView(book:book).tabItem { Label("Folders",systemImage:"folder") }
+        }
+        .task { book.start() }
+    }
+}
+
+private struct PiMark: View {
+    var body: some View {
+        Canvas { context, size in
+            let u = min(size.width,size.height)/4
+            func block(_ color:Color,_ columns:[(Int,Int)]) {
+                var path = Path()
+                for (x,y) in columns { path.addRect(CGRect(x:CGFloat(x)*u,y:CGFloat(y)*u,width:u,height:u)) }
+                context.fill(path,with:.color(color))
+            }
+            block(Color(red:0.94,green:0.56,blue:0.53),[(0,0),(1,0),(2,0),(2,1)])
+            block(Color(red:0.30,green:0.60,blue:0.75),[(0,1),(0,2),(1,2),(0,3)])
+            block(Color(red:0.95,green:0.75,blue:0.35),[(3,2),(3,3)])
+        }.accessibilityHidden(true)
+    }
+}
+
+private struct ConversationView: View {
+    @ObservedObject var book: Notebook
     @State private var draft = ""
+    @State private var search = ""
     @State private var showModels = false
     @State private var shell = false
     @State private var column: NavigationSplitViewColumn = .detail
     @State private var dialogText = ""
     @FocusState private var writing: Bool
+    private var activeFolder: String { book.folders.first(where: { $0.id == book.currentFolder })?.name ?? "PocketPi" }
     var body: some View {
         NavigationSplitView(preferredCompactColumn:$column) {
             List {
-                ForEach(book.sessions) { session in
-                    Button {
-                        book.send("switch_session", ["sessionPath":session.id]); column = .detail
-                    } label: {
-                        VStack(alignment:.leading) {
-                            Text(session.name).lineLimit(2)
-                            Text(session.date, style:.date).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-            .overlay { if book.sessions.isEmpty { ContentUnavailableView("No saved sessions",systemImage:"text.bubble") } }
-            .navigationTitle("Sessions")
-            .disabled(!book.ready || book.busy)
-            .toolbar { Button("New session",systemImage:"square.and.pencil") { book.send("new_session"); column = .detail }.disabled(!book.ready || book.busy) }
-        } detail: {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment:.leading, spacing:20) {
-                        if book.lines.isEmpty && book.draftReply.isEmpty {
-                            ContentUnavailableView {
-                                Label(book.ready ? "Ask Pi" : book.status, systemImage:"terminal")
-                            } description: {
-                                Text(book.ready ? "Work with files in On My iPhone or On My iPad → PocketPi." : (book.canConfigure ? "Open Models to add a Pi provider or import models.json." : "Opening your local Linux workspace."))
+                Section("Recents") {
+                    ForEach(book.sessions.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { session in
+                        Button {
+                            book.send("switch_session",["sessionPath":session.id]); column = .detail
+                        } label: {
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(session.name).lineLimit(2).foregroundStyle(.primary)
+                                Text(session.date,style:.date).font(.caption).foregroundStyle(.secondary)
                             }
                         }
-                        ForEach(book.lines) { line in
-                            VStack(alignment:.leading,spacing:5) {
-                                Text(line.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                                Text(verbatim:line.text).font(line.code ? .system(.body,design:.monospaced) : .body)
-                                    .textSelection(.enabled)
-                            }.frame(maxWidth:.infinity,alignment:.leading)
-                        }
-                        if !book.draftReply.isEmpty { Text(verbatim:book.draftReply).textSelection(.enabled) }
-                        if book.busy { ProgressView().accessibilityLabel("Pi is working") }
-                        Color.clear.frame(height:1).id("bottom")
-                    }.frame(maxWidth:780).padding().frame(maxWidth:.infinity)
-                }
-                .onChange(of:book.lines.count) { proxy.scrollTo("bottom",anchor:.bottom) }
-                .scrollDismissesKeyboard(.interactively)
-            }
-            .navigationTitle("PocketPi").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement:.primaryAction) {
-                    Button { showModels = true } label: { Label(book.model?.name ?? "Models",systemImage:"cpu") }
-                        .accessibilityLabel("Choose model")
-                }
-                ToolbarItem(placement:.topBarTrailing) {
-                    Menu {
-                        Button(shell ? "Message Pi" : "Shell command", systemImage:"terminal") { shell.toggle() }
-                        Button("New session",systemImage:"square.and.pencil") { book.send("new_session") }
-                            .keyboardShortcut("n")
-                    } label: { Label("Conversation actions",systemImage:"ellipsis.circle") }
-                    .disabled(!book.ready || book.busy)
-                }
-            }
-            .safeAreaInset(edge:.bottom) {
-                HStack(alignment:.bottom) {
-                    TextField(shell ? "Shell command…" : (book.busy ? "Steer Pi…" : "Message Pi…"), text:$draft, axis:.vertical)
-                        .lineLimit(1...7).textFieldStyle(.roundedBorder).focused($writing)
-                        .autocorrectionDisabled(shell).textInputAutocapitalization(shell ? .never : .sentences)
-                        .accessibilityIdentifier("composer")
-                    if book.busy {
-                        Button("Stop",systemImage:"stop.circle") { book.send("abort") }
-                            .labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
                     }
-                    Button {
-                        if shell { book.send("bash", ["command":draft]) } else { book.submit(draft) }
-                        draft = ""; writing = false
-                    } label: { Image(systemName:"arrow.up.circle.fill").font(.title) }
-                        .frame(minWidth:44,minHeight:44).accessibilityLabel("Send message")
-                        .disabled(!book.ready || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                        .keyboardShortcut(.return,modifiers:.command)
-                }.frame(maxWidth:780).padding(.horizontal).padding(.vertical,6).frame(maxWidth:.infinity).background(.bar)
-            }
+                    if book.sessions.isEmpty { Text("No conversations yet").foregroundStyle(.secondary) }
+                }
+            }.listStyle(.sidebar).navigationTitle("PocketPi")
+            .searchable(text:$search,prompt:"Find a conversation")
+            .toolbar { Button("New chat",systemImage:"square.and.pencil") { newChat() }.disabled(!book.ready || book.busy) }
+        } detail: {
+            ZStack {
+                if book.lines.isEmpty && book.draftReply.isEmpty {
+                    VStack(spacing:16) {
+                        PiMark().frame(width:43,height:43)
+                        Text(book.ready ? "What are we building?" : book.status)
+                            .font(.system(.title,design:.serif).weight(.semibold)).multilineTextAlignment(.center)
+                        if !book.ready && book.canConfigure {
+                            Button("Connect a provider") { showModels = true }.buttonStyle(.bordered)
+                        } else if !book.ready { ProgressView().controlSize(.small) }
+                    }.padding().frame(maxWidth:420)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(alignment:.leading,spacing:22) {
+                                ForEach(book.lines) { line in TranscriptLine(line:line) }
+                                if !book.draftReply.isEmpty { Text(verbatim:book.draftReply).textSelection(.enabled) }
+                                if book.busy { ProgressView().accessibilityLabel("Pi is working") }
+                                Color.clear.frame(height:1).id("bottom")
+                            }.frame(maxWidth:720).padding(20).frame(maxWidth:.infinity)
+                        }.scrollDismissesKeyboard(.interactively)
+                        .onChange(of:book.lines.count) { proxy.scrollTo("bottom",anchor:.bottom) }
+                    }
+                }
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            .background(Color(uiColor:.systemBackground))
+            .navigationTitle(activeFolder).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.primaryAction) { actions } }
+            .safeAreaInset(edge:.bottom) { composer }
         }
-        .task { book.start() }
         .sheet(isPresented:$showModels) { ModelsView(book:book) }
         .sheet(item:$book.dialog) { dialog in
             NavigationStack {
@@ -108,6 +107,62 @@ struct PocketView: View {
         .alert("PocketPi",isPresented:Binding(get:{ book.problem != nil },set:{ if !$0 {book.problem = nil} })) {
             Button("OK") { book.problem = nil }
         } message: { Text(book.problem ?? "") }
+    }
+    private func newChat() {
+        book.send("new_session"); column = .detail; draft = ""; shell = false
+    }
+    private var actions: some View {
+        Menu {
+            Button(shell ? "Message Pi" : "Shell command",systemImage:"terminal") { shell.toggle() }
+            Button("Models",systemImage:"cpu") { showModels = true }
+            Button("New chat",systemImage:"square.and.pencil") { newChat() }.disabled(!book.ready || book.busy)
+        } label: { Image(systemName:"ellipsis.circle") }.accessibilityLabel("Conversation actions")
+    }
+    private var composer: some View {
+        VStack(alignment:.leading,spacing:5) {
+            TextField(shell ? "Shell command" : (book.busy ? "Steer Pi" : "Ask Pi"),text:$draft,axis:.vertical)
+                .focused($writing).lineLimit(1...7).font(.body).padding(.horizontal,8).padding(.top,5)
+                .autocorrectionDisabled(shell).textInputAutocapitalization(shell ? .never : .sentences)
+                .accessibilityIdentifier("composer")
+            HStack(spacing:6) {
+                Button { showModels = true } label: {
+                    HStack(spacing:5) { Text(book.model?.name ?? "Models").lineLimit(1); Image(systemName:"chevron.down").font(.caption2) }
+                }.buttonStyle(.bordered).buttonBorderShape(.capsule).accessibilityLabel("Choose model")
+                if shell { Label("Shell",systemImage:"terminal").font(.caption).foregroundStyle(.secondary) }
+                Spacer()
+                if book.busy { Button("Stop",systemImage:"stop.fill") { book.send("abort") }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44) }
+                Button {
+                    if shell { book.send("bash",["command":draft]) } else { book.submit(draft) }
+                    draft = ""; writing = false
+                } label: { Image(systemName:"arrow.up.circle.fill").font(.title).frame(minWidth:44,minHeight:44) }
+                    .accessibilityLabel("Send message")
+                    .keyboardShortcut(.return,modifiers:.command)
+                    .disabled(!book.ready || draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }
+        }.padding(.horizontal,9).padding(.vertical,5)
+        .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:23,style:.continuous))
+        .overlay { RoundedRectangle(cornerRadius:23,style:.continuous).strokeBorder(.quaternary) }
+        .frame(maxWidth:720).padding(.horizontal,12).padding(.bottom,6)
+    }
+}
+
+private struct TranscriptLine: View {
+    let line: Line
+    var body: some View {
+        if line.title == "You" {
+            HStack { Spacer(minLength:28)
+                Text(verbatim:line.text).textSelection(.enabled).padding(.horizontal,14).padding(.vertical,10)
+                    .background(.quaternary,in:RoundedRectangle(cornerRadius:17,style:.continuous))
+            }
+        } else if line.code {
+            VStack(alignment:.leading,spacing:7) {
+                Label(line.title,systemImage:"terminal").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(verbatim:line.text).font(.system(.callout,design:.monospaced)).textSelection(.enabled)
+            }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
+                .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:14))
+        } else {
+            Text(verbatim:line.text).lineSpacing(3).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+        }
     }
 }
 

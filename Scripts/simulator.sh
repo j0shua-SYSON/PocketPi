@@ -18,7 +18,7 @@ mkdir -p "$state"
 node Scripts/fixture.mjs "$state/models.json" &
 fixture=$!
 trap 'kill "$fixture" 2>/dev/null || true' EXIT
-for _ in {1..20}; do [[ -s "$state/models.json" ]] && break; sleep 0.25; done
+for _ in {1..120}; do [[ -s "$state/models.json" ]] && break; kill -0 "$fixture" || exit 1; sleep 0.5; done
 test -s "$state/models.json"
 echo '{"fixture":{"type":"api_key","key":"test-only"}}' > "$state/auth.json"
 cp Scripts/trace-start.mjs "$state/trace.mjs"

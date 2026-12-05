@@ -69,6 +69,26 @@ int pp_boot(const char *root, const char *workspace, const char *state) {
     return err;
 }
 
+int pp_folder(const char *source, const char *point) {
+    if (!init_task || strncmp(point, "/mnt/", 5) || !point[5] || strchr(point + 5, '/') ||
+            !strcmp(point + 5, ".") || !strcmp(point + 5, "..")) return _EINVAL;
+    current = init_task;
+    int err = 0;
+    if (source) {
+        generic_mkdirat(AT_PWD, "/mnt", 0755);
+        err = generic_mkdirat(AT_PWD, point, 0755);
+        if (err == _EEXIST) err = 0;
+    }
+    if (!err) {
+        lock(&mounts_lock);
+        err = source ? do_mount(&realfs, source, point, "", 0) : do_umount(point);
+        unlock(&mounts_lock);
+    }
+    if (!source && !err) generic_rmdirat(AT_PWD, point);
+    current = NULL;
+    return err;
+}
+
 static int install_pipe(int source, int slot) {
     int copy = dup(source);
     if (copy < 0) return _EBADF;
@@ -80,7 +100,7 @@ static int install_pipe(int source, int slot) {
     return f_install(fd, 0) == slot ? 0 : _EBADF;
 }
 
-int pp_start(int input, int output, int error) {
+int pp_start(int input, int output, int error, const char *cwd) {
     if (!init_task) return _EINVAL;
     current = init_task;
     int err = become_new_init_child();
@@ -89,9 +109,9 @@ int pp_start(int input, int output, int error) {
     int pid = child->pid;
     const int descriptors[] = {input, output, error};
     for (int i=0; i<3 && !err; i++) err = install_pipe(descriptors[i], i);
-    static const char argv[] = "sh\0-c\0cd /workspace && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs "
+    static const char argv[] = "sh\0-c\0cd \"$1\" && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs "
         "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
-        "--session-dir /state/sessions --continue\0";
+        "-e /opt/pi/browser/pi.mjs --session-dir /state/sessions --continue\0pocketpi\0";
     static const char env[] = "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0HOME=/root\0"
         "PI_CODING_AGENT_DIR=/state\0PI_OFFLINE=1\0DO_NOT_TRACK=1\0TMPDIR=/tmp\0"
         "BUN_JSC_useJIT=0\0BUN_JSC_numberOfGCMarkers=1\0BUN_JSC_useConcurrentGC=0\0"
@@ -99,13 +119,22 @@ int pp_start(int input, int output, int error) {
     const char *arguments = argv;
 #if DEBUG && TARGET_OS_SIMULATOR
     if (getenv("POCKETPI_TRACE_START")) {
-        arguments = "sh\0-c\0cd /workspace && exec /usr/local/bin/bun --preload /state/trace.mjs --preload /opt/pi/stdio.mjs "
+        arguments = "sh\0-c\0cd \"$1\" && exec /usr/local/bin/bun --preload /state/trace.mjs --preload /opt/pi/stdio.mjs "
             "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
-            "--session-dir /state/sessions --continue "
-            "2>/state/guest-stderr.log\0";
+            "-e /opt/pi/browser/pi.mjs --session-dir /state/sessions --continue "
+            "2>/state/guest-stderr.log\0pocketpi\0";
     }
 #endif
-    if (!err) err = do_execve("/bin/sh", 3, arguments, env);
+    size_t prefix = 0;
+    for (int i = 0; i < 4; i++) prefix += strlen(arguments + prefix) + 1;
+    char launch_args[2048];
+    if (prefix + strlen(cwd) + 2 > sizeof(launch_args)) err = _E2BIG;
+    if (!err) {
+        memcpy(launch_args, arguments, prefix);
+        strcpy(launch_args + prefix, cwd);
+        launch_args[prefix + strlen(cwd) + 1] = 0;
+        err = do_execve("/bin/sh", 5, launch_args, env);
+    }
     if (!err) err = task_start(child);
     if (err < 0) task_discard_unstarted(child);
     current = NULL;

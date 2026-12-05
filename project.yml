@@ -17,6 +17,9 @@ targets:
       properties:
         CFBundleDisplayName: PocketPi
         UIFileSharingEnabled: true
+        NSLocalNetworkUsageDescription: "Open websites and connect to model servers you choose on your local network."
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         LSSupportsOpeningDocumentsInPlace: true
     sources:
       - App

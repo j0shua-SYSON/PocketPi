@@ -22,6 +22,16 @@ final class PocketPiTests: XCTestCase {
         composer.typeText("cat result.txt")
         app.buttons["Send message"].tap()
         XCTAssertTrue(app.staticTexts["Pi wrote this."].waitForExistence(timeout:60), app.debugDescription)
+        app.buttons["Conversation actions"].tap()
+        app.buttons["Message Pi"].tap()
+        composer.tap()
+        composer.typeText("Browse the fixture.")
+        app.buttons["Send message"].tap()
+        XCTAssertTrue(app.staticTexts["Browser verified."].waitForExistence(timeout:160), app.debugDescription)
+        app.buttons["Browser"].firstMatch.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Browser proof"].firstMatch.waitForExistence(timeout:30), app.debugDescription)
+        app.buttons["Folders"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Mount folder"].exists)
         let screenshot = XCTAttachment(screenshot:app.screenshot())
         screenshot.name = "PocketPi workspace"
         screenshot.lifetime = .keepAlways

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs /opt/pi/browser/server.mjs

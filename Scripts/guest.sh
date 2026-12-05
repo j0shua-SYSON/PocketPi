@@ -20,10 +20,27 @@ cp AppSupport/stdio.mjs work/guest/opt/pi/
 node Scripts/test-rpc.mjs
 npm install --prefix work/bun-host --no-save --ignore-scripts --no-fund --no-audit @oven/bun-linux-x64@1.4.4
 work/bun-host/node_modules/@oven/bun-linux-x64/bin/bun Scripts/test-rpc.mjs
+bun="$PWD/work/bun-host/node_modules/@oven/bun-linux-x64/bin/bun"
+if [[ ! -d work/ego-lite/.git ]]; then
+  git init -q work/ego-lite
+  git -C work/ego-lite fetch -q --depth 1 https://github.com/citrolabs/ego-lite.git "$ego_revision"
+  git -C work/ego-lite checkout -q --detach FETCH_HEAD
+fi
+[[ $(git -C work/ego-lite rev-parse HEAD) == "$ego_revision" ]]
+"$bun" Browser/build.ts
+cp work/ego-lite/LICENSE work/resources/Ego-LICENSE.txt
+mkdir -p work/browser-build work/guest/opt/pi/browser
+cp Browser/package*.json Browser/server.mjs Browser/commands.mjs work/browser-build/
+npm ci --prefix work/browser-build --ignore-scripts --no-audit --no-fund
+"$bun" build work/browser-build/server.mjs --target=bun --format=esm --outfile=work/guest/opt/pi/browser/server.mjs
+cp Browser/{pi,commands}.mjs work/guest/opt/pi/browser/
+node Scripts/test-browser.mjs "$bun"
 cp work/pi/LICENSE work/guest/opt/pi/Pi-LICENSE.txt
 mkdir -p work/guest/usr/local/bin
 cp work/vdso-src/scripts/guest/pi work/guest/usr/local/bin/pi
 chmod 755 work/guest/usr/local/bin/pi
+cp Browser/pocketpi-browser-mcp work/guest/usr/local/bin/
+chmod 755 work/guest/usr/local/bin/pocketpi-browser-mcp
 base=https://dl-cdn.alpinelinux.org/alpine/v3.24
 curl -fLsS --retry 3 "$base/releases/aarch64/alpine-minirootfs-3.24.2-aarch64.tar.gz" -o work/base.tar.gz
 curl -fLsS --retry 3 https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-aarch64-musl.zip -o work/bun.zip
@@ -36,6 +53,6 @@ gzip -dc work/bun-root.tar.gz > work/root.tar
 # fakefs expects ordinary ustar/GNU entries. Preserve Alpine's own metadata.
 tar --create --file=work/pi.tar --format=gnu --owner=0 --group=0 -C work/guest \
   --no-recursion opt opt/pi --recursion opt/pi/node_modules opt/pi/package.json \
-  opt/pi/package-lock.json opt/pi/Pi-LICENSE.txt opt/pi/stdio.mjs usr/local/bin/pi
+  opt/pi/package-lock.json opt/pi/Pi-LICENSE.txt opt/pi/stdio.mjs opt/pi/browser usr/local/bin/pi usr/local/bin/pocketpi-browser-mcp
 tar --concatenate --file=work/root.tar work/pi.tar
 gzip -1c work/root.tar > work/resources/root.tar.gz
