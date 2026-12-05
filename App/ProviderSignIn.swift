@@ -118,7 +118,13 @@ struct ProviderSignInView: View {
                     }
                     if let prompt = flow.prompt {
                         Section {
-                            if prompt.type == "select" {
+                            if prompt.type == "manual_code" {
+                                DisclosureGroup("Enter a code manually") {
+                                    SecureField("Authorization code or redirect URL",text:$response)
+                                    Button("Continue") { submit(prompt.id,response) }
+                                        .disabled(response.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                                }
+                            } else if prompt.type == "select" {
                                 ForEach(prompt.options) { option in
                                     Button { submit(prompt.id,option.id) } label: {
                                         VStack(alignment:.leading) {
@@ -128,12 +134,12 @@ struct ProviderSignInView: View {
                                     }
                                 }
                             } else {
-                                if ["secret","manual_code"].contains(prompt.type) {
-                                    SecureField(prompt.placeholder.isEmpty ? "Code or redirect URL" : prompt.placeholder,text:$response)
+                                if prompt.type == "secret" {
+                                    SecureField(prompt.placeholder.isEmpty ? "Enter value" : prompt.placeholder,text:$response)
                                 } else { TextField(prompt.placeholder,text:$response) }
                                 Button("Continue") { submit(prompt.id,response) }
                             }
-                        } header: { Text(verbatim:prompt.message).textCase(nil) }
+                        } header: { if prompt.type != "manual_code" { Text(verbatim:prompt.message).textCase(nil) } }
                     }
                     if !flow.progress.isEmpty {
                         HStack(spacing:12) { ProgressView(); Text(verbatim:flow.progress).foregroundStyle(.secondary) }

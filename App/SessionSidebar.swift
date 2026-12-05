@@ -72,14 +72,9 @@ struct SessionSidebar: View {
             }
         }
         .listStyle(.plain)
-        .navigationTitle(showsDestinations ? "" : "Chats")
-        .navigationBarTitleDisplayMode(showsDestinations ? .inline : .large)
+        .navigationTitle(showsDestinations ? "PocketPi" : "Chats")
+        .toolbarTitleDisplayMode(showsDestinations ? .inlineLarge : .large)
         .toolbar {
-            if showsDestinations {
-                ToolbarItem(placement:.topBarLeading) {
-                    Text("PocketPi").font(.system(.title3,design:.serif).weight(.semibold)).accessibilityAddTraits(.isHeader)
-                }
-            }
             ToolbarItem(placement:.primaryAction) {
                 Button(searching ? "Close search" : "Find a conversation",systemImage:searching ? "xmark" : "magnifyingglass") {
                     withAnimation(reduceMotion ? nil : .easeOut(duration:0.2)) { searching.toggle() }
