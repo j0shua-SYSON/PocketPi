@@ -105,6 +105,82 @@ private struct ConversationView: View {
     private var controlSurface:Color { Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.055) }
     private var inkAccent:Color { colorScheme == .dark ? Color(red:0.99,green:0.70,blue:0.61) : Color(red:0.50,green:0.20,blue:0.15) }
     var body: some View {
+        sheets
+        .sheet(item:Binding(get:{ shortRequest == nil ? book.dialog : nil },set:{ _ in })) { dialog in
+            NavigationStack {
+                Form {
+                    if !dialog.message.isEmpty { Text(dialog.message) }
+                    if dialog.method == "select" {
+                        ForEach(dialog.options,id:\.self) { choice in Button(choice) { book.reply(dialog, ["value":choice]) } }
+                    } else {
+                        TextEditor(text:$dialogText).frame(minHeight:200).accessibilityLabel("Response")
+                        Button("Submit") { book.reply(dialog, ["value":dialogText]); dialogText = "" }
+                    }
+                }.navigationTitle(dialog.title).navigationBarTitleDisplayMode(.inline)
+                 .toolbar { Button("Cancel") { book.reply(dialog, ["cancelled":true]) } }
+            }.presentationDetents(dialog.method == "editor" || typeSize.isAccessibilitySize ? [.large] : [.medium,.large])
+             .interactiveDismissDisabled()
+        }
+        .onChange(of:book.dialog?.id) { dialogText = book.dialog?.prefill ?? "" }
+        .alert(shortRequest?.title ?? "PocketPi",isPresented:Binding(get:{ shortRequest != nil || book.problem != nil },set:{ _ in })) {
+            if let dialog = shortRequest {
+                if dialog.method == "input" { TextField(dialog.placeholder,text:$dialogText) }
+                Button("Cancel",role:.cancel) { book.reply(dialog,["cancelled":true]) }
+                if dialog.method == "input" { Button("Submit") { book.reply(dialog,["value":dialogText]) } }
+                else { Button("Confirm") { book.reply(dialog,["confirmed":true]) } }
+            } else if let failure = book.runtimeFailure, failure.canRetry && book.problem == failure.message {
+                Button("Retry Pi") { book.retryRuntime() }
+                Button("Close",role:.cancel) { book.problem = nil }
+            } else { Button("OK") { book.problem = nil } }
+        } message: { Text(shortRequest?.message ?? book.problem ?? "") }
+    }
+    private var sheets: some View {
+        navigationWithState
+        .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
+        .sheet(isPresented:$showPackages) { NavigationStack { PackageGallery(book:book,close:{ showPackages = false }) } }
+        .sheet(item:$photoRequest) { request in
+            PhotoPicker { provider in
+                photoRequest = nil
+                guard let provider else { return }
+                pendingPhotos.insert(request.id)
+                Task {
+                    defer { pendingPhotos.remove(request.id) }
+                    do {
+                        let prepared = try await ComposerInputs.photo(provider,maxDimension:request.side,maxBytes:request.bytes)
+                        drafts[request.id,default:SavedDraft()].photo = prepared
+                    }
+                    catch { if book.composerID == request.id { book.problem = error.localizedDescription } }
+                }
+            }.ignoresSafeArea()
+        }
+        .workspacePicker(isPresented:$showFile,kind:.attachment,root:book.rpc.workspace.documents) { document in
+            guard let origin = fileDestination else { return }
+            Task {
+                do {
+                    let path = try await Task.detached {
+                        try withExtendedLifetime(document) { try ComposerInputs.importFile(document.url) }
+                    }.value
+                    let separator = (drafts[origin]?.text ?? "").isEmpty ? "" : "\n"
+                    drafts[origin,default:SavedDraft()].text += separator + path
+                } catch { if book.composerID == origin { book.problem = error.localizedDescription } }
+            }
+        }
+    }
+    private var navigationWithState: some View {
+        navigation
+        .background {
+            GeometryReader { geometry in
+                Color.clear.onChange(of:geometry.size,initial:true) { windowSize = geometry.size }
+            }
+        }
+        .onChange(of:scenePhase) { if scenePhase == .active { book.background.resume() } }
+        .onChange(of:showModels) { _,visible in if !visible { modelDetent = initialModelDetent } }
+        .onChange(of:book.configuredProviders.count,initial:true) { if !showModels { modelDetent = initialModelDetent } }
+        .onChange(of:destination) { if destination != .chat { writing = false } }
+        .onChange(of:book.composerID) { writing = false }
+        .onChange(of:book.folders.map(\.id)) { _,folders in terminals.keepFolders(Set(folders)) }
+    }
+    private var navigation: some View {
         Group {
             if usesSplitNavigation {
                 NavigationSplitView(columnVisibility:$visibility,preferredCompactColumn:$column) {
@@ -138,78 +214,10 @@ private struct ConversationView: View {
                 }
             }
         }
-        .background {
-            GeometryReader { geometry in
-                Color.clear.onChange(of:geometry.size,initial:true) { windowSize = geometry.size }
-            }
-        }
-        .onChange(of:scenePhase) { if scenePhase == .active { book.background.resume() } }
-        .onChange(of:showModels) { _,visible in if !visible { modelDetent = initialModelDetent } }
-        .onChange(of:book.configuredProviders.count,initial:true) { if !showModels { modelDetent = initialModelDetent } }
-        .onChange(of:destination) { if destination != .chat { writing = false } }
-        .onChange(of:book.composerID) { writing = false }
-        .onChange(of:book.folders.map(\.id)) { _,folders in terminals.keepFolders(Set(folders)) }
-        .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
-        .sheet(isPresented:$showPackages) { NavigationStack { PackageGallery(book:book,close:{ showPackages = false }) } }
-        .sheet(item:$photoRequest) { request in
-            PhotoPicker { provider in
-                photoRequest = nil
-                guard let provider else { return }
-                pendingPhotos.insert(request.id)
-                Task {
-                    defer { pendingPhotos.remove(request.id) }
-                    do {
-                        let prepared = try await ComposerInputs.photo(provider,maxDimension:request.side,maxBytes:request.bytes)
-                        drafts[request.id,default:SavedDraft()].photo = prepared
-                    }
-                    catch { if book.composerID == request.id { book.problem = error.localizedDescription } }
-                }
-            }.ignoresSafeArea()
-        }
-        .workspacePicker(isPresented:$showFile,kind:.attachment,root:book.rpc.workspace.documents) { document in
-            guard let origin = fileDestination else { return }
-            Task {
-                do {
-                    let path = try await Task.detached {
-                        try withExtendedLifetime(document) { try ComposerInputs.importFile(document.url) }
-                    }.value
-                    let separator = (drafts[origin]?.text ?? "").isEmpty ? "" : "\n"
-                    drafts[origin,default:SavedDraft()].text += separator + path
-                } catch { if book.composerID == origin { book.problem = error.localizedDescription } }
-            }
-        }
-        .sheet(item:Binding(get:{ shortRequest == nil ? book.dialog : nil },set:{ _ in })) { dialog in
-            NavigationStack {
-                Form {
-                    if !dialog.message.isEmpty { Text(dialog.message) }
-                    if dialog.method == "select" {
-                        ForEach(dialog.options,id:\.self) { choice in Button(choice) { book.reply(dialog, ["value":choice]) } }
-                    } else {
-                        TextEditor(text:$dialogText).frame(minHeight:200).accessibilityLabel("Response")
-                        Button("Submit") { book.reply(dialog, ["value":dialogText]); dialogText = "" }
-                    }
-                }.navigationTitle(dialog.title).navigationBarTitleDisplayMode(.inline)
-                 .toolbar { Button("Cancel") { book.reply(dialog, ["cancelled":true]) } }
-            }.presentationDetents(dialog.method == "editor" || typeSize.isAccessibilitySize ? [.large] : [.medium,.large])
-             .interactiveDismissDisabled()
-        }
-        .onChange(of:book.dialog?.id) { dialogText = book.dialog?.prefill ?? "" }
-        .alert(shortRequest?.title ?? "PocketPi",isPresented:Binding(get:{ shortRequest != nil || book.problem != nil },set:{ _ in })) {
-            if let dialog = shortRequest {
-                if dialog.method == "input" { TextField(dialog.placeholder,text:$dialogText) }
-                Button("Cancel",role:.cancel) { book.reply(dialog,["cancelled":true]) }
-                if dialog.method == "input" { Button("Submit") { book.reply(dialog,["value":dialogText]) } }
-                else { Button("Confirm") { book.reply(dialog,["confirmed":true]) } }
-            } else if let failure = book.runtimeFailure, failure.canRetry && book.problem == failure.message {
-                Button("Retry Pi") { book.retryRuntime() }
-                Button("Close",role:.cancel) { book.problem = nil }
-            } else { Button("OK") { book.problem = nil } }
-        } message: { Text(shortRequest?.message ?? book.problem ?? "") }
     }
     private var terminal: some View {
         TerminalScreen(session:terminals.session(in:book.currentFolder,rpc:book.rpc),visible:destination == .terminal,
                        workspaceReady:book.workspaceReady,failure:book.runtimeFailure,retry:book.retryRuntime)
-            .id(book.currentFolder)
             .id(book.currentFolder)
     }
     private var initialModelDetent:PresentationDetent {
