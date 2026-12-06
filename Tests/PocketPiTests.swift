@@ -331,28 +331,7 @@ final class PocketPiTests: XCTestCase {
         for caption in ["","Caption proof"] {
             app.buttons["Add to message"].tap()
             app.buttons["Photo"].firstMatch.tap()
-            let assets = app.images.matching(NSPredicate(format:"label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Screenshot,' OR label BEGINSWITH[c] 'Image,'"))
-            if assets.firstMatch.waitForExistence(timeout:45) {
-                // Photos reports its remote grid images as non-hittable on some iPads.
-                // Tap the visible asset at its accessibility frame in the app window.
-                let asset = assets.firstMatch.frame
-                XCTAssertTrue(app.frame.contains(CGPoint(x:asset.midX,y:asset.midY)))
-                app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:asset.midX-app.frame.minX,dy:asset.midY-app.frame.minY)).tap()
-            }
-            else {
-                let cells = app.collectionViews.cells.allElementsBoundByIndex
-                let asset = cells.first { cell in
-                    let size = cell.frame.size
-                    return cell.isHittable && size.width >= 48 && size.height >= 48 && size.width < app.frame.width * 0.7
-                }
-                try XCTUnwrap(asset,app.debugDescription).tap()
-            }
-            let preview = app.buttons["remove-photo"].firstMatch
-            if !preview.waitForExistence(timeout:3) {
-                let confirm = app.buttons["Add"].firstMatch
-                if confirm.exists && confirm.isHittable { confirm.tap() }
-            }
-            XCTAssertTrue(preview.waitForExistence(timeout:25),app.debugDescription)
+            pickPhoto(in:app)
             if !caption.isEmpty {
                 let composer = app.descendants(matching:.any)["composer"].firstMatch
                 composer.tap(); composer.typeText(caption)
@@ -362,6 +341,38 @@ final class PocketPiTests: XCTestCase {
             XCTAssertTrue(rendered(caption.isEmpty ? "Photo received." : "Caption and photo received.",in:app).waitForExistence(timeout:120),app.debugDescription)
         }
         capture(app,"Photo conversation")
+    }
+
+    private func pickPhoto(in app:XCUIApplication) {
+        let asset = app.images.matching(NSPredicate(format:"label BEGINSWITH[c] 'Photo,' OR label BEGINSWITH[c] 'Screenshot,' OR label BEGINSWITH[c] 'Image,'")).firstMatch
+        let preview = app.buttons["remove-photo"].firstMatch
+        let confirm = app.buttons.matching(NSPredicate(format:"label == 'Add'")).firstMatch
+        XCTAssertTrue(asset.waitForExistence(timeout:60),app.debugDescription)
+
+        // The remote picker can expose its grid before it accepts its first tap.
+        // Repeat only while Photos still displays the asset with no selection.
+        for _ in 0..<3 {
+            if preview.exists || !asset.exists { break }
+            if confirm.exists && confirm.isHittable { confirm.tap(); break }
+            if asset.isHittable {
+                asset.tap()
+            } else {
+                // Some iPads expose a visible image with no accessibility hit point.
+                let center = CGPoint(x:asset.frame.midX,y:asset.frame.midY)
+                let window = app.frame
+                XCTAssertTrue(window.contains(center),app.debugDescription)
+                app.coordinate(withNormalizedOffset:.zero)
+                    .withOffset(CGVector(dx:center.x-window.minX,dy:center.y-window.minY)).tap()
+            }
+            let transitioned = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+                preview.exists || !asset.exists || (confirm.exists && confirm.isHittable)
+            },object:app)
+            if XCTWaiter.wait(for:[transitioned],timeout:6) == .completed {
+                if !preview.exists && confirm.exists && confirm.isHittable { confirm.tap() }
+                break
+            }
+        }
+        XCTAssertTrue(preview.waitForExistence(timeout:25),app.debugDescription)
     }
 
     func testTurnInBackground() throws {
