@@ -101,6 +101,7 @@ final class PocketPiTests: XCTestCase {
         let write = app.descendants(matching:.any)["tool-write"].firstMatch
         XCTAssertTrue(write.waitForExistence(timeout:8))
         write.tap()
+        app.buttons["activity-step-file1"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Copy Result"].firstMatch.waitForExistence(timeout:5),app.debugDescription)
         write.tap()
         let shell = terminal(in:app)
@@ -173,6 +174,7 @@ final class PocketPiTests: XCTestCase {
         let firstQuery = app.buttons["activity-step-search1"].firstMatch
         XCTAssertTrue(firstQuery.waitForExistence(timeout:5))
         XCTAssertTrue(app.buttons["activity-step-search2"].exists)
+        XCTAssertTrue(app.buttons["activity-step-index-proof"].exists,app.debugDescription)
         firstQuery.tap()
         XCTAssertTrue(app.buttons["source-https://example.org/search-proof"].firstMatch.waitForExistence(timeout:5))
         capture(app,"Search activity")
@@ -489,6 +491,26 @@ final class PocketPiTests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout:25),app.debugDescription)
     }
 
+    func testLongDraftOpensFullEditorAndKeepsItsText() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        launchChat(app)
+        let inline = app.textViews["composer"].firstMatch
+        inline.tap()
+        let short = "One\nTwo\nThree\nFour\nFive\nSix"
+        inline.typeText(short)
+        XCTAssertEqual(inline.value as? String,short)
+        inline.typeText("\n")
+        let full = app.textViews["Full message"].firstMatch
+        XCTAssertTrue(full.waitForExistence(timeout:10),app.debugDescription)
+        full.tap(); full.typeText("Seven")
+        let expected = short + "\nSeven"
+        XCTAssertEqual(full.value as? String,expected)
+        app.buttons["Done"].firstMatch.tap()
+        app.buttons["Edit full message"].firstMatch.tap()
+        XCTAssertEqual(full.value as? String,expected)
+    }
+
     func testTurnInBackground() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -507,6 +529,7 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Send message"].tap()
         let row = app.descendants(matching:.any)["tool-bash"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:60),app.debugDescription)
+        XCTAssertTrue(row.label.contains("Working.."),row.label)
         XCUIDevice.shared.press(.home)
         let stayedAway = XCTestExpectation(description:"Stay on the Home Screen until the guest command finishes")
         DispatchQueue.main.asyncAfter(deadline:.now()+55) { stayedAway.fulfill() }
@@ -515,6 +538,7 @@ final class PocketPiTests: XCTestCase {
         app.activate()
         XCTAssertTrue(row.waitForExistence(timeout:35),app.debugDescription)
         row.tap()
+        app.buttons["activity-step-background1"].firstMatch.tap()
         let output = app.descendants(matching:.any).matching(NSPredicate(format:"identifier == %@ AND (value MATCHES %@ OR label MATCHES %@)","output-text","background-[0-9]+\\s*","background-[0-9]+\\s*")).firstMatch
         XCTAssertTrue(output.waitForExistence(timeout:8),app.debugDescription)
         let value = output.value as? String ?? output.label

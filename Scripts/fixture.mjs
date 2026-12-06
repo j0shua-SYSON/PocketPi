@@ -121,8 +121,11 @@ export async function startFixture() {
       const replies = history.slice(history.lastIndexOf(latest)+1).filter(m=>m.role==="tool");
       if (replies.length < 2) {
         call = {id:"search"+(replies.length+1),name:"web_search",args:{query:replies.length ? "PocketPi search sources" : "PocketPi native search",count:3}};
+      } else if (replies.length === 2) {
+        call = {id:"index-proof",name:"bash",args:{command:"printf mixed-activity-proof"}};
       } else {
-        assert(replies.every(reply=>JSON.parse(reply.content).results[0].title==="Search proof"));
+        assert(replies.slice(0,2).every(reply=>JSON.parse(reply.content).results[0].title==="Search proof"));
+        assert(replies[2].content.includes("mixed-activity-proof"));
         answer = "Native search verified.";
       }
     } else if (JSON.stringify(latest.content).includes("Model identity")) {

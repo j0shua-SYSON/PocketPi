@@ -2,56 +2,61 @@ import SwiftUI
 
 struct ToolActivity:View {
     let steps:[ToolCall]
+    let working:Bool
+    @Binding var expanded:Bool
     let openLink:(URL) -> Void
-    @State private var expanded = false
 
-    private var title:String {
-        guard let first = steps.first else { return "Tool activity" }
-        let running = steps.contains { $0.result == nil }
-        switch first.activity {
-        case "search": return running ? "Searching the web…" : "Searched the web"
-        case "command": return running ? "Running commands…" : (steps.count == 1 ? "Ran command" : "Ran \(steps.count) commands")
-        case "browser": return running ? "Using the browser…" : (steps.count == 1 ? "Used the browser" : "Took \(steps.count) browser actions")
-        case "files":
-            if steps.count == 1 {
-                switch first.name {
-                case "read": return running ? "Reading file…" : "Read file"
-                case "write": return running ? "Writing file…" : "Wrote file"
-                case "edit": return running ? "Editing file…" : "Edited file"
-                default: return running ? "Searching files…" : "Searched files"
-                }
-            }
-            return running ? "Working with files…" : "File activity · \(steps.count) steps"
-        default: return steps.count == 1 ? first.label : first.label + " · \(steps.count) steps"
-        }
-    }
     var body:some View {
         DisclosureGroup(isExpanded:$expanded) {
             if expanded {
                 VStack(alignment:.leading,spacing:0) {
-                    ForEach(steps.indices,id:\.self) { index in
-                        let tool = steps[index]
-                        if let note = tool.note { Text(verbatim:note).font(.subheadline).foregroundStyle(.secondary).padding(.vertical,5) }
-                        if steps.count == 1 && tool.name != "web_search" {
-                            ToolDetails(tool:tool,openLink:openLink)
-                        } else {
-                            ToolStep(tool:tool,last:index == steps.count-1,openLink:openLink)
-                        }
+                    if steps.isEmpty {
+                        Text("Waiting for Pi").font(.subheadline).foregroundStyle(.secondary).padding(.vertical,6)
                     }
-                }.padding(.leading,8)
+                    ForEach(steps.indices,id:\.self) { index in
+                        ToolStep(tool:steps[index],last:index == steps.count-1,working:working,openLink:openLink)
+                    }
+                }.padding(.leading,6)
             }
         } label: {
-            HStack(spacing:6) {
-                Text(title).font(.subheadline.weight(.medium))
-                if steps.contains(where:{ $0.failed }) { Image(systemName:"exclamationmark.circle").accessibilityLabel("Error") }
-            }.foregroundStyle(.secondary)
-        }.disclosureGroupStyle(TranscriptDisclosure(id:"tool-" + (steps.first?.name ?? "activity")))
+            ActivityLabel(working:working)
+        }.disclosureGroupStyle(TranscriptDisclosure(id:"tool-" + (steps.first?.name ?? "pending")))
+    }
+}
+
+private struct ActivityLabel:View {
+    let working:Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var visible = false
+    private var label:some View {
+        Text(verbatim:working ? "Working.." : "Worked").font(.subheadline.weight(.medium))
+    }
+
+    var body:some View {
+        label.foregroundStyle(.secondary)
+            .overlay {
+                if working && visible && !reduceMotion && scenePhase == .active {
+                    TimelineView(.animation(minimumInterval:1.0/24.0)) { timeline in
+                        GeometryReader { bounds in
+                            let width = bounds.size.width
+                            let fraction = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:1.8)/1.8
+                            LinearGradient(colors:[.clear,.primary.opacity(0.88),.clear],startPoint:.leading,endPoint:.trailing)
+                                .frame(width:width*0.75)
+                                .offset(x:width*(fraction*1.75-0.75))
+                        }
+                    }.mask(label).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .onAppear { visible = true }
+            .onDisappear { visible = false }
     }
 }
 
 private struct ToolStep:View {
     let tool:ToolCall
     let last:Bool
+    let working:Bool
     let openLink:(URL) -> Void
     @State private var expanded = false
     var body:some View {
@@ -61,9 +66,9 @@ private struct ToolStep:View {
                 if !last { Rectangle().fill(.quaternary).frame(width:1).frame(maxHeight:.infinity) }
             }.frame(width:8).accessibilityHidden(true)
             DisclosureGroup(isExpanded:$expanded) {
-                if expanded { ToolDetails(tool:tool,openLink:openLink) }
+                if expanded { ToolDetails(tool:tool,working:working,openLink:openLink) }
             } label: {
-                Text(verbatim:tool.summary.isEmpty ? tool.label : tool.summary).font(.subheadline)
+                Text(verbatim:tool.note ?? (tool.summary.isEmpty ? tool.label : tool.summary)).font(.subheadline)
                     .foregroundStyle(.secondary).multilineTextAlignment(.leading).lineLimit(expanded ? nil : 2)
                 if tool.failed { Image(systemName:"exclamationmark.circle").accessibilityLabel("Error") }
             }.disclosureGroupStyle(TranscriptDisclosure(id:"activity-step-" + (tool.id ?? tool.name)))
@@ -73,6 +78,7 @@ private struct ToolStep:View {
 
 private struct ToolDetails:View {
     let tool:ToolCall
+    let working:Bool
     let openLink:(URL) -> Void
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
@@ -84,13 +90,14 @@ private struct ToolDetails:View {
                     OutputText(label:"Arguments",text:String(decoding:bytes,as:UTF8.self))
                 }
             }
+            if let code = tool.exitCode { Text("Exit status \(code)").font(.caption).foregroundStyle(.secondary) }
             if let result = tool.result {
                 if let page = tool.searchPage {
                     Text(page.provider).font(.caption).foregroundStyle(.secondary)
                     if page.results.isEmpty { Text("No results").font(.subheadline) }
                     ForEach(page.results) { hit in SourceButton(hit:hit,open:openLink) }
                 } else { OutputText(label:tool.failed ? "Error" : "Result",text:result) }
-            } else { ProgressView().controlSize(.small).accessibilityLabel("Waiting for Pi") }
+            } else { Text(working ? "Waiting for Pi" : "No result was recorded").font(.caption).foregroundStyle(.secondary) }
         }.padding(.vertical,5)
     }
 }

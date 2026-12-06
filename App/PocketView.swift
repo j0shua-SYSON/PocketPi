@@ -67,6 +67,7 @@ private struct ConversationView: View {
     @State private var showSettings = false
     @State private var showPackages = false
     @State private var followsTail = true
+    @State private var expandedActivities = Set<Int>()
     @AppStorage("duringTurn") private var duringTurn = "steer"
     @State private var column: NavigationSplitViewColumn = .detail
     @State private var compactChatOpen = true
@@ -178,6 +179,7 @@ private struct ConversationView: View {
         .onChange(of:book.configuredProviders.count,initial:true) { if !showModels { modelDetent = initialModelDetent } }
         .onChange(of:destination) { if destination != .chat { writing = false } }
         .onChange(of:book.composerID) { writing = false }
+        .onChange(of:book.transcriptIdentity) { followsTail = true; expandedActivities.removeAll() }
         .onChange(of:book.folders.map(\.id)) { _,folders in terminals.keepFolders(Set(folders)) }
     }
     private var navigation: some View {
@@ -268,33 +270,7 @@ private struct ConversationView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment:.leading,spacing:8) {
-                            let lines = book.lines
-                            let streaming = book.draftReply
-                            ForEach(0..<(lines.count + (streaming.isEmpty ? 0 : 1)),id:\.self) { index in
-                                let line = index < lines.count ? lines[index] : Line(id:index,kind:.assistant,text:streaming)
-                                TranscriptLine(line:line,onSelection:{ followsTail = false }) { url in
-                                    do { try book.browser.navigate(url.absoluteString); destination = .browser }
-                                    catch { book.problem = error.localizedDescription }
-                                }.padding(.vertical,line.kind == .activity || line.kind == .shell ? 0 : 5)
-                            }
-                            ForEach(book.pending) { prompt in
-                                VStack(alignment:.trailing,spacing:5) {
-                                    UserBubble(text:prompt.text,photos:prompt.photo.map { [$0] } ?? [])
-                                    if let error = prompt.error {
-                                        Text(error).font(.caption).foregroundStyle(.red)
-                                        Button("Edit and retry") {
-                                            draft = prompt.text; photoData = prompt.photo
-                                            book.pending.removeAll { $0.id == prompt.id }; writing = true
-                                        }
-                                    } else { Text("Sending to Pi…").font(.caption).foregroundStyle(.secondary) }
-                                }.frame(maxWidth:.infinity,alignment:.trailing)
-                            }
-                            if book.busy {
-                                HStack(spacing:8) {
-                                    ProgressView().controlSize(.small)
-                                    Text("Pi is working…").font(.footnote).foregroundStyle(.secondary)
-                                }
-                            }
+                            transcriptRows
                             Color.clear.frame(height:1).id("bottom")
                                 .onAppear { if #unavailable(iOS 18.0), destination == .chat { followsTail = true } }
                                 .onDisappear { if #unavailable(iOS 18.0), destination == .chat { followsTail = false } }
@@ -323,7 +299,7 @@ private struct ConversationView: View {
                             }.buttonStyle(.plain).accessibilityLabel("Jump to latest message").padding(.bottom,4)
                         }
                     }
-                }.id(book.transcriptIdentity).onChange(of:book.transcriptIdentity) { followsTail = true }
+                }.id(book.transcriptIdentity)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
         .background(colorScheme == .dark && contrast == .standard ? Color(white:0.10) : Color(uiColor:.systemBackground))
@@ -339,11 +315,43 @@ private struct ConversationView: View {
         .safeAreaInset(edge:.bottom) { composer.disabled(book.changingSession) }
         .toolbar(writing || usesSplitNavigation ? .hidden : .visible, for:.tabBar)
     }
+    @ViewBuilder private var transcriptRows:some View {
+        let lines = book.lines
+        let streaming = book.draftReply
+        let active = book.busy ? Line.activityIndex(in:lines,after:book.workStart) : nil
+        ForEach(0..<(lines.count + (streaming.isEmpty ? 0 : 1)),id:\.self) { index in
+            let line = index < lines.count ? lines[index] : Line(id:index,kind:.assistant,text:streaming)
+            TranscriptLine(line:line,working:index == active,expanded:activityExpansion(line.id),onSelection:{ followsTail = false }) { url in
+                do { try book.browser.navigate(url.absoluteString); destination = .browser }
+                catch { book.problem = error.localizedDescription }
+            }.padding(.vertical,line.kind == .activity ? 0 : 5)
+        }
+        ForEach(book.pending) { prompt in
+            VStack(alignment:.trailing,spacing:5) {
+                UserBubble(text:prompt.text,photos:prompt.photo.map { [$0] } ?? [])
+                if let error = prompt.error {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                    Button("Edit and retry") {
+                        draft = prompt.text; photoData = prompt.photo
+                        book.pending.removeAll { $0.id == prompt.id }; writing = true
+                    }
+                } else { Text("Sending to Pi…").font(.caption).foregroundStyle(.secondary) }
+            }.frame(maxWidth:.infinity,alignment:.trailing)
+        }
+        if book.busy && active == nil && (lines.count <= book.workStart || lines.last?.reply == nil) {
+            ToolActivity(steps:[],working:true,expanded:activityExpansion(lines.count + book.pending.count),openLink:{ _ in })
+        }
+    }
     private func newChat() {
         guard book.canStartSession else { return }
         book.newSession()
         destination = .chat; column = .detail
         compactChatOpen = true; writing = false
+    }
+    private func activityExpansion(_ id:Int) -> Binding<Bool> {
+        Binding(get:{ expandedActivities.contains(id) },set:{ open in
+            if open { expandedActivities.insert(id) } else { expandedActivities.remove(id) }
+        })
     }
     @ToolbarContentBuilder private var chatActions:some ToolbarContent {
         ToolbarItemGroup(placement:.topBarTrailing) {
@@ -377,7 +385,7 @@ private struct ConversationView: View {
                     .transition(reduceMotion ? .identity : .opacity.combined(with:.move(edge:.bottom)))
             }
             let editorID = book.composerID
-            ComposerEditor(text:Binding(get:{ drafts[editorID]?.text ?? "" },set:{ drafts[editorID,default:SavedDraft()].text = $0 }),focused:$writing,
+            ChatDraftField(text:Binding(get:{ drafts[editorID]?.text ?? "" },set:{ drafts[editorID,default:SavedDraft()].text = $0 }),focused:$writing,
                            prompt:book.busy ? (duringTurn == "followUp" ? "Queue a follow-up" : "Steer Pi") : "Ask Pi")
                 .id(editorID).padding(.horizontal,7).padding(.top,5)
             HStack(spacing:7) {

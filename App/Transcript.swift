@@ -7,19 +7,10 @@ struct ToolCall {
     var result: String?
     var failed = false
     var note:String?
+    var exitCode:Int?
     var searchPage:WebSearch.Page? {
         guard name == "web_search", !failed, let result else { return nil }
         return try? JSONDecoder().decode(WebSearch.Page.self,from:Data(result.utf8))
-    }
-
-    var activity:String {
-        switch name {
-        case "web_search": return "search"
-        case "bash": return "command"
-        case "read","write","edit","find","grep","ls": return "files"
-        case "browser": return "browser"
-        default: return name
-        }
     }
 
     var label: String {
@@ -43,12 +34,10 @@ struct ToolCall {
 
 struct Line: Identifiable {
     let id: Int
-    enum Kind { case user, assistant, activity, shell }
+    enum Kind { case user, assistant, activity }
     let kind: Kind
     let text: String
     var steps:[ToolCall] = []
-    var command:String?
-    var exitCode:Int?
     var photos:[Data] = []
     var reply:ReplyActions?
 
@@ -108,28 +97,40 @@ struct Line: Identifiable {
             }
             let caption = message["content"] as? String ?? blocks.compactMap { $0["text"] as? String }.joined(separator:"\n")
             transcript.append(Line(id:transcript.count,kind:.user,text:caption,photos:photos))
-        case "bashExecution": transcript.append(Line(id:transcript.count,kind:.shell,text:message["output"] as? String ?? "",command:message["command"] as? String,exitCode:message["exitCode"] as? Int))
+        case "bashExecution":
+            let code = message["exitCode"] as? Int
+            let step = ToolCall(id:nil,name:"bash",arguments:["command":message["command"] as? String ?? ""],
+                                result:message["output"] as? String ?? "",failed:(code ?? 0) != 0,exitCode:code)
+            appendStep(step,to:&transcript)
         default: break
         }
     }
+    static func activityIndex(in transcript:[Line],after lowerBound:Int = 0) -> Int? {
+        for index in transcript.indices.reversed() {
+            let line = transcript[index]
+            if index < lowerBound || line.kind == .user || line.reply != nil { return nil }
+            if line.kind == .activity { return index }
+        }
+        return nil
+    }
     private static func appendStep(_ tool:ToolCall,to transcript:inout [Line]) {
-        if let last = transcript.indices.last, transcript[last].kind == .activity, transcript[last].steps.last?.activity == tool.activity {
-            transcript[last].steps.append(tool)
+        if let index = activityIndex(in:transcript) {
+            transcript[index].steps.append(tool)
         } else { transcript.append(Line(id:transcript.count,kind:.activity,text:"",steps:[tool])) }
     }
 }
 
 struct TranscriptLine: View {
     let line: Line
+    var working = false
+    var expanded:Binding<Bool> = .constant(false)
     var onSelection:() -> Void = {}
     let openLink:(URL) -> Void
     var body: some View {
         switch line.kind {
         case .user:
             UserBubble(text:line.text,photos:line.photos)
-        case .shell:
-            OutputDisclosure(title:"Shell output",text:line.text,command:line.command,exitCode:line.exitCode)
-        case .activity: ToolActivity(steps:line.steps,openLink:openLink)
+        case .activity: ToolActivity(steps:line.steps,working:working,expanded:expanded,openLink:openLink)
         case .assistant:
             VStack(alignment:.leading,spacing:4) {
                 AssistantText(source:line.text,onSelection:onSelection)
@@ -214,24 +215,15 @@ struct AssistantText: View {
 private struct OutputDisclosure: View {
     let title:String
     let text:String
-    var command:String?
-    var exitCode:Int?
     @State private var open = false
     var body: some View {
         DisclosureGroup(isExpanded:$open) {
             if open {
-                VStack(alignment:.leading,spacing:8) {
-                    if let command { OutputText(label:"Command",text:command) }
-                    OutputText(label:title,text:text)
-                }.padding(.leading,8)
+                OutputText(label:title,text:text).padding(.leading,8)
             }
         } label: {
-            HStack(spacing:6) {
-                Text(command != nil ? "Ran command" : (title == "Code" ? title : title + " code")).font(.subheadline.weight(.medium))
-                if let exitCode, exitCode != 0 { Text("Exit \(exitCode)").font(.caption).foregroundStyle(.red) }
-            }.foregroundStyle(.secondary)
-             .accessibilityLabel(command.map { "Ran command, " + $0 } ?? (title == "Code" ? title : title + " code"))
-        }.disclosureGroupStyle(TranscriptDisclosure(id:command == nil ? "code-output" : "shell-output"))
+            Text(title == "Code" ? title : title + " code").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+        }.disclosureGroupStyle(TranscriptDisclosure(id:"code-output"))
     }
 }
 

@@ -67,7 +67,11 @@ final class Notebook: ObservableObject {
     @Published var canConfigure = false
     private var signingIn:ProviderSignIn?
     @Published var ready = false
-    @Published var busy = false { didSet { background.update(workInProgress:busy) } }
+    private(set) var workStart = 0
+    @Published var busy = false { didSet {
+        if busy && !oldValue { workStart = lines.count }
+        background.update(workInProgress:busy)
+    } }
     let background = BackgroundActivity()
     @Published var draftReply = ""
     @Published var pending:[PendingPrompt] = []

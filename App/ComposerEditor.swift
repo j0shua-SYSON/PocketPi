@@ -10,10 +10,53 @@ extension View {
     }
 }
 
-struct ComposerEditor:UIViewRepresentable {
+struct ChatDraftField:View {
     @Binding var text:String
     @Binding var focused:Bool
     let prompt:String
+    @State private var longDraft = false
+    @State private var expanded = false
+    @FocusState private var fullEditorFocused:Bool
+    @ScaledMetric(relativeTo:.body) private var previewHeight:CGFloat = 60
+
+    var body:some View {
+        ComposerEditor(text:$text,focused:$focused,prompt:prompt) { exceedsLimit in
+            longDraft = exceedsLimit
+            if exceedsLimit && focused { openEditor() }
+        }
+        .opacity(longDraft ? 0 : 1)
+        .accessibilityHidden(longDraft)
+        .allowsHitTesting(!longDraft)
+        .frame(maxHeight:longDraft ? previewHeight : nil)
+        .overlay(alignment:.leading) {
+            if longDraft {
+                Button(action:openEditor) {
+                    HStack(alignment:.center) {
+                        Text(verbatim:text).font(.title3).lineLimit(2).multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName:"arrow.up.left.and.arrow.down.right").foregroundStyle(.secondary)
+                    }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("Edit full message")
+            }
+        }
+        .sheet(isPresented:$expanded) {
+            NavigationStack {
+                TextEditor(text:$text).font(.title3).padding(.horizontal,12)
+                    .accessibilityLabel("Full message").focused($fullEditorFocused)
+                    .navigationTitle("Edit message").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { expanded = false } } }
+                    .onAppear { fullEditorFocused = true }
+            }.presentationDetents([.large])
+        }
+    }
+    private func openEditor() { focused = false; expanded = true }
+}
+
+private struct ComposerEditor:UIViewRepresentable {
+    @Binding var text:String
+    @Binding var focused:Bool
+    let prompt:String
+    let overflow:(Bool) -> Void
 
     final class TextView:UITextView {
         let placeholder = UILabel()
@@ -27,6 +70,7 @@ struct ComposerEditor:UIViewRepresentable {
     }
     final class Coordinator:NSObject,UITextViewDelegate {
         var editor:ComposerEditor
+        var overflowed = false
         init(_ editor:ComposerEditor) { self.editor = editor }
         func textViewDidChange(_ textView:UITextView) {
             (textView as? TextView)?.placeholder.isHidden = !textView.text.isEmpty
@@ -45,9 +89,9 @@ struct ComposerEditor:UIViewRepresentable {
         view.textContainerInset = UIEdgeInsets(top:4,left:0,bottom:4,right:0)
         view.textContainer.lineFragmentPadding = 0
         view.contentInsetAdjustmentBehavior = .never
-        view.keyboardDismissMode = .interactive
-        view.alwaysBounceVertical = true
-        view.showsVerticalScrollIndicator = true
+        view.isScrollEnabled = false
+        view.bounces = false
+        view.showsVerticalScrollIndicator = false
         view.adjustsFontForContentSizeCategory = true
         view.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
         view.accessibilityIdentifier = "composer"
@@ -81,6 +125,13 @@ struct ComposerEditor:UIViewRepresentable {
         let row = ceil(uiView.font?.lineHeight ?? 24)
         let inset = uiView.textContainerInset.top + uiView.textContainerInset.bottom
         let wanted = uiView.sizeThatFits(CGSize(width:width,height:.greatestFiniteMagnitude)).height
-        return CGSize(width:width,height:min(row*7+inset,max(row+inset,ceil(wanted))))
+        let limit = row*6+inset
+        let exceeds = ceil(wanted) > limit+1
+        let coordinator = context.coordinator
+        if exceeds != coordinator.overflowed {
+            coordinator.overflowed = exceeds
+            DispatchQueue.main.async { if coordinator.overflowed == exceeds { coordinator.editor.overflow(exceeds) } }
+        }
+        return CGSize(width:width,height:min(limit,max(row+inset,ceil(wanted))))
     }
 }
