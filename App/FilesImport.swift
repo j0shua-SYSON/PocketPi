@@ -17,44 +17,48 @@ final class PickedDocument {
 }
 
 enum FilesImport {
-    static func copy(_ provider:NSItemProvider,type:UTType,workspace:URL) async throws -> PickedDocument {
-        let representation = provider.registeredTypeIdentifiers.first { identifier in
+    static func load(_ provider:NSItemProvider,type:UTType,completion:@escaping (Result<PickedDocument,Error>) -> Void) -> Progress? {
+        let representations = provider.registeredTypeIdentifiers.filter { identifier in
             guard let offered = UTType(identifier) else { return false }
             return !offered.conforms(to:.url) && offered.conforms(to:type)
         }
-        if let representation {
-            return try await withCheckedThrowingContinuation { continuation in
-                provider.loadInPlaceFileRepresentation(forTypeIdentifier:representation) { url,_,error in
-                    continuation.resume(with:Result {
+        let offersURL = provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        let progress = Progress(totalUnitCount:Int64(representations.count + (offersURL ? 1 : 0)))
+        func attempt(_ index:Int,previousError:Error?) {
+            guard !progress.isCancelled else { completion(.failure(CancellationError())); return }
+            if index < representations.count {
+                let child = provider.loadInPlaceFileRepresentation(forTypeIdentifier:representations[index]) { url,_,error in
+                    do {
                         if let error { throw error }
                         guard let url else { throw PocketError("Files did not supply this item.") }
-                        return try stage(url,name:provider.suggestedName,type:type,workspace:workspace)
+                        guard !progress.isCancelled else { throw CancellationError() }
+                        completion(.success(try stage(url,name:provider.suggestedName,type:type)))
+                    } catch { attempt(index+1,previousError:error) }
+                }
+                progress.addChild(child,withPendingUnitCount:1)
+            } else if offersURL {
+                let child = provider.loadDataRepresentation(forTypeIdentifier:UTType.fileURL.identifier) { bytes,error in
+                    completion(Result {
+                        if let error { throw error }
+                        guard !progress.isCancelled else { throw CancellationError() }
+                        guard let bytes, let url = URL(dataRepresentation:bytes,relativeTo:nil), url.isFileURL else {
+                            throw PocketError("Files did not supply a readable file URL.")
+                        }
+                        return try stage(url,name:nil,type:type)
                     })
                 }
+                progress.addChild(child,withPendingUnitCount:1)
+            } else {
+                completion(.failure(previousError ?? PocketError("Copy one file or folder in Files, then paste it here.")))
             }
         }
-        guard provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else {
-            throw PocketError("Copy one file or folder in Files, then paste it here.")
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            provider.loadItem(forTypeIdentifier:UTType.fileURL.identifier,options:nil) { item,error in
-                continuation.resume(with:Result {
-                    if let error { throw error }
-                    let url:URL?
-                    if let location = item as? URL { url = location }
-                    else if let bytes = item as? Data { url = URL(dataRepresentation:bytes,relativeTo:nil) }
-                    else if let string = item as? String { url = URL(string:string) }
-                    else { url = nil }
-                    guard let url, url.isFileURL else { throw PocketError("Files did not supply a readable file URL.") }
-                    return try stage(url,name:nil,type:type,workspace:workspace)
-                })
-            }
-        }
+        attempt(0,previousError:nil)
+        return progress
     }
 
     // A provider can revoke its temporary URL as soon as its callback returns.
     // Finish the coordinated copy before handing the result to SwiftUI.
-    static func stage(_ source:URL,name:String?,type:UTType,workspace:URL) throws -> PickedDocument {
+    static func stage(_ source:URL,name:String?,type:UTType) throws -> PickedDocument {
         let fm = FileManager.default
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
@@ -83,18 +87,21 @@ enum FilesImport {
             if let coordination { throw coordination }
             guard let result else { throw PocketError("Files did not grant access to the item.") }
             try result.get()
-            if type != .folder { return PickedDocument(local,temporaryDirectory:staging) }
-            var suffix = 1
-            while true {
-                let target = workspace.appendingPathComponent(suffix == 1 ? leaf : "\(leaf) \(suffix)",isDirectory:true)
-                do { try fm.moveItem(at:local,to:target) }
-                catch let error as CocoaError where error.code == .fileWriteFileExists { suffix += 1; continue }
-                try? fm.removeItem(at:staging)
-                return PickedDocument(target)
-            }
+            return PickedDocument(local,temporaryDirectory:staging)
         } catch {
             try? fm.removeItem(at:staging)
             throw error
+        }
+    }
+
+    static func installFolder(_ document:PickedDocument,in workspace:URL) throws -> PickedDocument {
+        let leaf = document.url.lastPathComponent
+        var suffix = 1
+        while true {
+            let target = workspace.appendingPathComponent(suffix == 1 ? leaf : "\(leaf) \(suffix)",isDirectory:true)
+            do { try FileManager.default.moveItem(at:document.url,to:target) }
+            catch let error as CocoaError where error.code == .fileWriteFileExists { suffix += 1; continue }
+            return PickedDocument(target)
         }
     }
 }

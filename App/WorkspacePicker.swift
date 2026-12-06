@@ -70,6 +70,7 @@ private struct FilesPresenter:UIViewControllerRepresentable {
         var owner:FilesPresenter?
         private var lastRequest:UUID?
         private weak var active:UIDocumentPickerViewController?
+        private var retryPending = false
         override func viewDidAppear(_ animated:Bool) {
             super.viewDidAppear(animated)
             showRequestedPicker()
@@ -77,7 +78,14 @@ private struct FilesPresenter:UIViewControllerRepresentable {
         func showRequestedPicker() {
             guard let owner, let id = owner.request, id != lastRequest, active == nil,
                   isViewLoaded, view.window != nil else { return }
-            lastRequest = id
+            var ancestor:UIViewController? = self
+            while let controller = ancestor {
+                if controller.presentedViewController != nil || controller.isBeingDismissed || controller.isBeingPresented {
+                    retryWhenAvailable()
+                    return
+                }
+                ancestor = controller.parent
+            }
             let picker = UIDocumentPickerViewController(forOpeningContentTypes:[owner.kind.type],asCopy:owner.kind != .folder)
             picker.delegate = self
             picker.directoryURL = owner.directory
@@ -85,6 +93,16 @@ private struct FilesPresenter:UIViewControllerRepresentable {
             active = picker
             picker.presentationController?.delegate = self
             present(picker,animated:true)
+            if picker.presentingViewController != nil { lastRequest = id }
+            else { active = nil; retryWhenAvailable() }
+        }
+        private func retryWhenAvailable() {
+            guard !retryPending else { return }
+            retryPending = true
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.25) { [weak self] in
+                self?.retryPending = false
+                self?.showRequestedPicker()
+            }
         }
         func documentPicker(_ picker:UIDocumentPickerViewController,didPickDocumentsAt urls:[URL]) {
             guard picker === active, let owner else { return }
@@ -110,7 +128,9 @@ private struct WorkspacePicker: View {
     let picked: (PickedDocument) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var path: [URL] = []
-    @State private var copying = false
+    @State private var copyID:UUID?
+    @State private var progress:Progress?
+    private var copying:Bool { copyID != nil }
     @State private var importError:String?
 
     var body: some View {
@@ -118,7 +138,7 @@ private struct WorkspacePicker: View {
             directory(root)
                 .navigationDestination(for: URL.self) { directory($0) }
         }
-        .interactiveDismissDisabled(copying)
+        .onDisappear { cancelCopy() }
         .alert("Couldn’t import from Files",isPresented:Binding(get:{ importError != nil },set:{ if !$0 { importError = nil } })) {
             Button("OK") { importError = nil }
         } message: { Text(importError ?? "") }
@@ -132,7 +152,7 @@ private struct WorkspacePicker: View {
         .navigationTitle(url == root ? kind.title : url.lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(copying) }
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { cancelCopy(); dismiss() } }
         }
     }
     private func finish(_ document: PickedDocument) {
@@ -145,17 +165,24 @@ private struct WorkspacePicker: View {
             importError = "Copy one item at a time in Files."
             return
         }
-        copying = true
-        Task {
-            do {
-                let document = try await FilesImport.copy(provider,type:kind.type,workspace:root)
-                copying = false
-                finish(document)
-            } catch {
-                copying = false
-                importError = error.localizedDescription
+        let id = UUID()
+        copyID = id
+        progress = FilesImport.load(provider,type:kind.type) { result in
+            DispatchQueue.main.async {
+                guard copyID == id else { return }
+                copyID = nil
+                progress = nil
+                do {
+                    let document = try result.get()
+                    finish(kind == .folder ? try FilesImport.installFolder(document,in:root) : document)
+                } catch { importError = error.localizedDescription }
             }
         }
+    }
+    private func cancelCopy() {
+        copyID = nil
+        progress?.cancel()
+        progress = nil
     }
 }
 
