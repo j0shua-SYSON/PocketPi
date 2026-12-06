@@ -49,7 +49,7 @@ final class PocketPiTests: XCTestCase {
     func testPiProviderSelectionAndShellCommand() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.activate()
+        launchChat(app)
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
         if tablet { XCUIDevice.shared.orientation = .portrait }
         let picker = app.buttons["Choose model"].firstMatch
@@ -501,14 +501,15 @@ final class PocketPiTests: XCTestCase {
         inline.typeText(short)
         XCTAssertEqual(inline.value as? String,short)
         inline.typeText("\n")
-        let full = app.textViews["Full message"].firstMatch
+        let full = app.textViews["full-message-editor"].firstMatch
         XCTAssertTrue(full.waitForExistence(timeout:10),app.debugDescription)
-        full.tap(); full.typeText("Seven")
+        full.typeText("Seven")
         let expected = short + "\nSeven"
         XCTAssertEqual(full.value as? String,expected)
         app.buttons["Done"].firstMatch.tap()
         app.buttons["Edit full message"].firstMatch.tap()
         XCTAssertEqual(full.value as? String,expected)
+        app.buttons["Done"].firstMatch.tap()
     }
 
     func testTurnInBackground() throws {

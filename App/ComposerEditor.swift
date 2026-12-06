@@ -1,6 +1,10 @@
 import SwiftUI
 import UIKit
 
+private final class DraftSelection {
+    var range:NSRange?
+}
+
 extension View {
     func dismissKeyboardOnDownwardSwipe(while editing:Bool,perform dismiss:@escaping () -> Void) -> some View {
         simultaneousGesture(DragGesture(minimumDistance:12,coordinateSpace:.global).onEnded { drag in
@@ -16,11 +20,12 @@ struct ChatDraftField:View {
     let prompt:String
     @State private var longDraft = false
     @State private var expanded = false
-    @FocusState private var fullEditorFocused:Bool
+    @State private var fullEditorFocused = false
+    @State private var selection = DraftSelection()
     @ScaledMetric(relativeTo:.body) private var previewHeight:CGFloat = 60
 
     var body:some View {
-        ComposerEditor(text:$text,focused:$focused,prompt:prompt) { exceedsLimit in
+        ComposerEditor(text:$text,focused:$focused,prompt:prompt,selection:selection) { exceedsLimit in
             longDraft = exceedsLimit
             if exceedsLimit && focused { openEditor() }
         }
@@ -41,11 +46,11 @@ struct ChatDraftField:View {
         }
         .sheet(isPresented:$expanded) {
             NavigationStack {
-                TextEditor(text:$text).font(.title3).padding(.horizontal,12)
-                    .accessibilityLabel("Full message").focused($fullEditorFocused)
+                ComposerEditor(text:$text,focused:$fullEditorFocused,prompt:"Full message",selection:selection,fullPage:true)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity).padding(.horizontal,16)
                     .navigationTitle("Edit message").navigationBarTitleDisplayMode(.inline)
                     .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { expanded = false } } }
-                    .onAppear { fullEditorFocused = true }
+                    .onAppear { fullEditorFocused = true }.onDisappear { fullEditorFocused = false }
             }.presentationDetents([.large])
         }
     }
@@ -56,7 +61,9 @@ private struct ComposerEditor:UIViewRepresentable {
     @Binding var text:String
     @Binding var focused:Bool
     let prompt:String
-    let overflow:(Bool) -> Void
+    let selection:DraftSelection
+    var fullPage = false
+    var overflow:(Bool) -> Void = { _ in }
 
     final class TextView:UITextView {
         let placeholder = UILabel()
@@ -77,6 +84,12 @@ private struct ComposerEditor:UIViewRepresentable {
             editor.text = textView.text
             textView.invalidateIntrinsicContentSize()
         }
+        func textViewDidChangeSelection(_ textView:UITextView) {
+            if textView.isFirstResponder && textView.markedTextRange == nil {
+                editor.selection.range = textView.selectedRange
+                if !editor.fullPage { textView.invalidateIntrinsicContentSize() }
+            }
+        }
         func textViewDidBeginEditing(_ textView:UITextView) { if !editor.focused { editor.focused = true } }
         func textViewDidEndEditing(_ textView:UITextView) { if editor.focused { editor.focused = false } }
     }
@@ -89,12 +102,16 @@ private struct ComposerEditor:UIViewRepresentable {
         view.textContainerInset = UIEdgeInsets(top:4,left:0,bottom:4,right:0)
         view.textContainer.lineFragmentPadding = 0
         view.contentInsetAdjustmentBehavior = .never
-        view.isScrollEnabled = false
-        view.bounces = false
-        view.showsVerticalScrollIndicator = false
+        view.isScrollEnabled = fullPage
+        view.bounces = fullPage
+        view.showsVerticalScrollIndicator = fullPage
         view.adjustsFontForContentSizeCategory = true
         view.setContentCompressionResistancePriority(.defaultLow,for:.horizontal)
-        view.accessibilityIdentifier = "composer"
+        view.accessibilityIdentifier = fullPage ? "full-message-editor" : "composer"
+        view.text = text
+        if fullPage, let range = selection.range, NSMaxRange(range) <= (text as NSString).length {
+            view.selectedRange = range
+        }
         view.placeholder.isUserInteractionEnabled = false
         view.placeholder.isAccessibilityElement = false
         view.placeholder.adjustsFontForContentSizeCategory = true
@@ -121,14 +138,14 @@ private struct ComposerEditor:UIViewRepresentable {
         }
     }
     func sizeThatFits(_ proposal:ProposedViewSize,uiView:TextView,context:Context) -> CGSize? {
-        guard let width = proposal.width, width > 0 else { return nil }
+        guard !fullPage, let width = proposal.width, width > 0 else { return nil }
         let row = ceil(uiView.font?.lineHeight ?? 24)
         let inset = uiView.textContainerInset.top + uiView.textContainerInset.bottom
         let wanted = uiView.sizeThatFits(CGSize(width:width,height:.greatestFiniteMagnitude)).height
         let limit = row*6+inset
         let exceeds = ceil(wanted) > limit+1
         let coordinator = context.coordinator
-        if exceeds != coordinator.overflowed {
+        if uiView.markedTextRange == nil && exceeds != coordinator.overflowed {
             coordinator.overflowed = exceeds
             DispatchQueue.main.async { if coordinator.overflowed == exceeds { coordinator.editor.overflow(exceeds) } }
         }
