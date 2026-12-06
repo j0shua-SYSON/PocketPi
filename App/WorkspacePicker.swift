@@ -33,10 +33,11 @@ private struct WorkspacePickerPresentation:ViewModifier {
     let picked:(PickedDocument) -> Void
     @State private var browseAfterDismiss = false
     @State private var request:UUID?
+    @StateObject private var selection = FilesSelection()
 
     func body(content:Content) -> some View {
         content.background {
-            FilesPresenter(request:request,kind:kind,directory:root) { document in
+            FilesPresenter(selection:selection,request:request,kind:kind) { document in
                 request = nil
                 if let document { picked(document) }
             }.frame(width:0,height:0)
@@ -56,9 +57,9 @@ private struct WorkspacePickerPresentation:ViewModifier {
 }
 
 private struct FilesPresenter:UIViewControllerRepresentable {
+    let selection:FilesSelection
     let request:UUID?
     let kind:WorkspaceSelectionKind
-    let directory:URL
     let finished:(PickedDocument?) -> Void
     func makeUIViewController(context:Context) -> Host { Host() }
     func updateUIViewController(_ host:Host,context:Context) {
@@ -66,17 +67,15 @@ private struct FilesPresenter:UIViewControllerRepresentable {
         guard request != nil else { return }
         DispatchQueue.main.async { [weak host] in host?.showRequestedPicker() }
     }
-    final class Host:UIViewController,UIDocumentPickerDelegate,UIAdaptivePresentationControllerDelegate {
+    final class Host:UIViewController {
         var owner:FilesPresenter?
-        private var lastRequest:UUID?
-        private weak var active:UIDocumentPickerViewController?
         private var retryPending = false
         override func viewDidAppear(_ animated:Bool) {
             super.viewDidAppear(animated)
             showRequestedPicker()
         }
         func showRequestedPicker() {
-            guard let owner, let id = owner.request, id != lastRequest, active == nil,
+            guard let owner, let id = owner.request, owner.selection.canPresent(id),
                   isViewLoaded, view.window != nil else { return }
             var ancestor:UIViewController? = self
             while let controller = ancestor {
@@ -86,15 +85,7 @@ private struct FilesPresenter:UIViewControllerRepresentable {
                 }
                 ancestor = controller.parent
             }
-            let picker = UIDocumentPickerViewController(forOpeningContentTypes:[owner.kind.type],asCopy:owner.kind != .folder)
-            picker.delegate = self
-            picker.directoryURL = owner.directory
-            picker.modalPresentationStyle = traitCollection.userInterfaceIdiom == .pad ? .formSheet : .fullScreen
-            active = picker
-            picker.presentationController?.delegate = self
-            present(picker,animated:true)
-            if picker.presentingViewController != nil { lastRequest = id }
-            else { active = nil; retryWhenAvailable() }
+            owner.selection.present(id,from:self,kind:owner.kind,finished:owner.finished)
         }
         private func retryWhenAvailable() {
             guard !retryPending else { return }
@@ -104,20 +95,46 @@ private struct FilesPresenter:UIViewControllerRepresentable {
                 self?.showRequestedPicker()
             }
         }
-        func documentPicker(_ picker:UIDocumentPickerViewController,didPickDocumentsAt urls:[URL]) {
-            guard picker === active, let owner else { return }
-            active = nil
-            // Acquire the grant in the delegate callback, before UIKit's dismissal.
-            owner.finished(urls.first.map { PickedDocument($0,inPlace:owner.kind == .folder) })
-        }
-        func documentPickerWasCancelled(_ picker:UIDocumentPickerViewController) {
-            guard picker === active else { return }
-            active = nil
-            owner?.finished(nil)
-        }
-        func presentationControllerDidDismiss(_ presentationController:UIPresentationController) {
-            if let active, presentationController.presentedViewController === active { documentPickerWasCancelled(active) }
-        }
+    }
+}
+
+@MainActor private final class FilesSelection:NSObject,ObservableObject,UIDocumentPickerDelegate,UIAdaptivePresentationControllerDelegate {
+    private var lastRequest:UUID?
+    private var active:UIDocumentPickerViewController?
+    private var inPlace = false
+    private var finished:((PickedDocument?) -> Void)?
+
+    func canPresent(_ id:UUID) -> Bool { id != lastRequest && active == nil }
+
+    func present(_ id:UUID,from host:UIViewController,kind:WorkspaceSelectionKind,finished:@escaping (PickedDocument?) -> Void) {
+        guard canPresent(id) else { return }
+        // UIKit can defer attaching its presentingViewController until after present() returns.
+        lastRequest = id
+        inPlace = kind == .folder
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes:[kind.type],asCopy:!inPlace)
+        self.finished = finished
+        active = picker
+        picker.delegate = self
+        picker.modalPresentationStyle = host.traitCollection.userInterfaceIdiom == .pad ? .formSheet : .fullScreen
+        picker.presentationController?.delegate = self
+        host.present(picker,animated:true)
+    }
+    func documentPicker(_ picker:UIDocumentPickerViewController,didPickDocumentsAt urls:[URL]) {
+        guard picker === active else { return }
+        // Acquire the grant while the system is delivering the selection.
+        complete(urls.first.map { PickedDocument($0,inPlace:inPlace) })
+    }
+    func documentPickerWasCancelled(_ picker:UIDocumentPickerViewController) {
+        if picker === active { complete(nil) }
+    }
+    func presentationControllerDidDismiss(_ controller:UIPresentationController) {
+        if controller.presentedViewController === active { complete(nil) }
+    }
+    private func complete(_ document:PickedDocument?) {
+        let callback = finished
+        active = nil
+        finished = nil
+        callback?(document)
     }
 }
 

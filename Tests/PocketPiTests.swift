@@ -30,16 +30,18 @@ final class PocketPiTests: XCTestCase {
         if first.isHittable { return first }
         return query.allElementsBoundByIndex.first { $0.isHittable }
     }
-    private func openFilesContainer(_ name:String,in app:XCUIApplication) throws {
+    private func openFilesContainer(_ name:String,containing item:String,in app:XCUIApplication) throws {
         let nav = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
-        if nav.buttons[name + ", Actions Menu"].firstMatch.isHittable { return }
+        let picker = app.descendants(matching:.any).matching(NSPredicate(format:"identifier == 'File View' OR identifier == 'Browse View (Picker)' OR identifier BEGINSWITH 'DOC.browsingRoot'")).firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout:25),app.debugDescription)
+        if nav.buttons[name + ", Actions Menu"].firstMatch.isHittable || filesItem(item,in:app,timeout:3) != nil { return }
         var container = filesItem(name,in:app,timeout:2)
         if container == nil {
             let phoneBack = nav.buttons["BackButton"].firstMatch
             let historyBack = app.buttons["DOC.navBarButton.backInHistory"].firstMatch
             if phoneBack.isHittable { phoneBack.tap() }
             else if historyBack.isHittable { historyBack.tap() }
-            container = filesItem(name,in:app,timeout:3)
+            container = filesItem(name,in:app,timeout:10)
         }
         if container == nil {
             let browse = app.buttons["Browse"].firstMatch
@@ -621,8 +623,8 @@ final class PocketPiTests: XCTestCase {
             app.buttons["File"].firstMatch.tap()
             if external {
                 app.buttons["Browse in Files"].firstMatch.tap()
-                if filesItem("Attach fixture",in:app,timeout:3) == nil { try openFilesContainer("PocketPi",in:app) }
-                try XCTUnwrap(filesItem("Attach fixture",in:app),app.debugDescription).tap()
+                try openFilesContainer("PocketPi",containing:"Attach fixture",in:app)
+                try XCTUnwrap(filesItem("Attach fixture",in:app,timeout:25),app.debugDescription).tap()
                 let open = app.buttons["Open"].firstMatch
                 if open.exists && open.isHittable && open.isEnabled { open.tap() }
             } else {
@@ -652,7 +654,8 @@ final class PocketPiTests: XCTestCase {
         mount.tap()
         app.buttons["Browse in Files"].firstMatch.tap()
         capture(app,"Files folder picker")
-        try openFilesContainer("Provider fixture",in:app)
+        try openFilesContainer("Provider fixture",containing:"Clipboard project",in:app)
+        XCTAssertNotNil(filesItem("Clipboard project",in:app,timeout:25),app.debugDescription)
         let open = app.buttons["Open"].firstMatch
         let canOpen = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND hittable == true AND enabled == true"),object:open)
         XCTAssertEqual(XCTWaiter.wait(for:[canOpen],timeout:10),.completed,app.debugDescription)

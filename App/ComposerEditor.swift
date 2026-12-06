@@ -89,7 +89,17 @@ private struct ComposerEditor:UIViewRepresentable {
         var editor:ComposerEditor
         var overflowed = false
         var appliedHandoff = 0
+        var maxInlineHeight:CGFloat = 0
         init(_ editor:ComposerEditor) { self.editor = editor }
+        func measureInlineLimit(like view:UITextView) {
+            let measure = UITextView()
+            measure.font = view.font
+            measure.textContainerInset = view.textContainerInset
+            measure.textContainer.lineFragmentPadding = view.textContainer.lineFragmentPadding
+            measure.isScrollEnabled = false
+            measure.text = Array(repeating:"M",count:6).joined(separator:"\n")
+            maxInlineHeight = ceil(measure.sizeThatFits(CGSize(width:1024,height:.greatestFiniteMagnitude)).height)
+        }
         func textViewDidChange(_ textView:UITextView) {
             (textView as? TextView)?.placeholder.isHidden = !textView.text.isEmpty
             editor.text = textView.text
@@ -133,7 +143,11 @@ private struct ComposerEditor:UIViewRepresentable {
     func updateUIView(_ view:TextView,context:Context) {
         context.coordinator.editor = self
         let font = UIFont.preferredFont(forTextStyle:.title3,compatibleWith:view.traitCollection)
-        if view.font != font { view.font = font; view.placeholder.font = font }
+        if view.font != font || (!fullPage && context.coordinator.maxInlineHeight == 0) {
+            view.font = font
+            view.placeholder.font = font
+            if !fullPage { context.coordinator.measureInlineLimit(like:view) }
+        }
         view.autocapitalizationType = .sentences
         view.accessibilityLabel = prompt
         view.placeholder.text = prompt
@@ -157,7 +171,7 @@ private struct ComposerEditor:UIViewRepresentable {
         let row = ceil(uiView.font?.lineHeight ?? 24)
         let inset = uiView.textContainerInset.top + uiView.textContainerInset.bottom
         let wanted = uiView.sizeThatFits(CGSize(width:width,height:.greatestFiniteMagnitude)).height
-        let limit = row*6+inset
+        let limit = max(context.coordinator.maxInlineHeight,row+inset)
         let exceeds = ceil(wanted) > limit+1
         let coordinator = context.coordinator
         if uiView.markedTextRange == nil && exceeds != coordinator.overflowed {
