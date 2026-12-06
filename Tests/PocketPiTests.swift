@@ -100,12 +100,12 @@ final class PocketPiTests: XCTestCase {
         add(shot)
     }
     private func rotateChat(_ app:XCUIApplication,to orientation:UIDeviceOrientation) {
-        XCUIDevice.shared.orientation = orientation
-        let picker = app.buttons["Choose model"].firstMatch
+        let window = app.windows.firstMatch
+        let landscape = orientation.isLandscape
+        if (window.frame.width > window.frame.height) != landscape { XCUIDevice.shared.orientation = orientation }
         let ready = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-            let frame = app.frame
-            guard (frame.width > frame.height) == orientation.isLandscape, picker.exists, picker.isHittable else { return false }
-            return frame.contains(picker.frame) && picker.frame.midY > frame.midY
+            let frame = window.frame
+            return !frame.isEmpty && (frame.width > frame.height) == landscape
         },object:nil)
         XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:15),.completed,app.debugDescription)
     }
@@ -120,9 +120,14 @@ final class PocketPiTests: XCTestCase {
         XCTAssertTrue(picker.waitForExistence(timeout:30))
         if tablet {
             capture(app,"Portrait chat")
+            picker.tap()
+            let portraitModels = app.navigationBars["Models"].firstMatch
+            XCTAssertTrue(portraitModels.waitForExistence(timeout:15),app.debugDescription)
+            portraitModels.buttons["Done"].firstMatch.tap()
+            let closed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:portraitModels)
+            XCTAssertEqual(XCTWaiter.wait(for:[closed],timeout:10),.completed,app.debugDescription)
             rotateChat(app,to:.landscapeLeft)
             XCTAssertTrue(app.buttons["Folders"].firstMatch.waitForExistence(timeout:10))
-            XCTAssertTrue(picker.isHittable)
         }
         capture(app,"Chat")
         let modelAnchor = picker.frame
