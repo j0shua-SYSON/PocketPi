@@ -9,13 +9,21 @@ if [[ ${2:-} == --boot ]]; then
   xcrun simctl bootstatus "$device" -b > "work/$family-boot.log" 2>&1 &
   exit 0
 fi
-settings=(-project PocketPi.xcodeproj -scheme PocketPi -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath work/simulator
+settings=(-project PocketPi.xcodeproj -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath work/simulator
   -clonedSourcePackagesDirPath "$PWD/work/packages" -packageCachePath "$PWD/work/cache/swiftpm" -skipPackagePluginValidation)
-xcodebuild -quiet "${settings[@]}" build-for-testing
+xcodebuild -quiet "${settings[@]}" -scheme PocketPi build-for-testing
+xcodebuild -quiet "${settings[@]}" -scheme FilesFixture build
 xcrun simctl bootstatus "$device" -b
 if [[ $family == iPad ]]; then xcrun simctl ui "$device" appearance dark; else xcrun simctl ui "$device" appearance light; fi
 app=work/simulator/Build/Products/Debug-iphonesimulator/PocketPi.app
 xcrun simctl install "$device" "$app"
+fixture_bundle=com.j0shua.PocketPi.FilesFixture
+xcrun simctl install "$device" work/simulator/Build/Products/Debug-iphonesimulator/FilesFixture.app
+fixture_data=$(xcrun simctl get_app_container "$device" "$fixture_bundle" data)
+mount_fixture="$fixture_data/Documents"
+mkdir -p "$mount_fixture/Clipboard project"
+echo 'Folder copy proof.' > "$mount_fixture/Clipboard project/proof.txt"
+xcrun simctl launch "$device" "$fixture_bundle"
 log="$PWD/work/$family-stderr.log"
 bundle=com.j0shua.PocketPi
 xcrun simctl privacy "$device" grant location "$bundle"
@@ -40,8 +48,6 @@ mkdir -p "$state/prompts"
 mkdir -p "$state/extensions"
 cp Scripts/session-confirmation.js "$state/extensions/session-confirmation.js"
 echo 'Summarize this workspace.' > "$state/prompts/check-project.md"
-mount_fixture="$data/Documents/Mount fixture"
-mkdir -p "$mount_fixture"
 mkdir -p "$data/Documents/Local project"
 echo 'PocketPi attachment proof.' > "$data/Documents/Attach fixture.txt"
 python3 - <<'PY'
@@ -114,13 +120,14 @@ for _ in {1..150}; do
   sleep 2
 done
 if ! grep -q 'PocketPi received Pi RPC state' "$log"; then diagnose; exit 1; fi
-if ! xcodebuild "${settings[@]}" -resultBundlePath "work/$family.xcresult" -parallel-testing-enabled NO test-without-building; then
+if ! xcodebuild "${settings[@]}" -scheme PocketPi -resultBundlePath "work/$family.xcresult" -parallel-testing-enabled NO test-without-building; then
   xcrun xcresulttool export attachments --path "work/$family.xcresult" --output-path "work/$family-screenshots" || true
   diagnose
   exit 1
 fi
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
-test "$(cat "$data/Documents/Mount fixture/guest-proof.txt")" = 'Folder-mounted.'
+test "$(cat "$mount_fixture/guest-proof.txt")" = 'Folder-mounted.'
+test "$(cat "$data/Documents/Clipboard project/proof.txt")" = 'Folder copy proof.'
 python3 - "$data/Documents/Attachments" <<'PY'
 from pathlib import Path
 import sys

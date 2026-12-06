@@ -58,10 +58,26 @@ targets:
         LIBRARY_SEARCH_PATHS: "$(SRCROOT)/work/lib-$(PLATFORM_NAME)"
         OTHER_LDFLAGS: "$(inherited) -lish -lish_emu -lfakefs -larchive -lsqlite3 -lbz2 -lz -liconv -lresolv"
         ASSETCATALOG_COMPILER_APPICON_NAME: PocketPi
+  FilesFixture:
+    type: application
+    platform: iOS
+    sources: [AppSupport/FilesFixture.swift]
+    info:
+      path: work/FilesFixtureInfo.plist
+      properties:
+        CFBundleDisplayName: Provider fixture
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.j0shua.PocketPi.FilesFixture
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
   PocketPiTests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [Tests, App/ProviderLibrary.swift, App/PiSettingsFile.swift, App/PocketError.swift, App/ConversationHistory.swift, App/GalleryPackage.swift]
+    sources: [Tests, App/ProviderLibrary.swift, App/PiSettingsFile.swift, App/PocketError.swift, App/ConversationHistory.swift, App/GalleryPackage.swift, App/FilesImport.swift]
     dependencies:
       - target: PocketPi
     settings:
@@ -69,6 +85,10 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.j0shua.PocketPi.Tests
         GENERATE_INFOPLIST_FILE: YES
 schemes:
+  FilesFixture:
+    build:
+      targets:
+        FilesFixture: all
   PocketPi:
     build:
       targets:

@@ -104,17 +104,26 @@ final class Folders {
     }
     private func mount(_ entry: MountedFolder, at url: URL) throws {
         let scoped = try beginAccess(url)
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath:url.path, isDirectory:&isDirectory), isDirectory.boolValue else {
+        do {
+            var coordination:NSError?
+            var mountResult:Result<Void,Error>?
+            NSFileCoordinator().coordinate(readingItemAt:url,options:[],error:&coordination) { resolved in
+                mountResult = Result {
+                    guard try resolved.resourceValues(forKeys:[.isDirectoryKey]).isDirectory == true else {
+                        throw PocketError("Choose a folder in Files.")
+                    }
+                    let status = pp_folder(resolved.path,entry.point)
+                    guard status == 0 else { throw PocketError("Linux could not mount the folder (\(status)).") }
+                }
+            }
+            if let coordination { throw coordination }
+            guard let mountResult else { throw PocketError("Files did not grant access to this folder.") }
+            try mountResult.get()
+            scopes[entry.id] = (url,scoped)
+        } catch {
             if scoped { url.stopAccessingSecurityScopedResource() }
-            throw PocketError("This folder is unavailable. Open it in Files and try again.")
+            throw error
         }
-        let status = pp_folder(url.path, entry.point)
-        guard status == 0 else {
-            if scoped { url.stopAccessingSecurityScopedResource() }
-            throw PocketError("Linux could not mount the folder (\(status)).")
-        }
-        scopes[entry.id] = (url,scoped)
     }
     private func save() {
         UserDefaults.standard.set(try? JSONEncoder().encode(entries), forKey: "folderBookmarks")

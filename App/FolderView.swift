@@ -26,12 +26,10 @@ struct FolderView: View {
             }
             .disabled(!book.canChangeConfiguration)
             .navigationTitle("Folders")
-            .sheet(isPresented:$picking) {
-                WorkspacePicker(kind:.folder, root:book.rpc.workspace.documents) { document in
-                    let id = renewing
-                    book.rpc.editFolders { folders in
-                        try withExtendedLifetime(document) { try folders.add(document.url, renewing:id) }
-                    }
+            .workspacePicker(isPresented:$picking,kind:.folder,root:book.rpc.workspace.documents) { document in
+                let id = renewing
+                book.rpc.editFolders { folders in
+                    try withExtendedLifetime(document) { try folders.add(document.url, renewing:id) }
                 }
             }
     }
@@ -48,5 +46,6 @@ struct FolderView: View {
             }
         }
         .accessibilityAddTraits(book.currentFolder == id ? .isSelected : [])
+        .accessibilityIdentifier("working-folder-" + (id?.uuidString ?? "workspace"))
     }
 }

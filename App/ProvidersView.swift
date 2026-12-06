@@ -202,13 +202,12 @@ private struct ProvidersView: View {
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
         }.navigationTitle("Providers").navigationBarTitleDisplayMode(.inline)
-         .sheet(isPresented:$importing) {
-             WorkspacePicker(kind:.models, root:book.rpc.workspace.documents) { document in
-                 do {
-                     try book.changeProviders { try $0.importProviders(Data(contentsOf:document.url)) }
-                     error = ""
-                 } catch { self.error = error.localizedDescription }
-             }
+         .workspacePicker(isPresented:$importing,kind:.models,root:book.rpc.workspace.documents) { document in
+             do {
+                 let data = try withExtendedLifetime(document) { try Data(contentsOf:document.url) }
+                 try book.changeProviders { try $0.importProviders(data) }
+                 error = ""
+             } catch { self.error = error.localizedDescription }
          }
     }
 }

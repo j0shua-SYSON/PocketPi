@@ -13,6 +13,8 @@ macOS also inspects the executable’s signed App ID, and Windows can do the sam
 
 ## Everyday use
 
+If **Open** stalls in Files, copy the folder in the Files app. In PocketPi, choose **Folders → Mount folder → Import a copy → Paste**. Pi edits that separate copy. **Browse in Files** mounts the original folder for shared edits.
+
 | To… | Open… |
 | --- | --- |
 | Work on an existing directory | **Folders → Mount folder**. Open a PocketPi workspace folder and tap **Use this folder**, or choose **Browse in Files** for another location. Pi works directly in the selected folder. |

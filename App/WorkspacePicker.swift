@@ -20,86 +20,142 @@ enum WorkspaceSelectionKind {
     }
 }
 
-// Hold an external folder's grant through the handoff to the Linux control queue.
-final class PickedDocument {
-    let url: URL
-    private let scoped: Bool
-    init(_ url: URL, inPlace: Bool = false) {
-        self.url = url
-        scoped = inPlace && url.startAccessingSecurityScopedResource()
-    }
-    deinit { if scoped { url.stopAccessingSecurityScopedResource() } }
-}
-
-private struct FilesPicker: UIViewControllerRepresentable {
-    let kind: WorkspaceSelectionKind
-    let directory: URL
-    let picked: (PickedDocument?) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(kind: kind, picked: picked) }
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [kind.type], asCopy: kind != .folder)
-        picker.directoryURL = directory
-        picker.delegate = context.coordinator
-        return picker
-    }
-    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let kind: WorkspaceSelectionKind
-        let picked: (PickedDocument?) -> Void
-        init(kind: WorkspaceSelectionKind, picked: @escaping (PickedDocument?) -> Void) {
-            self.kind = kind
-            self.picked = picked
-        }
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            picked(urls.first.map { PickedDocument($0, inPlace: kind == .folder) })
-        }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { picked(nil) }
+extension View {
+    func workspacePicker(isPresented:Binding<Bool>,kind:WorkspaceSelectionKind,root:URL,picked:@escaping (PickedDocument) -> Void) -> some View {
+        modifier(WorkspacePickerPresentation(showWorkspace:isPresented,kind:kind,root:root,picked:picked))
     }
 }
 
-struct WorkspacePicker: View {
+private struct WorkspacePickerPresentation:ViewModifier {
+    @Binding var showWorkspace:Bool
+    let kind:WorkspaceSelectionKind
+    let root:URL
+    let picked:(PickedDocument) -> Void
+    @State private var browseAfterDismiss = false
+    @State private var request:UUID?
+
+    func body(content:Content) -> some View {
+        content.background {
+            FilesPresenter(request:request,kind:kind,directory:root) { document in
+                request = nil
+                if let document { picked(document) }
+            }.frame(width:0,height:0)
+        }
+        .sheet(isPresented:$showWorkspace,onDismiss:{
+            if browseAfterDismiss {
+                browseAfterDismiss = false
+                request = UUID()
+            }
+        }) {
+            WorkspacePicker(kind:kind,root:root,openFiles:{
+                browseAfterDismiss = true
+                showWorkspace = false
+            },picked:picked)
+        }
+    }
+}
+
+private struct FilesPresenter:UIViewControllerRepresentable {
+    let request:UUID?
+    let kind:WorkspaceSelectionKind
+    let directory:URL
+    let finished:(PickedDocument?) -> Void
+    func makeUIViewController(context:Context) -> Host { Host() }
+    func updateUIViewController(_ host:Host,context:Context) {
+        host.owner = self
+        guard request != nil else { return }
+        DispatchQueue.main.async { [weak host] in host?.showRequestedPicker() }
+    }
+    final class Host:UIViewController,UIDocumentPickerDelegate,UIAdaptivePresentationControllerDelegate {
+        var owner:FilesPresenter?
+        private var lastRequest:UUID?
+        private weak var active:UIDocumentPickerViewController?
+        override func viewDidAppear(_ animated:Bool) {
+            super.viewDidAppear(animated)
+            showRequestedPicker()
+        }
+        func showRequestedPicker() {
+            guard let owner, let id = owner.request, id != lastRequest, active == nil,
+                  isViewLoaded, view.window != nil else { return }
+            lastRequest = id
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes:[owner.kind.type],asCopy:owner.kind != .folder)
+            picker.delegate = self
+            picker.directoryURL = owner.directory
+            picker.modalPresentationStyle = traitCollection.userInterfaceIdiom == .pad ? .formSheet : .fullScreen
+            active = picker
+            picker.presentationController?.delegate = self
+            present(picker,animated:true)
+        }
+        func documentPicker(_ picker:UIDocumentPickerViewController,didPickDocumentsAt urls:[URL]) {
+            guard picker === active, let owner else { return }
+            active = nil
+            // Acquire the grant in the delegate callback, before UIKit's dismissal.
+            owner.finished(urls.first.map { PickedDocument($0,inPlace:owner.kind == .folder) })
+        }
+        func documentPickerWasCancelled(_ picker:UIDocumentPickerViewController) {
+            guard picker === active else { return }
+            active = nil
+            owner?.finished(nil)
+        }
+        func presentationControllerDidDismiss(_ presentationController:UIPresentationController) {
+            if let active, presentationController.presentedViewController === active { documentPickerWasCancelled(active) }
+        }
+    }
+}
+
+private struct WorkspacePicker: View {
     let kind: WorkspaceSelectionKind
     let root: URL
+    let openFiles:() -> Void
     let picked: (PickedDocument) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var path: [URL] = []
-    @State private var browseFiles = false
-    @State private var external: PickedDocument?
+    @State private var copying = false
+    @State private var importError:String?
 
     var body: some View {
         NavigationStack(path: $path) {
             directory(root)
                 .navigationDestination(for: URL.self) { directory($0) }
         }
-        .accessibilityHidden(browseFiles)
-        .sheet(isPresented: $browseFiles, onDismiss: {
-            if let document = external {
-                external = nil
-                finish(document)
-            }
-        }) {
-            FilesPicker(kind: kind, directory: root) { document in
-                external = document
-                browseFiles = false
-            }.ignoresSafeArea()
-        }
+        .interactiveDismissDisabled(copying)
+        .alert("Couldn’t import from Files",isPresented:Binding(get:{ importError != nil },set:{ if !$0 { importError = nil } })) {
+            Button("OK") { importError = nil }
+        } message: { Text(importError ?? "") }
     }
 
     private func directory(_ url: URL) -> some View {
-        WorkspaceDirectory(kind: kind, url: url, root: root, openFiles: { browseFiles = true }, select: {
+        WorkspaceDirectory(kind: kind, url: url, root: root, copying:copying,openFiles:openFiles,paste:paste,select: {
             finish(PickedDocument($0))
         })
+        .disabled(copying)
         .navigationTitle(url == root ? kind.title : url.lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(copying) }
         }
     }
     private func finish(_ document: PickedDocument) {
         picked(document)
         dismiss()
+    }
+    private func paste(_ providers:[NSItemProvider]) {
+        guard !copying else { return }
+        guard providers.count == 1, let provider = providers.first else {
+            importError = "Copy one item at a time in Files."
+            return
+        }
+        copying = true
+        Task {
+            do {
+                let document = try await FilesImport.copy(provider,type:kind.type,workspace:root)
+                copying = false
+                finish(document)
+            } catch {
+                copying = false
+                importError = error.localizedDescription
+            }
+        }
     }
 }
 
@@ -112,7 +168,9 @@ private struct WorkspaceDirectory: View {
     let kind: WorkspaceSelectionKind
     let url: URL
     let root: URL
+    let copying:Bool
     let openFiles: () -> Void
+    let paste:([NSItemProvider]) -> Void
     let select: (URL) -> Void
     @State private var entries: [Entry]?
     @State private var error: String?
@@ -124,6 +182,17 @@ private struct WorkspaceDirectory: View {
                     Button("Browse in Files", systemImage: "folder", action: openFiles)
                 } footer: {
                     Text("For iCloud Drive and other locations. Files you move into PocketPi appear below.")
+                }
+                Section {
+                    if copying { ProgressView("Copying from Files…") }
+                    else {
+                        PasteButton(supportedContentTypes:[.fileURL,kind.type],payloadAction:paste)
+                            .accessibilityIdentifier("paste-from-files")
+                    }
+                } header: {
+                    Text("Import a copy")
+                } footer: {
+                    Text(kind == .folder ? "Copy a folder in the Files app, then paste it here. Pi will work in a separate copy saved in PocketPi." : "Copy a file in the Files app, then paste it here.")
                 }
             }
             Section(url == root ? "PocketPi workspace" : url.lastPathComponent) {

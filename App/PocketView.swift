@@ -166,16 +166,16 @@ private struct ConversationView: View {
                 }
             }.ignoresSafeArea()
         }
-        .sheet(isPresented:$showFile) {
-            WorkspacePicker(kind:.attachment, root:book.rpc.workspace.documents) { document in
-                guard let origin = fileDestination else { return }
-                Task {
-                    do {
-                        let path = try await Task.detached { try ComposerInputs.importFile(document.url) }.value
-                        let separator = (drafts[origin]?.text ?? "").isEmpty ? "" : "\n"
-                        drafts[origin,default:SavedDraft()].text += separator + path
-                    } catch { if book.composerID == origin { book.problem = error.localizedDescription } }
-                }
+        .workspacePicker(isPresented:$showFile,kind:.attachment,root:book.rpc.workspace.documents) { document in
+            guard let origin = fileDestination else { return }
+            Task {
+                do {
+                    let path = try await Task.detached {
+                        try withExtendedLifetime(document) { try ComposerInputs.importFile(document.url) }
+                    }.value
+                    let separator = (drafts[origin]?.text ?? "").isEmpty ? "" : "\n"
+                    drafts[origin,default:SavedDraft()].text += separator + path
+                } catch { if book.composerID == origin { book.problem = error.localizedDescription } }
             }
         }
         .sheet(item:Binding(get:{ shortRequest == nil ? book.dialog : nil },set:{ _ in })) { dialog in

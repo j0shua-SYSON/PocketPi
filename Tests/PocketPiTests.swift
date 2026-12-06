@@ -14,14 +14,14 @@ final class PocketPiTests: XCTestCase {
         if !toggle.isHittable || toggle.frame.midY > app.frame.height-80 { app.swipeUp() }
         toggle.coordinate(withNormalizedOffset:CGVector(dx:0.91,dy:0.5)).tap()
     }
-    private func filesItem(_ name:String,in app:XCUIApplication) -> XCUIElement? {
+    private func filesItem(_ name:String,in app:XCUIApplication,timeout:TimeInterval = 12) -> XCUIElement? {
         let query = app.cells.matching(NSPredicate(format:"label BEGINSWITH[c] %@",name))
         var match: XCUIElement?
         let visible = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
             match = query.allElementsBoundByIndex.first { $0.isHittable }
             return match != nil
         },object:app)
-        _ = XCTWaiter.wait(for:[visible],timeout:12)
+        _ = XCTWaiter.wait(for:[visible],timeout:timeout)
         return match
     }
     private func terminal(in app:XCUIApplication) -> XCUIElement {
@@ -592,23 +592,26 @@ final class PocketPiTests: XCTestCase {
         mount.tap()
         app.buttons["Browse in Files"].firstMatch.tap()
         capture(app,"Files folder picker")
-        var fixture = filesItem("Mount fixture",in:app)
+        var fixture = filesItem("Provider fixture",in:app,timeout:3)
+        if fixture == nil {
+            let back = app.buttons["DOC.navBarButton.backInHistory"].firstMatch
+            if back.isHittable { back.tap() }
+            fixture = filesItem("Provider fixture",in:app,timeout:4)
+        }
         if fixture == nil {
             let browse = app.buttons["Browse"].firstMatch
-            if browse.exists { browse.tap() }
-            let device = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@", "On My i")).firstMatch
-            XCTAssertTrue(device.waitForExistence(timeout:8),app.debugDescription)
-            device.tap()
-            try XCTUnwrap(filesItem("PocketPi",in:app),app.debugDescription).tap()
-            fixture = filesItem("Mount fixture",in:app)
+            if browse.isHittable { browse.tap() }
+            try XCTUnwrap(filesItem("On My i",in:app),app.debugDescription).tap()
+            fixture = filesItem("Provider fixture",in:app)
         }
         try XCTUnwrap(fixture,app.debugDescription).tap()
         let open = app.buttons["Open"].firstMatch
         let canOpen = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND hittable == true AND enabled == true"),object:open)
         XCTAssertEqual(XCTWaiter.wait(for:[canOpen],timeout:10),.completed,app.debugDescription)
         open.tap()
-        let mounted = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Mount fixture")).firstMatch
-        XCTAssertTrue(mounted.waitForExistence(timeout:30),app.debugDescription)
+        let external = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'working-folder-' AND identifier != 'working-folder-workspace' AND selected == true")).firstMatch
+        XCTAssertTrue(external.waitForExistence(timeout:30),app.debugDescription)
+        let mounted = app.buttons[external.identifier].firstMatch
         let shell = terminal(in:app)
         shell.typeText("fd -j 1 -d 1 -t f source.txt | xargs rg -j 1 --no-filename Folder > guest-proof.txt && cat guest-proof.txt\n")
         expectTerminal("Folder-mounted.",on:shell,in:app)
@@ -631,5 +634,25 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Folders"].firstMatch.tap()
         XCTAssertTrue(localProject.waitForExistence(timeout:90),app.debugDescription)
         XCTAssertTrue(localProject.isSelected,app.debugDescription)
+    }
+
+    func testWorkspacePasteFromAnotherApp() throws {
+        continueAfterFailure = false
+        let source = XCUIApplication(bundleIdentifier:"com.j0shua.PocketPi.FilesFixture")
+        source.launch()
+        source.buttons["Copy project folder"].tap()
+        let app = XCUIApplication()
+        app.launch()
+        app.buttons["Folders"].firstMatch.tap()
+        let mount = app.buttons["Mount folder"].firstMatch
+        let enabled = NSPredicate(format:"exists == true AND enabled == true")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:mount)],timeout:180),.completed,app.debugDescription)
+        mount.tap()
+        let paste = app.buttons["paste-from-files"].firstMatch
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:paste)],timeout:12),.completed,app.debugDescription)
+        paste.tap()
+        let project = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'working-folder-' AND label CONTAINS 'Clipboard project'")).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout:30),app.debugDescription)
+        XCTAssertTrue(project.isSelected,app.debugDescription)
     }
 }
