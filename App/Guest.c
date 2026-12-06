@@ -103,7 +103,7 @@ static int install_pipe(int source, int slot) {
     return f_install(fd, 0) == slot ? 0 : _EBADF;
 }
 
-int pp_start(int input, int output, int error, const char *cwd, int login) {
+int pp_start(int input, int output, int error, const char *cwd, int login, const char *session) {
     if (!init_task) return _EINVAL;
     current = init_task;
     int err = become_new_init_child();
@@ -112,9 +112,9 @@ int pp_start(int input, int output, int error, const char *cwd, int login) {
     int pid = child->pid;
     const int descriptors[] = {input, output, error};
     for (int i=0; i<3 && !err; i++) err = install_pipe(descriptors[i], i);
-    static const char argv[] = "sh\0-c\0cd \"$1\" && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs "
+    static const char argv[] = "sh\0-c\0cd \"$1\" && shift && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs "
         "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
-        "-e /opt/pi/browser/pi.mjs --session-dir /state/sessions --continue\0pocketpi\0";
+        "-e /opt/pi/browser/pi.mjs --session-dir /state/sessions \"$@\"\0pocketpi\0";
     static const char env[] = "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0HOME=/root\0"
         "PI_CODING_AGENT_DIR=/state\0PI_OFFLINE=1\0DO_NOT_TRACK=1\0TMPDIR=/tmp\0"
         "BUN_JSC_useJIT=0\0BUN_JSC_numberOfGCMarkers=1\0BUN_JSC_useConcurrentGC=0\0"
@@ -122,23 +122,28 @@ int pp_start(int input, int output, int error, const char *cwd, int login) {
     const char *arguments = argv;
 #if DEBUG && TARGET_OS_SIMULATOR
     if (getenv("POCKETPI_TRACE_START")) {
-        arguments = "sh\0-c\0cd \"$1\" && exec /usr/local/bin/bun --preload /state/trace.mjs --preload /opt/pi/stdio.mjs "
+        arguments = "sh\0-c\0cd \"$1\" && shift && exec /usr/local/bin/bun --preload /state/trace.mjs --preload /opt/pi/stdio.mjs "
             "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
-            "-e /opt/pi/browser/pi.mjs --session-dir /state/sessions --continue "
+            "-e /opt/pi/browser/pi.mjs --session-dir /state/sessions \"$@\" "
             "2>/state/guest-stderr.log\0pocketpi\0";
     }
 #endif
     if (login) arguments = "sh\0-c\0cd \"$1\" && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs /opt/pi/browser/login.mjs\0pocketpi\0";
     size_t prefix = 0;
     for (int i = 0; i < 4; i++) prefix += strlen(arguments + prefix) + 1;
-    char launch_args[2048];
-    if (prefix + strlen(cwd) + 2 > sizeof(launch_args)) err = _E2BIG;
-    if (!err) {
-        memcpy(launch_args, arguments, prefix);
-        strcpy(launch_args + prefix, cwd);
-        launch_args[prefix + strlen(cwd) + 1] = 0;
-        err = do_execve("/bin/sh", 5, launch_args, env);
+    char launch_args[4096];
+    const char *tail[] = {cwd, session[0] ? "--session" : "--continue", session};
+    int tail_count = login ? 1 : (session[0] ? 3 : 2);
+    memcpy(launch_args, arguments, prefix);
+    size_t used = prefix;
+    for (int i=0; i<tail_count && !err; i++) {
+        size_t length = strlen(tail[i]) + 1;
+        if (length >= sizeof(launch_args) - used) { err = _E2BIG; break; }
+        memcpy(launch_args + used, tail[i], length);
+        used += length;
     }
+    launch_args[used] = 0;
+    if (!err) err = do_execve("/bin/sh", 4 + tail_count, launch_args, env);
     if (!err) err = task_start(child);
     if (err < 0) task_discard_unstarted(child);
     current = NULL;

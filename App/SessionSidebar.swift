@@ -89,7 +89,7 @@ struct SessionSidebar: View {
                 Spacer()
                 Button("New chat",systemImage:"square.and.pencil",action:newChat)
                 .sidebarAction(circular:false)
-                .keyboardShortcut("n",modifiers:.command).disabled(!book.ready || book.busy || book.openingSession != nil)
+                .keyboardShortcut("n",modifiers:.command).disabled(!book.canStartSession)
             }.padding(.horizontal,16).padding(.vertical,10)
         }
         .onChange(of:searching) { if searching { searchFocused = true } }
@@ -117,7 +117,7 @@ struct SessionSidebar: View {
                 .frame(minHeight:46).contentShape(Rectangle())
         }
         .buttonStyle(SessionButtonStyle(selected:selected))
-        .disabled(!book.ready || book.busy || book.shellRunning)
+        .disabled(!book.ready || book.busy || book.shellRunning || book.creatingSession)
         .listRowSeparator(.hidden).listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top:2,leading:10,bottom:2,trailing:10))
         .accessibilityValue(session.date.formatted(date:.abbreviated,time:.shortened))

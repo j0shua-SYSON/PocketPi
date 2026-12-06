@@ -3,10 +3,43 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
+
+const galleryPackage = {
+  name:"pocketpi-fixture-package", version:"1.2.3", description:"Adds a package-proof prompt to Pi.",
+  keywords:["pi-package"], license:"MIT", pi:{prompts:["./prompts"]}
+};
+
+// A reproducible npm archive. Registry clients verify the SHA-512 over these bytes.
+function promptArchive() {
+  const chunks = [];
+  const files = {
+    "package/package.json":JSON.stringify(galleryPackage),
+    "package/prompts/package-proof.md":"---\ndescription: Verify the installed package prompt\n---\nPackage proof.\n"
+  };
+  for (const [name,content] of Object.entries(files)) {
+    const bytes = Buffer.from(content);
+    const header = Buffer.alloc(512);
+    header.write(name,0);
+    header.write("0000644\0"+"0000000\0"+"0000000\0",100);
+    header.write(bytes.length.toString(8).padStart(11,"0")+"\0"+"00000000000\0",124);
+    header.fill(32,148,156);
+    header.write("0",156);
+    header.write("ustar\0"+"00",257);
+    header.write(header.reduce((sum,value)=>sum+value,0).toString(8).padStart(6,"0")+"\0 ",148);
+    chunks.push(header,bytes,Buffer.alloc((512-bytes.length%512)%512));
+  }
+  return gzipSync(Buffer.concat([...chunks,Buffer.alloc(1024)]));
+}
 
 export async function startFixture() {
   const ids = ["offline-test","preview-2","utility-1","archived-1","legacy-1"];
   let requests = 0;
+  const archive = promptArchive();
+  const packagePath = "/" + galleryPackage.name;
+  const tarballPath = packagePath + "/-/" + galleryPackage.name + "-" + galleryPackage.version + ".tgz";
+  const integrity = "sha512-" + createHash("sha512").update(archive).digest("base64");
   const endpoint = createServer((req, res) => {
     respond(req, res).catch(error => {
       console.error("Fixture rejected request:", error.message);
@@ -17,6 +50,35 @@ export async function startFixture() {
   async function respond(req, res) {
     if (req.method === "GET") {
       const address = new URL(req.url,"http://localhost");
+      const registry = "http://127.0.0.1:" + endpoint.address().port;
+      const published = "2026-01-01T00:00:00.000Z";
+      if (address.pathname === "/-/v1/search") {
+        const terms = (address.searchParams.get("text") ?? "").toLowerCase().replace(/keywords?:pi-package/g,"").trim();
+        const matches = Number(address.searchParams.get("from") ?? 0) === 0 &&
+          terms.split(/\s+/).every(term=>[galleryPackage.name,galleryPackage.description,"pi-package"].join(" ").toLowerCase().includes(term));
+        const objects = matches ? [{package:{...galleryPackage,date:published,links:{npm:"https://www.npmjs.com/package/"+galleryPackage.name}},score:{final:1}}] : [];
+        res.writeHead(200,{"Content-Type":"application/json"});
+        res.end(JSON.stringify({objects,total:objects.length,time:published}));
+        return;
+      }
+      if (address.pathname === packagePath || address.pathname === packagePath+"/"+galleryPackage.version || address.pathname === packagePath+"/latest") {
+        const version = {...galleryPackage,dist:{tarball:registry+tarballPath,integrity,shasum:createHash("sha1").update(archive).digest("hex")}};
+        const metadata = {...galleryPackage,"dist-tags":{latest:galleryPackage.version},versions:{[galleryPackage.version]:version},
+          time:{created:published,modified:published,[galleryPackage.version]:published},readme:"# Fixture package\n\nAdds a package-proof prompt to Pi."};
+        res.writeHead(200,{"Content-Type":"application/json"});
+        res.end(JSON.stringify(address.pathname === packagePath ? metadata : version));
+        return;
+      }
+      if (address.pathname === tarballPath) {
+        res.writeHead(200,{"Content-Type":"application/octet-stream","Content-Length":archive.length});
+        res.end(archive);
+        return;
+      }
+      if (address.pathname.startsWith("/pocketpi-fixture-") || address.pathname.startsWith("/-/")) {
+        res.writeHead(404,{"Content-Type":"application/json"});
+        res.end(JSON.stringify({error:"Not found"}));
+        return;
+      }
       if (address.pathname === "/search") {
         assert(["PocketPi native search","PocketPi search sources"].includes(address.searchParams.get("q")));
         assert.equal(address.searchParams.get("format"),"json");
@@ -28,7 +90,7 @@ export async function startFixture() {
       // Exercise the interval between committing a document and finishing its contents.
       res.flushHeaders();
       await new Promise(resolve=>setTimeout(resolve,250));
-      res.end('<!doctype html><title>Pi browser fixture</title><h1>Workspace preview</h1><label>Project<input id="project"></label><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">Save</button><output></output>');
+      res.end('<!doctype html><title>Pi browser fixture</title><h1>Workspace preview</h1><label>Project<input id="project"></label><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">Save</button><output></output><p><a href="#details">Page details</a></p><p id="details">Preview details</p>');
       return;
     }
     let raw = "";
@@ -97,7 +159,7 @@ export async function startFixture() {
   await once(endpoint,"listening");
   const customModels = JSON.stringify({providers:{fixture:{
     name:"Workbench",baseUrl:"http://127.0.0.1:" + endpoint.address().port + "/v1",api:"openai-completions",authHeader:true,
-    models:ids.map(id=>({id,reasoning:false,input:["text","image"]}))}}});
+    models:ids.map(id=>({id,reasoning:false,input:id === "utility-1" ? ["text"] : ["text","image"]}))}}});
   return {endpoint, customModels, requests:() => requests};
 }
 

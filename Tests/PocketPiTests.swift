@@ -162,6 +162,10 @@ final class PocketPiTests: XCTestCase {
         app.navigationBars["Search sources"].buttons["Done"].tap()
         app.buttons["Browser"].firstMatch.tap()
         XCTAssertTrue(app.webViews.staticTexts["Browser proof"].firstMatch.waitForExistence(timeout:8),app.debugDescription)
+        XCTAssertEqual(address.value as? String,addressDraft,"Switching to chat discarded the unsent URL.")
+        app.webViews.links["Page details"].firstMatch.tap()
+        let changedAddress = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value ENDSWITH %@", "#details"),object:address)
+        XCTAssertEqual(XCTWaiter.wait(for:[changedAddress],timeout:8),.completed,"The address field did not follow the page navigation.")
         app.buttons["Chat"].firstMatch.tap()
         if tablet {
             app.buttons["Find a conversation"].tap()
@@ -244,10 +248,36 @@ final class PocketPiTests: XCTestCase {
         for _ in 0..<4 where !retry.exists || !retry.isHittable { app.swipeUp() }
         XCTAssertTrue(retry.waitForExistence(timeout:8),app.debugDescription)
         flip(retry,in:app)
+        let editedRetry = retry.value as? String
+        app.navigationBars["Settings"].buttons["Cancel"].tap()
+        app.alerts.buttons["Keep editing"].tap()
+        XCTAssertEqual(retry.value as? String,editedRetry)
         let save = app.buttons["Save"].firstMatch
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:save)],timeout:160),.completed)
         capture(app,"Settings")
         save.tap()
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:app.navigationBars["Settings"])],timeout:160),.completed)
+    }
+
+    func testRetryPiAfterWorkerExitKeepsDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        launchChat(app)
+        let composer = app.textViews["composer"].firstMatch
+        let send = app.buttons["Send message"].firstMatch
+        composer.tap()
+        composer.typeText("/stop-test-worker")
+        send.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.buttons["Retry Pi"].waitForExistence(timeout:45),app.debugDescription)
+        alert.buttons["Close"].tap()
+        composer.tap()
+        composer.typeText("Resume this draft")
+        XCTAssertFalse(send.isEnabled)
+        app.buttons["Retry Pi"].firstMatch.tap()
+        let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"enabled == true"),object:send)
+        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:160),.completed,app.debugDescription)
+        XCTAssertEqual(composer.value as? String,"Resume this draft")
     }
 
     func testRestoredModelAndMoreModels() throws {
@@ -335,12 +365,58 @@ final class PocketPiTests: XCTestCase {
             if !caption.isEmpty {
                 let composer = app.descendants(matching:.any)["composer"].firstMatch
                 composer.tap(); composer.typeText(caption)
+                app.buttons["Conversation actions"].firstMatch.tap()
+                app.buttons["Shell command"].firstMatch.tap()
+                XCTAssertFalse(app.buttons["remove-photo"].exists)
+                XCTAssertFalse((composer.value as? String ?? "").contains(caption))
+                XCTAssertFalse(app.buttons["Send message"].isEnabled)
+                app.buttons["Conversation actions"].firstMatch.tap()
+                app.buttons["Message Pi"].firstMatch.tap()
+                XCTAssertEqual(composer.value as? String,caption)
+                XCTAssertTrue(app.buttons["remove-photo"].exists)
+                app.buttons["Choose model"].firstMatch.tap()
+                app.buttons["models-provider-fixture"].firstMatch.tap()
+                app.buttons["model-fixture/utility-1"].firstMatch.tap()
+                let changeModel = app.buttons["photo-needs-model"].firstMatch
+                XCTAssertTrue(changeModel.waitForExistence(timeout:15),app.debugDescription)
+                XCTAssertFalse(app.buttons["Send message"].isEnabled)
+                changeModel.tap()
+                app.buttons["models-provider-fixture"].firstMatch.tap()
+                app.buttons["model-fixture/offline-test"].firstMatch.tap()
+                XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:app.buttons["Send message"].firstMatch)],timeout:15),.completed)
             }
             capture(app,"Photo composer")
             app.buttons["Send message"].tap()
             XCTAssertTrue(rendered(caption.isEmpty ? "Photo received." : "Caption and photo received.",in:app).waitForExistence(timeout:120),app.debugDescription)
         }
         capture(app,"Photo conversation")
+    }
+
+    func testCancelAndConfirmNewChatPreservesTheDraft() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        launchChat(app)
+        let composer = app.textViews["composer"].firstMatch
+        let newChat = app.buttons["new-chat-toolbar"].firstMatch
+        let enabled = NSPredicate(format:"exists == true AND enabled == true")
+        composer.tap(); composer.typeText("/confirm-next-chat")
+        app.buttons["Send message"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:newChat)],timeout:30),.completed)
+        let original = "Keep this draft in the current conversation"
+        composer.tap(); composer.typeText(original)
+        newChat.tap()
+        let confirmation = app.alerts["Start the test conversation?"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout:20),app.debugDescription)
+        confirmation.buttons["Cancel"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:newChat)],timeout:20),.completed)
+        XCTAssertEqual(composer.value as? String,original)
+        XCTAssertTrue(app.buttons["Send message"].isEnabled)
+        newChat.tap()
+        XCTAssertTrue(confirmation.waitForExistence(timeout:20),app.debugDescription)
+        confirmation.buttons["Confirm"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:newChat)],timeout:30),.completed)
+        XCTAssertFalse((composer.value as? String ?? "").contains(original))
+        XCTAssertFalse(app.buttons["Send message"].isEnabled)
     }
 
     private func pickPhoto(in app:XCUIApplication) {
@@ -433,6 +509,35 @@ final class PocketPiTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for:[available],timeout:160),.completed,app.debugDescription)
     }
 
+    func testWorkspaceAndSystemAttachmentCopies() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        launchChat(app)
+        for external in [false, true] {
+            app.buttons["Add to message"].firstMatch.tap()
+            app.buttons["File"].firstMatch.tap()
+            if external {
+                app.buttons["Browse in Files"].firstMatch.tap()
+                let item = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@", "Attach fixture")).firstMatch
+                XCTAssertTrue(item.waitForExistence(timeout:18), app.debugDescription)
+                item.tap()
+                let open = app.buttons["Open"].firstMatch
+                if open.exists && open.isHittable && open.isEnabled { open.tap() }
+            } else {
+                let item = app.buttons["workspace-item-Attach fixture.txt"].firstMatch
+                XCTAssertTrue(item.waitForExistence(timeout:12), app.debugDescription)
+                item.tap()
+            }
+            let copies = external ? 2 : 1
+            let composer = app.textViews["composer"].firstMatch
+            let attached = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+                let paths = (composer.value as? String ?? "").components(separatedBy:"\n")
+                return paths.filter { $0.hasPrefix("/workspace/Attachments/") && $0.hasSuffix("/Attach fixture.txt") }.count == copies
+            },object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[attached],timeout:20),.completed, app.debugDescription)
+        }
+    }
+
     func testWorkingFolderFromFiles() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -443,6 +548,7 @@ final class PocketPiTests: XCTestCase {
         let booted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true"),object:mount)
         XCTAssertEqual(XCTWaiter.wait(for:[booted],timeout:180),.completed,app.debugDescription)
         mount.tap()
+        app.buttons["Browse in Files"].firstMatch.tap()
         capture(app,"Files folder picker")
         let fixture = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@", "Mount fixture")).firstMatch
         if !fixture.waitForExistence(timeout:8) {
@@ -478,5 +584,19 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Folders"].firstMatch.tap()
         XCTAssertTrue(mounted.waitForExistence(timeout:90),app.debugDescription)
         XCTAssertTrue(mounted.isSelected,app.debugDescription)
+        // Select a different project without presenting the system picker.
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:NSPredicate(format:"enabled == true"),object:mount)],timeout:165),.completed)
+        mount.tap()
+        app.buttons["workspace-item-Local project"].firstMatch.tap()
+        let useFolder = app.buttons["Use this folder"].firstMatch
+        XCTAssertTrue(useFolder.waitForExistence(timeout:10),app.debugDescription)
+        useFolder.tap()
+        let localProject = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Local project")).firstMatch
+        XCTAssertTrue(localProject.waitForExistence(timeout:20),app.debugDescription)
+        XCTAssertTrue(localProject.isSelected,app.debugDescription)
+        app.launch()
+        app.buttons["Folders"].firstMatch.tap()
+        XCTAssertTrue(localProject.waitForExistence(timeout:90),app.debugDescription)
+        XCTAssertTrue(localProject.isSelected,app.debugDescription)
     }
 }

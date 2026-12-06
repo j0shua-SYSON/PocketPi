@@ -4,7 +4,7 @@ enum SearchEngine:String,Codable,CaseIterable {
     case wiby = "Wiby", brave = "Brave Search", searxng = "SearXNG", off = "Off"
 }
 
-struct SearchConfiguration:Codable {
+struct SearchConfiguration:Codable,Equatable {
     var engine:SearchEngine = .wiby
     var server = ""
     var key = ""
@@ -175,10 +175,17 @@ struct WebSearchPanel:View {
 }
 
 struct SearchSettingsView:View {
+    @Binding var hasUnsavedChanges:Bool
     @Environment(\.dismiss) private var dismiss
     @State private var config = SearchConfiguration()
+    @State private var original:SearchConfiguration?
     @State private var typedKey = ""
     @State private var issue = ""
+    @State private var confirmDiscard = false
+    private var modified:Bool {
+        guard let original else { return false }
+        return config != original || !typedKey.isEmpty
+    }
     var body:some View {
         Form {
             Section {
@@ -192,16 +199,41 @@ struct SearchSettingsView:View {
                 case .searxng: Text("Queries go to your SearXNG instance. Enable JSON results on that server.")
                 case .off: Text("Pi cannot send web search queries while this is off.")
                 }
-            }
+            }.disabled(original == nil)
             if !issue.isEmpty { Text(issue).foregroundStyle(.red) }
+            if original == nil && !issue.isEmpty { Button("Retry",action:load) }
         }.autocorrectionDisabled().textInputAutocapitalization(.never)
          .navigationTitle("Web search").navigationBarTitleDisplayMode(.inline)
-         .onAppear { do { config = try .load() } catch { issue = error.localizedDescription } }
-         .toolbar { Button("Save") {
-             do {
-                 if !typedKey.isEmpty { config.key = typedKey.trimmingCharacters(in:.whitespacesAndNewlines) }
-                 try config.save(); dismiss()
-             } catch { issue = error.localizedDescription }
-         } }
+         .navigationBarBackButtonHidden(modified)
+         .onAppear { if original == nil { load() } }
+         .onChange(of:modified,initial:true) { hasUnsavedChanges = modified }
+         .onDisappear { hasUnsavedChanges = false }
+         .toolbar {
+             if modified {
+                 ToolbarItem(placement:.cancellationAction) {
+                     Button("Cancel") { confirmDiscard = true }
+                 }
+                 ToolbarItem(placement:.confirmationAction) { Button("Save",action:save) }
+             }
+         }
+         .alert("Discard your web search changes?",isPresented:$confirmDiscard) {
+             Button("Discard changes",role:.destructive) { dismiss() }
+             Button("Keep editing",role:.cancel) {}
+         }
+    }
+    private func load() {
+        do {
+            config = try .load()
+            original = config
+            issue = ""
+        } catch { issue = error.localizedDescription }
+    }
+    private func save() {
+        do {
+            var updated = config
+            if !typedKey.isEmpty { updated.key = typedKey.trimmingCharacters(in:.whitespacesAndNewlines) }
+            try updated.save()
+            dismiss()
+        } catch { issue = error.localizedDescription }
     }
 }

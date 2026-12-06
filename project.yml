@@ -55,7 +55,7 @@ targets:
   PocketPiTests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [Tests, App/ProviderLibrary.swift, App/PocketError.swift]
+    sources: [Tests, App/ProviderLibrary.swift, App/PiSettingsFile.swift, App/PocketError.swift, App/ConversationHistory.swift]
     dependencies:
       - target: PocketPi
     settings:

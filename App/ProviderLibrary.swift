@@ -72,6 +72,15 @@ final class ProviderLibrary {
     }
     func credential(_ id:String) throws -> Object { try read("auth.json")[id] as? Object ?? [:] }
     func custom(_ id:String) throws -> Object? { try configurations()[id] as? Object }
+    func savedFields(for preset:ProviderPreset) throws -> Set<String> {
+        let record = try credential(preset.id)
+        guard record["type"] as? String == "api_key" else { return [] }
+        let env = record["env"] as? [String:String] ?? [:]
+        return Set(preset.fields.compactMap { field in
+            let value = field.key == "key" ? record["key"] as? String : env[field.key]
+            return (value ?? "").isEmpty ? nil : field.key
+        })
+    }
     func savePreset(_ preset:ProviderPreset,values:[String:String]) throws {
         try recover()
         var record = try credential(preset.id)

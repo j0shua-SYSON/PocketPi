@@ -41,8 +41,14 @@ enum Destination: String, CaseIterable {
 private struct ConversationView: View {
     private struct SavedDraft {
         var text = ""
+        var command = ""
         var photo:Data?
         var shell = false
+    }
+    private struct PhotoRequest:Identifiable {
+        let id:UUID
+        let side:Int
+        let bytes:Int
     }
     @ObservedObject var book: Notebook
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -55,24 +61,39 @@ private struct ConversationView: View {
     @State private var destination = Destination.chat
     @State private var visibility: NavigationSplitViewVisibility = .all
     @ScaledMetric(relativeTo:.body) private var readingWidth: CGFloat = 680
-    @State private var draft = ""
-    @State private var drafts:[String:SavedDraft] = [:]
+    @State private var drafts:[UUID:SavedDraft] = [:]
     @State private var showModels = false
     @State private var modelDetent = PresentationDetent.medium
     @State private var showSettings = false
     @State private var followsTail = true
-    @State private var shell = false
     @AppStorage("duringTurn") private var duringTurn = "steer"
     @State private var column: NavigationSplitViewColumn = .detail
     @State private var compactChatOpen = true
     @State private var dialogText = ""
     @State private var showCommands = false
     @State private var searchPanel = false
-    @State private var showPhoto = false
+    @State private var photoRequest:PhotoRequest?
     @State private var showFile = false
-    @State private var preparingPhoto = false
-    @State private var photoData: Data?
+    @State private var fileDestination:UUID?
+    @State private var pendingPhotos:Set<UUID> = []
     @State private var writing = false
+    private var preparingPhoto:Bool { pendingPhotos.contains(book.composerID) }
+    private var shell:Bool {
+        get { drafts[book.composerID]?.shell ?? false }
+        nonmutating set { drafts[book.composerID,default:SavedDraft()].shell = newValue }
+    }
+    private var draft:String {
+        get { shell ? drafts[book.composerID]?.command ?? "" : drafts[book.composerID]?.text ?? "" }
+        nonmutating set {
+            if shell { drafts[book.composerID,default:SavedDraft()].command = newValue }
+            else { drafts[book.composerID,default:SavedDraft()].text = newValue }
+        }
+    }
+    private var photoData:Data? {
+        get { drafts[book.composerID]?.photo }
+        nonmutating set { drafts[book.composerID,default:SavedDraft()].photo = newValue }
+    }
+    private var usesSplitNavigation:Bool { UIDevice.current.userInterfaceIdiom == .pad || widthClass == .regular }
     private var activeFolder: String { book.folders.first(where: { $0.id == book.currentFolder })?.name ?? "PocketPi" }
     private var usePopover: Bool { widthClass == .regular && !typeSize.isAccessibilitySize }
     private var pickerWidth: CGFloat { min(392,max(260,windowSize.width-48)) }
@@ -80,7 +101,7 @@ private struct ConversationView: View {
         book.dialog.flatMap { ["confirm","input"].contains($0.method) ? $0 : nil }
     }
     private var canSend:Bool {
-        book.openingSession == nil && !preparingPhoto && book.ready && (shell ? !book.shellRunning : book.model != nil)
+        !book.changingSession && book.history.error == nil && (shell || !preparingPhoto) && book.ready && (shell ? !book.shellRunning : book.model != nil)
         && (!draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || (photoData != nil && !shell))
         && (photoData == nil || shell || book.model?.acceptsImages == true)
     }
@@ -91,7 +112,7 @@ private struct ConversationView: View {
     private var inkAccent:Color { colorScheme == .dark ? Color(red:0.99,green:0.70,blue:0.61) : Color(red:0.50,green:0.20,blue:0.15) }
     var body: some View {
         Group {
-            if widthClass == .regular {
+            if usesSplitNavigation {
                 NavigationSplitView(columnVisibility:$visibility,preferredCompactColumn:$column) {
                     sidebar.navigationSplitViewColumnWidth(min:238,ideal:min(320,max(262,windowSize.width * 0.235)),max:356)
                 } detail: {
@@ -128,34 +149,33 @@ private struct ConversationView: View {
         .onChange(of:scenePhase) { if scenePhase == .active { book.background.resume() } }
         .onChange(of:showModels) { _,visible in if !visible { modelDetent = .medium } }
         .onChange(of:destination) { if destination != .chat { writing = false } }
-        .onChange(of:book.openingSession?.id) { previous,next in
-            if next == nil, let previous, let actual = book.sessionPath, previous != actual { restoreDraft(for:actual) }
-        }
+        .onChange(of:book.composerID) { writing = false }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
-        .sheet(isPresented:$showPhoto) {
+        .sheet(item:$photoRequest) { request in
             PhotoPicker { provider in
-                showPhoto = false
+                photoRequest = nil
                 guard let provider else { return }
-                preparingPhoto = true
-                let model = book.model
-                let session = book.transcriptIdentity
+                pendingPhotos.insert(request.id)
                 Task {
-                    defer { preparingPhoto = false }
+                    defer { pendingPhotos.remove(request.id) }
                     do {
-                        let prepared = try await ComposerInputs.photo(provider,maxDimension:model?.photoSide ?? 1600,maxBytes:model?.photoBytes ?? 4000000)
-                        if book.transcriptIdentity == session { photoData = prepared }
+                        let prepared = try await ComposerInputs.photo(provider,maxDimension:request.side,maxBytes:request.bytes)
+                        drafts[request.id,default:SavedDraft()].photo = prepared
                     }
-                    catch { book.problem = error.localizedDescription }
+                    catch { if book.composerID == request.id { book.problem = error.localizedDescription } }
                 }
             }.ignoresSafeArea()
         }
-        .fileImporter(isPresented:$showFile,allowedContentTypes:[.item]) { result in
-            Task {
-                do {
-                    let url = try result.get()
-                    let path = try await Task.detached { try ComposerInputs.importFile(url) }.value
-                    draft += (draft.isEmpty ? "" : "\n") + path
-                } catch { if (error as NSError).code != NSUserCancelledError { book.problem = error.localizedDescription } }
+        .sheet(isPresented:$showFile) {
+            WorkspacePicker(kind:.attachment, root:book.rpc.workspace.documents) { document in
+                guard let origin = fileDestination else { return }
+                Task {
+                    do {
+                        let path = try await Task.detached { try ComposerInputs.importFile(document.url) }.value
+                        let separator = (drafts[origin]?.text ?? "").isEmpty ? "" : "\n"
+                        drafts[origin,default:SavedDraft()].text += separator + path
+                    } catch { if book.composerID == origin { book.problem = error.localizedDescription } }
+                }
             }
         }
         .sheet(item:Binding(get:{ shortRequest == nil ? book.dialog : nil },set:{ _ in })) { dialog in
@@ -180,38 +200,49 @@ private struct ConversationView: View {
                 Button("Cancel",role:.cancel) { book.reply(dialog,["cancelled":true]) }
                 if dialog.method == "input" { Button("Submit") { book.reply(dialog,["value":dialogText]) } }
                 else { Button("Confirm") { book.reply(dialog,["confirmed":true]) } }
+            } else if let failure = book.runtimeFailure, failure.canRetry && book.problem == failure.message {
+                Button("Retry Pi") { book.retryRuntime() }
+                Button("Close",role:.cancel) { book.problem = nil }
             } else { Button("OK") { book.problem = nil } }
         } message: { Text(shortRequest?.message ?? book.problem ?? "") }
     }
     private var sidebar: some View {
-        SessionSidebar(book:book,destination:$destination,open:{ session in
+        SessionSidebar(book:book,destination:Binding(get:{ destination },set:{ destination = $0; column = .detail }),open:{ session in
             destination = .chat
             column = .detail
             compactChatOpen = true
             if session.id != (book.openingSession?.id ?? book.sessionPath) {
-                saveDraft()
                 writing = false
-                restoreDraft(for:session.id)
                 book.openSession(session)
             }
-        },newChat:newChat,settings:{ showSettings = true },showsDestinations:widthClass == .regular)
+        },newChat:newChat,settings:{ showSettings = true },showsDestinations:usesSplitNavigation)
     }
     private var conversation: some View {
         ZStack {
-            if let session = book.openingSession {
+            if book.creatingSession {
+                ProgressView("Starting conversation…")
+            } else if let session = book.openingSession {
                 VStack(spacing:12) {
                     ProgressView()
                     Text(session.name).font(.headline).multilineTextAlignment(.center).lineLimit(2)
                     Text("Opening conversation…").font(.subheadline).foregroundStyle(.secondary)
                 }.padding().accessibilityElement(children:.combine)
+            } else if let error = book.history.error {
+                ContentUnavailableView {
+                    Label("Conversation unavailable",systemImage:"text.bubble")
+                } description: { Text(error) } actions: {
+                    if book.history.isRetrying { ProgressView("Loading history…") }
+                    else { Button("Retry loading history") { book.retryHistory() }.disabled(!book.ready) }
+                }
             } else if book.lines.isEmpty && book.draftReply.isEmpty && book.pending.isEmpty && !book.busy && !book.shellRunning {
                 VStack(spacing:16) {
                     PiMark().frame(width:48,height:48)
                     Text(book.ready ? "What are we building?" : book.status)
                         .font(.system(.title,design:.serif).weight(.semibold)).multilineTextAlignment(.center)
-                    if !book.ready && book.canConfigure {
-                        Button("Connect a provider") { showModels = true }.buttonStyle(.bordered)
-                    } else if !book.ready { ProgressView().controlSize(.small) }
+                    if !book.ready && book.runtimeFailure == nil {
+                        if book.canConfigure { Button("Connect a provider") { showModels = true }.buttonStyle(.bordered) }
+                        else { ProgressView().controlSize(.small) }
+                    }
                 }.multilineTextAlignment(.center).padding().frame(maxWidth:420)
                  .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.center)
             } else {
@@ -233,7 +264,7 @@ private struct ConversationView: View {
                                     if let error = prompt.error {
                                         Text(error).font(.caption).foregroundStyle(.red)
                                         Button("Edit and retry") {
-                                            draft = prompt.text; photoData = prompt.photo
+                                            shell = false; draft = prompt.text; photoData = prompt.photo
                                             book.pending.removeAll { $0.id == prompt.id }; writing = true
                                         }
                                     } else { Text("Sending to Pi…").font(.caption).foregroundStyle(.secondary) }
@@ -277,56 +308,67 @@ private struct ConversationView: View {
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity)
         .background(colorScheme == .dark && contrast == .standard ? Color(white:0.10) : Color(uiColor:.systemBackground))
-        .safeAreaInset(edge:.bottom) { composer.disabled(book.openingSession != nil) }
-        .toolbar(writing || widthClass == .regular ? .hidden : .visible, for:.tabBar)
+        .safeAreaInset(edge:.top) {
+            if let failure = book.runtimeFailure {
+                HStack {
+                    Text(failure.canRetry ? "Pi stopped responding." : "Close and reopen PocketPi to restart Linux.")
+                    Spacer()
+                    if failure.canRetry { Button("Retry Pi") { book.retryRuntime() }.buttonStyle(.bordered) }
+                }.font(.callout).padding(.horizontal).padding(.vertical,8).background(.bar)
+            }
+        }
+        .safeAreaInset(edge:.bottom) { composer.disabled(book.changingSession) }
+        .toolbar(writing || usesSplitNavigation ? .hidden : .visible, for:.tabBar)
     }
     private func newChat() {
-        saveDraft()
-        book.send("new_session"); destination = .chat; column = .detail; draft = ""; shell = false
-        compactChatOpen = true; writing = false; photoData = nil
-    }
-    private func saveDraft() {
-        guard let id = book.openingSession?.id ?? book.sessionPath else { return }
-        drafts[id] = draft.isEmpty && photoData == nil ? nil : SavedDraft(text:draft,photo:photoData,shell:shell)
-    }
-    private func restoreDraft(for id:String) {
-        let saved = drafts[id] ?? SavedDraft()
-        draft = saved.text; photoData = saved.photo; shell = saved.shell
+        guard book.canStartSession else { return }
+        book.newSession()
+        destination = .chat; column = .detail
+        compactChatOpen = true; writing = false
     }
     @ToolbarContentBuilder private var chatActions:some ToolbarContent {
         ToolbarItemGroup(placement:.topBarTrailing) {
             Button("New chat",systemImage:"square.and.pencil") { newChat() }
-                .disabled(!book.ready || book.busy || book.openingSession != nil)
+                .disabled(!book.canStartSession)
                 .accessibilityIdentifier("new-chat-toolbar")
-            actions
+            actions.disabled(book.changingSession)
         }
     }
     private var actions: some View {
         Menu {
-            Button(shell ? "Message Pi" : "Shell command",systemImage:"terminal") { shell.toggle() }
+            Button(shell ? "Message Pi" : "Shell command",systemImage:"terminal") { writing = false; shell.toggle() }
             Button("Models",systemImage:"cpu") { showModels = true }
             Button("Settings",systemImage:"gearshape") { showSettings = true }
         } label: { Image(systemName:"ellipsis.circle") }.accessibilityLabel("Conversation actions")
     }
     private var composer: some View {
         VStack(alignment:.leading,spacing:9) {
-            if preparingPhoto { ProgressView("Preparing photo").controlSize(.small).font(.caption).padding(.horizontal,8) }
-            if let photoData, let image = UIImage(data:photoData) {
+            if !shell && preparingPhoto { ProgressView("Preparing photo").controlSize(.small).font(.caption).padding(.horizontal,8) }
+            if !shell, let photoData, let image = UIImage(data:photoData) {
                 HStack(spacing:10) {
                     Image(uiImage:image).resizable().scaledToFill().frame(width:52,height:52).clipShape(RoundedRectangle(cornerRadius:9))
-                    Text("Photo").font(.subheadline.weight(.medium))
+                    if book.model?.acceptsImages == false {
+                        Button("Choose a model that supports photos") { showModels = true }
+                            .font(.subheadline).accessibilityIdentifier("photo-needs-model")
+                    } else { Text("Photo").font(.subheadline.weight(.medium)) }
                     Button("Remove photo",systemImage:"xmark") { self.photoData=nil }.labelStyle(.iconOnly)
                         .frame(width:44,height:44).accessibilityIdentifier("remove-photo")
                 }.padding(4).background(controlSurface,in:RoundedRectangle(cornerRadius:13))
                     .transition(reduceMotion ? .identity : .opacity.combined(with:.move(edge:.bottom)))
             }
-            ComposerEditor(text:$draft,focused:$writing,
+            let editorID = book.composerID
+            let field:WritableKeyPath<SavedDraft,String> = shell ? \.command : \.text
+            ComposerEditor(text:Binding(get:{ drafts[editorID]?[keyPath:field] ?? "" },set:{ drafts[editorID,default:SavedDraft()][keyPath:field] = $0 }),focused:$writing,
                            prompt:shell ? "Shell command" : (book.busy ? (duringTurn == "followUp" ? "Queue a follow-up" : "Steer Pi") : "Ask Pi"),shell:shell)
-                .padding(.horizontal,7).padding(.top,5)
+                .id(shell).id(editorID).padding(.horizontal,7).padding(.top,5)
             HStack(spacing:7) {
                 Menu {
-                    Button("Photo",systemImage:"photo") { writing = false; showPhoto=true }.disabled(book.model?.acceptsImages != true || shell || preparingPhoto)
-                    Button("File",systemImage:"doc") { showFile=true }.disabled(shell)
+                    Button("Photo",systemImage:"photo") {
+                        guard let model = book.model else { return }
+                        writing = false
+                        photoRequest = PhotoRequest(id:book.composerID,side:model.photoSide,bytes:model.photoBytes)
+                    }.disabled(book.model?.acceptsImages != true || shell || preparingPhoto)
+                    Button("File",systemImage:"doc") { fileDestination = book.composerID; showFile=true }.disabled(shell)
                     Button("Web search",systemImage:"magnifyingglass") { searchPanel = true; showCommands = true }.disabled(shell)
                     Button("Skills and commands",systemImage:"command") { searchPanel = false; showCommands = true }.disabled(shell)
                 } label: {
@@ -408,21 +450,43 @@ private extension View {
         }
         else { defaultScrollAnchor(.bottom) }
     }
-    @ViewBuilder
     func composerPicker<Panel:View>(isPresented:Binding<Bool>,anchored:Bool,largeText:Bool,width:CGFloat,height:CGFloat,detent:Binding<PresentationDetent>? = nil,
                                     @ViewBuilder panel:@escaping () -> Panel) -> some View {
-        if anchored {
-            popover(isPresented:isPresented,attachmentAnchor:.rect(.bounds),arrowEdge:.bottom) {
-                panel().frame(width:width,height:height)
+        modifier(ComposerPicker(isPresented:isPresented,anchored:anchored,largeText:largeText,width:width,height:height,detent:detent,panel:panel))
+    }
+}
+
+private struct ComposerPicker<Panel:View>:ViewModifier {
+    @Binding var isPresented:Bool
+    let anchored:Bool
+    let largeText:Bool
+    let width:CGFloat
+    let height:CGFloat
+    let detent:Binding<PresentationDetent>?
+    let panel:() -> Panel
+    @State private var presentedAsPopover:Bool?
+    @State private var sheetDetent:PresentationDetent = .medium
+
+    func body(content:Content) -> some View {
+        content
+            .popover(isPresented:presentation(popover:true),attachmentAnchor:.rect(.bounds),arrowEdge:.bottom) {
+                panel().frame(width:width,height:height).presentationCompactAdaptation(.popover)
             }
-        } else {
-            sheet(isPresented:isPresented) {
-                if let detent, !largeText {
-                    panel().presentationDetents([.medium,.large],selection:detent).presentationDragIndicator(.visible)
-                } else {
-                    panel().presentationDetents(largeText ? [.large] : [.medium,.large]).presentationDragIndicator(.visible)
-                }
+            .sheet(isPresented:presentation(popover:false)) {
+                panel()
+                    .presentationDetents(largeText ? [.large] : [.medium,.large],selection:largeText ? .constant(.large) : (detent ?? $sheetDetent))
+                    .presentationDragIndicator(.visible)
             }
-        }
+            .onChange(of:isPresented,initial:true) {
+                // Retain the active provider editor or command list while its iPad window resizes.
+                presentedAsPopover = isPresented ? anchored : nil
+                if !isPresented { sheetDetent = .medium }
+            }
+    }
+
+    private func presentation(popover:Bool) -> Binding<Bool> {
+        Binding(get:{ isPresented && presentedAsPopover == popover },set:{ visible in
+            if !visible && presentedAsPopover == popover { isPresented = false }
+        })
     }
 }

@@ -10,13 +10,14 @@ final class RPC {
     private var queuedLogin:(id:String,provider:String)?
     private var activeLogin:String?
     private var beforeStart: (() throws -> Void)?
+    private var resumeSession:(path:String,folder:UUID?)?
     private var input: FileHandle?
     private let folders = Folders()
     var folderList: ([MountedFolder], UUID?) -> Void = { _,_ in }
     var notice: (String) -> Void = { _ in }
-    var record: ([String: Any]) -> Void = { _ in }
+    var record: ([String: Any], UUID?) -> Void = { _,_ in }
     var loginRecord: ([String:Any]) -> Void = { _ in }
-    var failed: (String) -> Void = { _ in }
+    var failed: (String,Bool) -> Void = { _,_ in }
     var status: (String) -> Void = { _ in }
     var configurable: () -> Void = {}
     private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.j0shua.PocketPi", category: "Startup")
@@ -63,8 +64,9 @@ final class RPC {
         }
     }
 
-    func reload(beforeStart: (() throws -> Void)? = nil) {
+    func reload(continuing session:String? = nil,in folder:UUID? = nil,beforeStart: (() throws -> Void)? = nil) {
         control.async {
+            self.resumeSession = session.map { ($0,folder) }
             if let beforeStart { self.beforeStart = beforeStart }
             if self.running {
                 self.restart = true
@@ -103,8 +105,10 @@ final class RPC {
             }
             status(login == nil ? "Loading Pi…" : "Starting sign-in…")
             let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
+            let session = resumeSession.flatMap { $0.folder == folders.active ? $0.path : nil }
+            if login == nil { resumeSession = nil }
             let pid = pp_start(stdin.fileHandleForReading.fileDescriptor, stdout.fileHandleForWriting.fileDescriptor,
-                               stderr.fileHandleForWriting.fileDescriptor, folders.cwd, login == nil ? 0 : 1)
+                               stderr.fileHandleForWriting.fileDescriptor, folders.cwd, login == nil ? 0 : 1, session ?? "")
             guard pid > 0 else { throw PocketError("Pi failed to launch (\(pid)).") }
             running = true
             activeLogin = login?.id
@@ -112,7 +116,7 @@ final class RPC {
             try? stdout.fileHandleForWriting.close()
             try? stderr.fileHandleForWriting.close()
             input = stdin.fileHandleForWriting
-            let output = readOutput(stdout.fileHandleForReading, login:login?.id)
+            let output = readOutput(stdout.fileHandleForReading, login:login?.id,folder:folders.active)
             let diagnostics = stderr.fileHandleForReading
             DispatchQueue.global().async {
                 var tail = Data()
@@ -155,19 +159,19 @@ final class RPC {
                 startIfConfigured()
                 return
             }
-            reportFailure(error.localizedDescription)
+            reportFailure(error.localizedDescription,canRetry:!(error is Workspace.ReopenRequired))
         }
     }
 
-    private func reportFailure(_ reason: String) {
+    private func reportFailure(_ reason: String,canRetry:Bool = true) {
         #if DEBUG && targetEnvironment(simulator)
         FileHandle.standardError.write(Data((reason + "\n").utf8))
         #endif
-        failed(reason)
+        failed(reason,canRetry)
         if booted { configurable() }
     }
 
-    private func readOutput(_ pipe: FileHandle, login:String?) -> DispatchGroup {
+    private func readOutput(_ pipe: FileHandle, login:String?,folder:UUID?) -> DispatchGroup {
         let finished = DispatchGroup()
         finished.enter()
         DispatchQueue.global(qos: .userInitiated).async {
@@ -182,7 +186,7 @@ final class RPC {
                     if let value = try? JSONSerialization.jsonObject(with: pending[cursor..<end]) as? [String:Any] {
                         if let login {
                             if value["type"] as? String == "pocketpi_login", value["attempt"] as? String == login { self.loginRecord(value) }
-                        } else { self.record(value) }
+                        } else { self.record(value,folder) }
                     }
                     cursor = pending.index(after: end)
                 }
@@ -194,7 +198,7 @@ final class RPC {
     func send(_ value: [String: Any]) {
         control.async {
             guard self.activeLogin == nil && self.queuedLogin == nil else { return }
-            do { try self.write(value) } catch { self.failed(error.localizedDescription) }
+            do { try self.write(value) } catch { self.failed(error.localizedDescription,true) }
         }
     }
     private func write(_ value:[String:Any]) throws {

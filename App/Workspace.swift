@@ -1,6 +1,10 @@
 import Foundation
 
 struct Workspace {
+    struct ReopenRequired:LocalizedError {
+        let status:Int32
+        var errorDescription:String? { "Linux could not start (\(status)). Close and reopen PocketPi to restart the workspace." }
+    }
     let files = FileManager.default
     var documents: URL { files.urls(for: .documentDirectory, in: .userDomainMask)[0] }
     var support: URL { files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0] }
@@ -51,6 +55,6 @@ struct Workspace {
         progress("Starting the Linux workspace…")
         guard let tools = Bundle.main.url(forResource:"NativeTools",withExtension:nil) else { throw PocketError("The bundled Pi tools are missing.") }
         let status = pp_boot(root.appendingPathComponent("data").path,documents.path,state.path,tools.path,upgrading ? modules.path : "")
-        if status != 0 { throw PocketError("Linux could not start (\(status)).") }
+        if status != 0 { throw ReopenRequired(status:status) }
     }
 }

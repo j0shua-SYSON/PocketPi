@@ -3,7 +3,10 @@ import WebKit
 
 @MainActor
 final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
-    @Published var location = ""
+    @Published private(set) var location = ""
+    @Published private var addressDraft: String?
+    private var editingLocation: String?
+    private var locationObservation: NSKeyValueObservation?
     @Published var title = ""
     @Published var loading = false
     @Published var canGoBack = false
@@ -33,8 +36,40 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = true
+        locationObservation = view.observe(\.url) { [weak self] view, _ in
+            Task { @MainActor [weak self, weak view] in
+                guard let view else { return }
+                self?.updateLocation(view.url)
+            }
+        }
         return view
     }()
+
+    var address: String {
+        get { addressDraft ?? location }
+        set { addressDraft = newValue }
+    }
+
+    func setAddressEditing(_ editing: Bool) {
+        if editing {
+            editingLocation = location
+        } else {
+            if let editingLocation, editingLocation != location { addressDraft = nil }
+            editingLocation = nil
+        }
+    }
+
+    func submitAddress() throws {
+        try navigate(address)
+        addressDraft = nil
+    }
+
+    private func updateLocation(_ url: URL?) {
+        let current = url?.absoluteString ?? ""
+        guard current != location else { return }
+        location = current
+        if editingLocation == nil { addressDraft = nil }
+    }
 
     func start() throws {
         guard watch == nil else { return }
@@ -155,7 +190,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         if let error { pending.reply.resume(throwing:error) } else { pending.reply.resume() }
     }
     private func update(_ view: WKWebView) {
-        location = view.url?.absoluteString ?? ""
+        updateLocation(view.url)
         title = view.title ?? ""
         loading = view.isLoading
         canGoBack = view.canGoBack
@@ -221,8 +256,6 @@ private struct WebPage: UIViewRepresentable {
 
 struct BrowserView: View {
     @ObservedObject var browser: PocketBrowser
-    @State private var address = ""
-    @State private var submitted = false
     @FocusState private var editing: Bool
     var body: some View {
             ZStack {
@@ -239,10 +272,10 @@ struct BrowserView: View {
                     HStack {
                         Button("Back",systemImage:"chevron.backward") { browser.web.goBack() }.disabled(!browser.canGoBack)
                         Button("Forward",systemImage:"chevron.forward") { browser.web.goForward() }.disabled(!browser.canGoForward)
-                        TextField("Website address",text:$address).focused($editing).keyboardType(.URL).submitLabel(.go)
+                        TextField("Website address",text:$browser.address).focused($editing).keyboardType(.URL).submitLabel(.go)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
                             .onSubmit {
-                                do { try browser.navigate(address); submitted = true; editing = false }
+                                do { try browser.submitAddress(); editing = false }
                                 catch { browser.errorMessage=error.localizedDescription }
                             }
                         Button(browser.loading ? "Stop loading" : "Reload",systemImage:browser.loading ? "xmark" : "arrow.clockwise") {
@@ -252,11 +285,7 @@ struct BrowserView: View {
                 }.padding(.horizontal).padding(.vertical,8).background(.bar)
             }
             .dismissKeyboardOnDownwardSwipe(while:editing) { editing = false }
-            .onAppear { if address.isEmpty { address=browser.location } }
-            .onDisappear { editing = false }
-            .onChange(of:editing) { if editing { submitted = false } }
-            .onChange(of:browser.location) { old,new in
-                if !editing && (submitted || address == old || address.isEmpty) { address=new }
-            }
+            .onChange(of:editing) { browser.setAddressEditing(editing) }
+            .onDisappear { editing = false; browser.setAddressEditing(false) }
     }
 }

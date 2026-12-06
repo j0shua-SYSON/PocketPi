@@ -77,12 +77,14 @@ final class ProviderSignIn: ObservableObject, Identifiable {
 }
 
 struct ProviderSignInView: View {
+    private enum FocusTarget:Hashable { case prompt, outcome, browserError, browserLink, code }
     @ObservedObject var flow:ProviderSignIn
     let answer:(String,String) -> Void
     let close:() -> Void
     @State private var response = ""
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @AccessibilityFocusState(for:.voiceOver) private var focus:FocusTarget?
     @State private var openFailed = false
     var body:some View {
         NavigationStack {
@@ -91,12 +93,14 @@ struct ProviderSignInView: View {
                     Section {
                         Label(result == "connected" ? "Connected to " + flow.provider.name : result == "cancelled" ? "Sign-in cancelled" : "Sign-in could not finish",
                               systemImage:result == "connected" ? "checkmark.circle.fill" : "exclamationmark.circle")
+                            .accessibilityFocused($focus,equals:.outcome)
                         if result == "failed" { Text("Start sign-in again to request a new code.").foregroundStyle(.secondary) }
                     }
                 } else {
                     if let code = flow.code {
                         Section("Verification code") {
                             Text(verbatim:code).font(.title2.monospaced().weight(.semibold)).textSelection(.enabled)
+                                .accessibilityFocused($focus,equals:.code)
                             if flow.canCopy { Button("Copy code",systemImage:"doc.on.doc") { UIPasteboard.general.string = code } }
                         }
                     }
@@ -108,10 +112,11 @@ struct ProviderSignInView: View {
                                     openFailed = !opened
                                     if !opened { flow.endBrowserTask() }
                                 }
-                            }
+                            }.accessibilityFocused($focus,equals:.browserLink)
                             Text(verbatim:url.host ?? "").font(.caption).foregroundStyle(.secondary)
                             if openFailed {
                                 Text("The browser could not open this page.").foregroundStyle(.secondary)
+                                    .accessibilityFocused($focus,equals:.browserError)
                                 Button("Copy sign-in link",systemImage:"doc.on.doc") { UIPasteboard.general.url = url }
                             }
                         } footer: { Text(verbatim:flow.instructions.isEmpty ? "After authorizing in your browser, return to PocketPi." : flow.instructions) }
@@ -119,10 +124,12 @@ struct ProviderSignInView: View {
                     if let prompt = flow.prompt {
                         Section {
                             if prompt.type == "manual_code" {
-                                DisclosureGroup("Enter a code manually") {
+                                DisclosureGroup {
                                     SecureField("Authorization code or redirect URL",text:$response)
                                     Button("Continue") { submit(prompt.id,response) }
                                         .disabled(response.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                                } label: {
+                                    Text("Enter a code manually").accessibilityFocused($focus,equals:.prompt)
                                 }
                             } else if prompt.type == "select" {
                                 ForEach(prompt.options) { option in
@@ -134,12 +141,16 @@ struct ProviderSignInView: View {
                                     }
                                 }
                             } else {
-                                if prompt.type == "secret" {
-                                    SecureField(prompt.placeholder.isEmpty ? "Enter value" : prompt.placeholder,text:$response)
-                                } else { TextField(prompt.placeholder,text:$response) }
+                                let placeholder = Text(verbatim:prompt.placeholder.isEmpty ? prompt.message : prompt.placeholder)
+                                if prompt.type == "secret" { SecureField(prompt.message,text:$response,prompt:placeholder) }
+                                else { TextField(prompt.message,text:$response,prompt:placeholder) }
                                 Button("Continue") { submit(prompt.id,response) }
                             }
-                        } header: { if prompt.type != "manual_code" { Text(verbatim:prompt.message).textCase(nil) } }
+                        } header: {
+                            if prompt.type != "manual_code" {
+                                Text(verbatim:prompt.message).textCase(nil).accessibilityFocused($focus,equals:.prompt)
+                            }
+                        }
                     }
                     if !flow.progress.isEmpty {
                         HStack(spacing:12) { ProgressView(); Text(verbatim:flow.progress).foregroundStyle(.secondary) }
@@ -149,8 +160,23 @@ struct ProviderSignInView: View {
             .autocorrectionDisabled().textInputAutocapitalization(.never)
             .navigationTitle(flow.provider.name).navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(flow.outcome == nil ? "Cancel" : "Done",action:close) }
-            .onChange(of:scenePhase) { _,phase in if phase == .active { flow.endBrowserTask() } }
-            .onChange(of:flow.prompt?.id) { _,_ in response = "" }
+            .onChange(of:scenePhase) { _,phase in
+                if phase == .active {
+                    flow.endBrowserTask()
+                    if flow.outcome != nil { focus = .outcome }
+                }
+            }
+            .onChange(of:openFailed) { _,failed in if failed { focus = .browserError } }
+            .onChange(of:flow.outcome,initial:true) { _,result in if result != nil { focus = .outcome } }
+            .onChange(of:flow.address,initial:true) { _,url in
+                if url != nil && (flow.prompt == nil || flow.prompt?.type == "manual_code") {
+                    focus = flow.code == nil ? .browserLink : .code
+                }
+            }
+            .onChange(of:flow.prompt?.id,initial:true) { _,id in
+                response = ""
+                if id != nil && (flow.prompt?.type != "manual_code" || flow.address == nil) { focus = .prompt }
+            }
         }
     }
     private func submit(_ id:String,_ value:String) {

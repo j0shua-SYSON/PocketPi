@@ -4,38 +4,46 @@ import UniformTypeIdentifiers
 struct FolderView: View {
     @ObservedObject var book: Notebook
     @State private var picking = false
+    @State private var renewing: UUID?
     var body: some View {
             List {
                 Section("Working folder") {
                     folderRow("PocketPi", icon:"internaldrive", id:nil)
                     ForEach(book.folders) { entry in
-                        folderRow(entry.name,icon:"folder",id:entry.id)
+                        folderRow(entry.name,icon:entry.needsAccess ? "folder.badge.questionmark" : "folder",id:entry.id, needsAccess:entry.needsAccess)
                             .swipeActions {
                                 if book.currentFolder != entry.id {
                                     Button("Unmount",role:.destructive) { book.rpc.editFolders { try $0.remove(entry.id) } }
                                 }
                             }
                     }
-                    Button("Mount folder",systemImage:"folder.badge.plus") { picking = true }
+                    Button("Mount folder",systemImage:"folder.badge.plus") { renewing = nil; picking = true }
                 }
                 Section {
                     Text("Pi opens sessions and runs tools in the selected folder. Mounted folders remain available under /mnt until you unmount them.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            .disabled(!book.canConfigure || book.busy || book.shellRunning)
+            .disabled(!book.canConfigure || book.busy || book.shellRunning || book.changingSession)
             .navigationTitle("Folders")
-            .fileImporter(isPresented:$picking, allowedContentTypes:[.folder]) { result in
-                do { let url = try result.get(); book.rpc.editFolders { try $0.add(url) } }
-                catch { if (error as NSError).code != NSUserCancelledError { book.problem = error.localizedDescription } }
+            .sheet(isPresented:$picking) {
+                WorkspacePicker(kind:.folder, root:book.rpc.workspace.documents) { document in
+                    let id = renewing
+                    book.rpc.editFolders { folders in
+                        try withExtendedLifetime(document) { try folders.add(document.url, renewing:id) }
+                    }
+                }
             }
-            .fileDialogDefaultDirectory(book.rpc.workspace.documents)
     }
-    private func folderRow(_ name:String, icon:String, id:UUID?) -> some View {
-        Button { book.rpc.editFolders { try $0.select(id) } } label: {
+    private func folderRow(_ name:String, icon:String, id:UUID?, needsAccess:Bool = false) -> some View {
+        Button {
+            if needsAccess { renewing = id; picking = true }
+            else { book.rpc.editFolders { try $0.select(id) } }
+        } label: {
             HStack {
                 Label(name,systemImage:icon).foregroundStyle(.primary)
                 Spacer()
+                if needsAccess { Text("Reconnect").font(.subheadline).foregroundStyle(.secondary) }
                 if book.currentFolder == id { Image(systemName:"checkmark").accessibilityLabel("Selected") }
             }
         }

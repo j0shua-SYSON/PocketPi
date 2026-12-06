@@ -45,7 +45,9 @@ struct ModelsView: View {
                                         }
                                     }
                                     Spacer()
-                                    Text(String(groups[provider]?.count ?? 0)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                     if !book.loadingProviders && book.modelCatalogError == nil && book.status != "Pi stopped" {
+                                         Text(String(groups[provider]?.count ?? 0)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                     }
                                 }
                             }.accessibilityIdentifier("models-provider-" + provider)
                         }
@@ -55,14 +57,10 @@ struct ModelsView: View {
                         Section(book.providers.name(provider)) { ForEach(groups[provider] ?? []) { choice in modelRow(choice) } }
                     }
                 }
-                if filtered.isEmpty && !query.isEmpty { ContentUnavailableView.search(text:query) }
-                if book.loadingProviders {
-                    VStack(spacing:9) {
-                        ProgressView().accessibilityIdentifier("provider-spinner")
-                        Text("Loading providers").font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("provider-status")
-                    }.frame(maxWidth:.infinity,minHeight:86,alignment:.center)
-                     .multilineTextAlignment(.center).accessibilityElement(children:.contain)
-                     .listRowInsets(EdgeInsets(top:4,leading:12,bottom:4,trailing:12))
+                if book.loadingProviders || book.modelCatalogError != nil || book.status == "Pi stopped" {
+                    ModelCatalogStatus(book:book)
+                } else if filtered.isEmpty && !query.isEmpty {
+                    ContentUnavailableView.search(text:query)
                 }
             }.navigationTitle("Models").navigationBarTitleDisplayMode(.inline)
              .searchable(text:$query,prompt:"Search models")
@@ -94,9 +92,31 @@ struct ModelsView: View {
                     if model.name != model.model { Text(model.model).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
-                if book.model?.id == model.id { Image(systemName:"checkmark").accessibilityLabel("Selected") }
+                if book.model?.id == model.id { Image(systemName:"checkmark").accessibilityHidden(true) }
             }
-        }.disabled(book.busy).accessibilityIdentifier("model-" + model.id)
+        }.disabled(book.busy).accessibilityAddTraits(book.model?.id == model.id ? .isSelected : [])
+         .accessibilityIdentifier("model-" + model.id)
+    }
+}
+
+private struct ModelCatalogStatus: View {
+    @ObservedObject var book:Notebook
+    var body: some View {
+        if let failure = book.modelCatalogError {
+            Section {
+                Text(failure)
+                Button("Try again") { book.retryModelCatalog() }.disabled(!book.ready)
+            } header: { Text("Couldn’t load models") }
+        } else if book.status == "Pi stopped" {
+            Text("Pi stopped before it could load the available models.").foregroundStyle(.secondary)
+        } else {
+            VStack(spacing:9) {
+                ProgressView().accessibilityIdentifier("provider-spinner").accessibilityHidden(true)
+                Text("Loading providers").font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("provider-status")
+            }.frame(maxWidth:.infinity,minHeight:86,alignment:.center)
+             .multilineTextAlignment(.center)
+             .listRowInsets(EdgeInsets(top:4,leading:12,bottom:4,trailing:12))
+        }
     }
 }
 
@@ -119,7 +139,7 @@ private struct ProviderModelsView:View {
             Section {
                 ForEach(rows) { item in row(item,date:dates.first(where:{ $0.id == item.model })?.date) }
             } header: {
-                if !dates.isEmpty && !showMore && query.isEmpty { Text("Recent releases") }
+                if !rows.isEmpty && !dates.isEmpty && !showMore && query.isEmpty { Text("Recent releases") }
             }
             if !showMore && query.isEmpty, let active, !featured.contains(active.id) {
                 Section("Selected") { row(active,date:nil) }
@@ -129,7 +149,8 @@ private struct ProviderModelsView:View {
                     LabeledContent("More models",value:String(more.count))
                 }.accessibilityIdentifier("more-models")
             }
-            if items.isEmpty { Text("Pi has no available models for this provider. Check its credentials and configuration.").foregroundStyle(.secondary) }
+            if book.loadingProviders || book.modelCatalogError != nil || book.status == "Pi stopped" { ModelCatalogStatus(book:book) }
+            else if items.isEmpty { Text("Pi has no available models for this provider. Check its credentials and configuration.").foregroundStyle(.secondary) }
             else if !query.isEmpty && rows.isEmpty { ContentUnavailableView.search(text:query) }
         }.navigationTitle(showMore ? "More models" : book.providers.name(provider)).navigationBarTitleDisplayMode(.inline)
          .searchable(text:$query,prompt:"Search this provider")
@@ -143,9 +164,10 @@ private struct ProviderModelsView:View {
                     else if item.name != item.model { Text(item.model).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
-                if book.model?.id == item.id { Image(systemName:"checkmark").foregroundStyle(Color.accentColor).accessibilityLabel("Selected") }
+                if book.model?.id == item.id { Image(systemName:"checkmark").foregroundStyle(Color.accentColor).accessibilityHidden(true) }
             }.contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(book.busy).accessibilityIdentifier("model-" + item.id)
+        }.buttonStyle(.plain).disabled(book.busy).accessibilityAddTraits(book.model?.id == item.id ? .isSelected : [])
+         .accessibilityIdentifier("model-" + item.id)
     }
 }
 
@@ -180,14 +202,13 @@ private struct ProvidersView: View {
             }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
         }.navigationTitle("Providers").navigationBarTitleDisplayMode(.inline)
-         .fileImporter(isPresented:$importing,allowedContentTypes:[.json]) { result in
-             do {
-                 let url = try result.get()
-                 let scoped = url.startAccessingSecurityScopedResource()
-                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                 try book.changeProviders { try $0.importProviders(Data(contentsOf:url)) }
-                 error = ""
-             } catch { if (error as NSError).code != NSUserCancelledError { self.error = error.localizedDescription } }
+         .sheet(isPresented:$importing) {
+             WorkspacePicker(kind:.models, root:book.rpc.workspace.documents) { document in
+                 do {
+                     try book.changeProviders { try $0.importProviders(Data(contentsOf:document.url)) }
+                     error = ""
+                 } catch { self.error = error.localizedDescription }
+             }
          }
     }
 }
@@ -200,16 +221,26 @@ private struct AddProviderView: View {
     private let endpoints = [("compatible","OpenAI-compatible endpoint"),("ollama","Ollama"),("lm-studio","LM Studio")]
     var body: some View {
         List {
-            let choices = book.providers.presets.filter { matches($0.name) || matches($0.id) }
-            if !choices.isEmpty {
-                Section("Common providers") { ForEach(choices.filter { common.contains($0.id) }) { preset in row(preset) } }
+            let choices = book.providers.presets.filter { matches($0.name) || matches($0.id) || ($0.oauth.map(matches) ?? false) }
+            let commonProviders = choices.filter { common.contains($0.id) }
+            let otherProviders = choices.filter { !common.contains($0.id) }
+            let customEndpoints = endpoints.filter { matches($0.1) }
+            if !commonProviders.isEmpty {
+                Section("Common providers") { ForEach(commonProviders) { preset in row(preset) } }
             }
-            Section("Custom endpoints") {
-                ForEach(endpoints.filter { matches($0.1) },id:\.0) { entry in
-                    Button(entry.1) { path.append(.endpoint(entry.0,false)) }
+            if !customEndpoints.isEmpty {
+                Section("Custom endpoints") {
+                    ForEach(customEndpoints,id:\.0) { entry in
+                        Button(entry.1) { path.append(.endpoint(entry.0,false)) }
+                    }
                 }
             }
-            Section("More Pi providers") { ForEach(choices.filter { !common.contains($0.id) }) { preset in row(preset) } }
+            if !otherProviders.isEmpty {
+                Section("More Pi providers") { ForEach(otherProviders) { preset in row(preset) } }
+            }
+            if !query.isEmpty && choices.isEmpty && customEndpoints.isEmpty {
+                ContentUnavailableView.search(text:query).accessibilityIdentifier("provider-no-matches")
+            }
         }.navigationTitle("Add provider").navigationBarTitleDisplayMode(.inline).searchable(text:$query,prompt:"Find a provider")
     }
     private func matches(_ value:String) -> Bool { query.isEmpty || value.localizedCaseInsensitiveContains(query) }
@@ -217,8 +248,9 @@ private struct AddProviderView: View {
         Button {
             path.append(.preset(preset.id))
         } label: {
-            HStack { Text(preset.name); Spacer(); if book.configuredProviders.contains(preset.id) { Image(systemName:"checkmark") } }
-        }.accessibilityIdentifier("preset-" + preset.id)
+            HStack { Text(preset.name); Spacer(); if book.configuredProviders.contains(preset.id) { Image(systemName:"checkmark").accessibilityHidden(true) } }
+        }.accessibilityValue(book.configuredProviders.contains(preset.id) ? "Configured" : "")
+         .accessibilityIdentifier("preset-" + preset.id)
     }
 }
 
@@ -227,6 +259,7 @@ private struct ProviderEditor: View {
     let preset:ProviderPreset?
     let existing:Bool
     let saved:() -> Void
+    private let savedFieldKeys:Set<String>
     @State private var draft:EndpointDraft
     @State private var values = [String:String]()
     @State private var error = ""
@@ -235,6 +268,7 @@ private struct ProviderEditor: View {
     @State private var activeSignIn:ProviderSignIn?
     init(book:Notebook,preset:ProviderPreset?,endpoint:String?,existing:Bool,saved:@escaping () -> Void) {
         self.book = book; self.preset = preset; self.existing = existing; self.saved = saved
+        savedFieldKeys = preset.flatMap { try? book.providers.savedFields(for:$0) } ?? []
         let id = preset?.id ?? endpoint ?? ""
         let config = (try? book.providers.custom(id)) ?? [:]
         let entries = config["models"] as? [ProviderLibrary.Object] ?? []
@@ -263,19 +297,31 @@ private struct ProviderEditor: View {
                 if !preset.fields.isEmpty { Section {
                     ForEach(preset.fields) { field in
                         VStack(alignment:.leading,spacing:3) {
-                            Text(field.label).font(.caption).foregroundStyle(.secondary)
-                            if field.secret { SecureField(existing ? "Leave blank to keep saved value" : field.label,text:binding(field.key))
-                                .accessibilityIdentifier("field-" + field.key) }
-                            else { TextField(existing ? "Leave blank to keep saved value" : field.label,text:binding(field.key))
-                                .accessibilityIdentifier("field-" + field.key) }
+                            Text(field.label).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                            let hasSavedValue = savedFieldKeys.contains(field.key)
+                            let placeholder = Text(hasSavedValue ? "Leave blank to keep saved value" : field.label)
+                            Group {
+                                if field.secret { SecureField(field.label,text:binding(field.key),prompt:placeholder) }
+                                else { TextField(field.label,text:binding(field.key),prompt:placeholder) }
+                            }
+                            .accessibilityLabel(field.label)
+                            .accessibilityHint(hasSavedValue ? "Leave blank to keep the saved value." : "")
+                            .accessibilityIdentifier("field-" + field.key)
                         }
                     }
                 } footer: { Text("Pi sends conversations and tool results to the model provider you select.") } }
             } else {
+                if existing, let account = book.providers.presets.first(where:{ $0.id == draft.id }) {
+                    Section {
+                        NavigationLink(value:ProviderRoute.preset(account.id)) {
+                            Label(account.name + " account and credentials",systemImage:"person.crop.circle")
+                        }
+                    }
+                }
                 Section {
                     TextField("Provider name",text:$draft.name)
                     TextField("Provider ID",text:$draft.id).disabled(existing)
-                    TextField("Base URL",text:$draft.baseURL).keyboardType(.URL)
+                    TextField("Base URL",text:$draft.baseURL).keyboardType(.URL).accessibilityIdentifier("endpoint-base-url")
                     Picker("Protocol",selection:$draft.api) {
                         ForEach(Array(Set(["openai-completions","openai-responses","anthropic-messages",draft.api])).sorted(),id:\.self) { Text($0).tag($0) }
                     }

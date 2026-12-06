@@ -36,9 +36,13 @@ if [[ $family == iPad ]]; then
 fi
 mkdir -p "$state"
 mkdir -p "$state/prompts"
+mkdir -p "$state/extensions"
+cp Scripts/session-confirmation.js "$state/extensions/session-confirmation.js"
 echo 'Summarize this workspace.' > "$state/prompts/check-project.md"
 mount_fixture="$data/Documents/Mount fixture"
 mkdir -p "$mount_fixture"
+mkdir -p "$data/Documents/Local project"
+echo 'PocketPi attachment proof.' > "$data/Documents/Attach fixture.txt"
 python3 - <<'PY'
 import struct,zlib
 def chunk(kind,payload):
@@ -58,10 +62,15 @@ python3 - "$state" <<'PY'
 from pathlib import Path
 import json,sys
 state=Path(sys.argv[1])
-endpoint=json.loads((state/'models.json').read_bytes())['providers']['fixture']['baseUrl'].removesuffix('/v1')
+models=json.loads((state/'models.json').read_bytes())
+endpoint=models['providers']['fixture']['baseUrl'].removesuffix('/v1')
+(state/'test-package-registry').write_text(endpoint+'/\n')
+# A built-in provider with both an imported model and saved multi-field credentials.
+models['providers']['cloudflare-workers-ai']={'baseUrl':endpoint+'/v1','api':'openai-completions','models':[{'id':'fixture-import'}]}
+(state/'models.json').write_text(json.dumps(models))
 (state.parent/'WebSearch.json').write_text(json.dumps({'engine':'SearXNG','server':endpoint,'key':''}))
 PY
-echo '{"fixture":{"type":"api_key","key":"test-only"},"google":{"type":"api_key","key":"fixture-catalog-only"}}' > "$state/auth.json"
+echo '{"fixture":{"type":"api_key","key":"test-only"},"google":{"type":"api_key","key":"fixture-catalog-only"},"cloudflare-workers-ai":{"type":"api_key","key":"fixture-only","env":{"CLOUDFLARE_ACCOUNT_ID":"fixture-account"}}}' > "$state/auth.json"
 echo '{"defaultProvider":"fixture","defaultModel":"offline-test"}' > "$state/settings.json"
 cp Scripts/trace-start.mjs "$state/trace.mjs"
 launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")
@@ -111,6 +120,12 @@ if ! xcodebuild "${settings[@]}" -resultBundlePath "work/$family.xcresult" -para
 fi
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 test "$(cat "$data/Documents/Mount fixture/guest-proof.txt")" = 'Folder-mounted.'
+python3 - "$data/Documents/Attachments" <<'PY'
+from pathlib import Path
+import sys
+copies = list(Path(sys.argv[1]).glob('*/Attach fixture.txt'))
+assert len(copies) >= 2 and all(f.read_text() == 'PocketPi attachment proof.\n' for f in copies)
+PY
 if [[ $family == iPad ]]; then
   support="$data/Library/Application Support"
   test -f "$support/Linux-1.0.2-v3/meta.db" && test ! -e "$support/Linux-1.8.0-v1"

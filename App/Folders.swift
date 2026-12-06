@@ -3,7 +3,10 @@ import Foundation
 struct MountedFolder: Codable, Identifiable {
     let id: UUID
     var name: String
-    var bookmark: Data
+    var bookmark: Data?
+    var workspacePath: String?
+    var needsAccess = false
+    private enum CodingKeys: String, CodingKey { case id, name, bookmark, workspacePath }
     var point: String { "/mnt/" + id.uuidString.lowercased() }
 }
 
@@ -21,27 +24,45 @@ final class Folders {
         for index in entries.indices {
             do {
                 var stale = false
-                let url = try URL(resolvingBookmarkData: entries[index].bookmark, options: .withoutUI,
-                                  relativeTo: nil, bookmarkDataIsStale: &stale)
+                let url: URL
+                let root = Workspace().documents
+                if let path = entries[index].workspacePath {
+                    url = root.appendingPathComponent(path, isDirectory: true)
+                    guard Self.workspacePath(url, root: root) == path else { throw PocketError("This workspace folder moved.") }
+                } else if let saved = entries[index].bookmark {
+                    url = try URL(resolvingBookmarkData: saved, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &stale)
+                } else { throw PocketError("Select this folder again in Files.") }
                 try mount(entries[index], at: url)
-                if stale { entries[index].bookmark = try bookmark(url) }
-            } catch { missing.append(entries[index].name) }
+                if let path = Self.workspacePath(url, root: root) {
+                    entries[index].workspacePath = path
+                    entries[index].bookmark = nil
+                } else if stale, let renewed = try? bookmark(url) { entries[index].bookmark = renewed }
+            } catch {
+                entries[index].needsAccess = true
+                missing.append(entries[index].name)
+            }
         }
         if let id = UserDefaults.standard.string(forKey: "currentFolder").flatMap(UUID.init(uuidString:)), scopes[id] != nil { active = id }
         save()
         return missing
     }
 
-    func add(_ url: URL) throws {
+    func add(_ url: URL, renewing id: UUID? = nil) throws {
         let scoped = try beginAccess(url)
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        if let existing = scopes.first(where: { $0.value.url.standardizedFileURL == url.standardizedFileURL }) {
+        let canonical = url.resolvingSymlinksInPath().standardizedFileURL
+        if let existing = scopes.first(where: { $0.value.url.resolvingSymlinksInPath().standardizedFileURL == canonical }) {
+            if let id, existing.key != id { throw PocketError("That folder already has a mount. Choose the folder you want to reconnect.") }
             try select(existing.key)
             return
         }
-        let entry = MountedFolder(id: UUID(), name: url.lastPathComponent, bookmark: try bookmark(url))
+        let path = Self.workspacePath(url, root: Workspace().documents)
+        let index = entries.firstIndex { $0.id == id }
+        if let id, index == nil || scopes[id] != nil { throw PocketError("This mount has changed. Open Folders again.") }
+        let entry = MountedFolder(id: id ?? UUID(), name: url.lastPathComponent,
+                                  bookmark: path == nil ? try bookmark(url) : nil, workspacePath: path)
         try mount(entry, at: url)
-        entries.append(entry)
+        if let index { entries[index] = entry } else { entries.append(entry) }
         try select(entry.id)
     }
 
@@ -66,18 +87,28 @@ final class Folders {
     private func bookmark(_ url: URL) throws -> Data {
         try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
     }
+    static func workspacePath(_ url: URL, root: URL) -> String? {
+        let base = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let selected = url.resolvingSymlinksInPath().standardizedFileURL.path
+        if selected == base { return "" }
+        guard selected.hasPrefix(base + "/") else { return nil }
+        return String(selected.dropFirst(base.count + 1))
+    }
     private func beginAccess(_ url:URL) throws -> Bool {
         if url.startAccessingSecurityScopedResource() { return true }
         // Files can return an ordinary sandbox URL for our own Documents.
-        let documents = Workspace().documents.resolvingSymlinksInPath().standardizedFileURL.path
-        let selected = url.resolvingSymlinksInPath().standardizedFileURL.path
-        guard selected == documents || selected.hasPrefix(documents + "/") else {
+        guard Self.workspacePath(url, root: Workspace().documents) != nil else {
             throw PocketError("Select this folder again in Files to renew access.")
         }
         return false
     }
     private func mount(_ entry: MountedFolder, at url: URL) throws {
         let scoped = try beginAccess(url)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath:url.path, isDirectory:&isDirectory), isDirectory.boolValue else {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            throw PocketError("This folder is unavailable. Open it in Files and try again.")
+        }
         let status = pp_folder(url.path, entry.point)
         guard status == 0 else {
             if scoped { url.stopAccessingSecurityScopedResource() }
