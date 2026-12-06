@@ -590,6 +590,11 @@ final class PocketPiTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         launchChat(app)
+        let newChat = app.buttons["new-chat-toolbar"].firstMatch
+        let available = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true"),object:newChat)
+        XCTAssertEqual(XCTWaiter.wait(for:[available],timeout:90),.completed,app.debugDescription)
+        newChat.tap()
+        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout:60),app.debugDescription)
         selectTestModel(in:app)
         app.buttons["Conversation actions"].firstMatch.tap()
         app.buttons["Settings"].firstMatch.tap()
@@ -599,11 +604,11 @@ final class PocketPiTests: XCTestCase {
         if toggle.value as? String != "1" { flip(toggle,in:app) }
         app.navigationBars["Background activity"].buttons["Done"].tap()
         app.navigationBars["Settings"].buttons["Done"].tap()
-        let composer = app.descendants(matching:.any)["composer"].firstMatch
+        let composer = app.textViews["composer"].firstMatch
         composer.tap()
         composer.typeText("Run the background command.")
         app.buttons["Send message"].tap()
-        let row = app.descendants(matching:.any)["tool-bash"].firstMatch
+        let row = app.buttons["tool-bash"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:60),app.debugDescription)
         XCTAssertTrue(row.label.contains("Working.."),row.label)
         XCUIDevice.shared.press(.home)

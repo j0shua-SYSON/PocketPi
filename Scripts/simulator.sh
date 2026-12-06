@@ -130,7 +130,8 @@ for _ in {1..150}; do
   sleep 2
 done
 if ! grep -q 'PocketPi received Pi RPC state' "$log"; then diagnose; exit 1; fi
-if ! xcodebuild "${settings[@]}" -scheme PocketPi -resultBundlePath "work/$family.xcresult" -parallel-testing-enabled NO test-without-building; then
+if ! xcodebuild "${settings[@]}" -scheme PocketPi -resultBundlePath "work/$family.xcresult" \
+    -parallel-testing-enabled NO -test-timeouts-enabled YES test-without-building; then
   xcrun xcresulttool export attachments --path "work/$family.xcresult" --output-path "work/$family-screenshots" || true
   diagnose
   exit 1
