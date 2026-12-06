@@ -24,10 +24,12 @@ struct Workspace {
         }
         try ProviderLibrary(state:state).recover()
         let settings = PiSettingsFile(url:state.appendingPathComponent("settings.json"))
-        if PiSettingsFile.value("images.autoResize",in:try settings.read()) == nil {
-            // Photos from the composer are already encoded to the selected model's limits by ImageIO.
-            try settings.apply(["images.autoResize":false])
-        }
+        let saved = try settings.read()
+        var defaults = PiSettingsFile.Values()
+        // The composer already resizes and encodes photos to the selected model's limits.
+        if PiSettingsFile.value("images.autoResize",in:saved) == nil { defaults["images.autoResize"] = false }
+        if saved["npmCommand"] == nil { defaults["npmCommand"] = ["bun"] }
+        if !defaults.isEmpty { try settings.apply(defaults) }
         let bundledRoot = support.appendingPathComponent("Linux-1.8.0-v1")
         let previousRoot = support.appendingPathComponent("Linux-1.0.2-v3")
         let upgrading = !files.fileExists(atPath:bundledRoot.path) && files.fileExists(atPath:previousRoot.path)

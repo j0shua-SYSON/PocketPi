@@ -65,6 +65,7 @@ private struct ConversationView: View {
     @State private var showModels = false
     @State private var modelDetent = PresentationDetent.medium
     @State private var showSettings = false
+    @State private var showPackages = false
     @State private var followsTail = true
     @AppStorage("duringTurn") private var duringTurn = "steer"
     @State private var column: NavigationSplitViewColumn = .detail
@@ -151,6 +152,7 @@ private struct ConversationView: View {
         .onChange(of:destination) { if destination != .chat { writing = false } }
         .onChange(of:book.composerID) { writing = false }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
+        .sheet(isPresented:$showPackages) { NavigationStack { PackageGallery(book:book) } }
         .sheet(item:$photoRequest) { request in
             PhotoPicker { provider in
                 photoRequest = nil
@@ -338,6 +340,8 @@ private struct ConversationView: View {
         Menu {
             Button(shell ? "Message Pi" : "Shell command",systemImage:"terminal") { writing = false; shell.toggle() }
             Button("Models",systemImage:"cpu") { showModels = true }
+            Button("Packages",systemImage:"shippingbox") { showPackages = true }
+                .accessibilityIdentifier("package-gallery")
             Button("Settings",systemImage:"gearshape") { showSettings = true }
         } label: { Image(systemName:"ellipsis.circle") }.accessibilityLabel("Conversation actions")
     }

@@ -84,6 +84,10 @@ final class Notebook: ObservableObject {
     let providers = ProviderLibrary(state:Workspace().state)
     var settings:PiSettingsFile { PiSettingsFile(url:rpc.workspace.state.appendingPathComponent("settings.json")) }
     @Published var configuredProviders: [String] = []
+    @Published private(set) var installedPackages: [String] = []
+    @Published private(set) var packageOperation: String?
+    @Published private(set) var packageError: String?
+    var canManagePackages:Bool { canConfigure && !busy && !shellRunning && !changingSession && signingIn == nil && packageOperation == nil }
     let browser = PocketBrowser()
     @Published var folders: [MountedFolder] = []
     @Published var currentFolder: UUID?
@@ -161,7 +165,7 @@ final class Notebook: ObservableObject {
             let data = item["data"] as? [String:Any]
             let history = (data?["messages"] as? [[String:Any]])?.reduce(into:[Line]()) { Line.add($1,to:&$0) }
             DispatchQueue.main.async {
-                guard let self, self.signingIn == nil, self.currentFolder == folder else { return }
+                guard let self, self.signingIn == nil, self.packageOperation == nil, self.currentFolder == folder else { return }
                 self.receive(item,history:history)
             }
         }
@@ -265,6 +269,43 @@ final class Notebook: ObservableObject {
     }
     func refreshProviders() {
         do { configuredProviders = try providers.configured() } catch { problem = error.localizedDescription }
+        refreshPackages()
+    }
+    func refreshPackages() {
+        do {
+            let sources = (try settings.read()["packages"] as? [Any] ?? []).compactMap { entry -> String? in
+                if let source = entry as? String { return source }
+                return (entry as? [String:Any])?["source"] as? String
+            }
+            installedPackages = Array(Set(sources)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        } catch { packageError = error.localizedDescription }
+    }
+    func clearPackageError() { packageError = nil }
+    func installPackage(_ item:GalleryPackage) {
+        guard GalleryPackage.valid(name:item.id,version:item.version) else { packageError = "The registry returned an invalid package name or version."; return }
+        changePackage(item.source,install:true)
+    }
+    func removePackage(_ source:String) {
+        guard installedPackages.contains(source), !source.hasPrefix("-"), !source.utf8.contains(0) else {
+            packageError = "The package source could not be removed."
+            return
+        }
+        changePackage(source,install:false)
+    }
+    private func changePackage(_ source:String,install:Bool) {
+        guard canManagePackages else { packageError = "Wait for Pi to finish its current work."; return }
+        packageError = nil
+        packageOperation = source
+        ready = false
+        canConfigure = false
+        resetModelState()
+        status = install ? "Installing package…" : "Removing package…"
+        rpc.changePackage(source,install:install,session:sessionPath,folder:currentFolder) { [weak self] result in
+            guard let self else { return }
+            self.packageOperation = nil
+            self.refreshPackages()
+            if case .failure(let error) = result { self.packageError = error.localizedDescription }
+        }
     }
     func startSignIn(_ preset:ProviderPreset) throws -> ProviderSignIn {
         guard preset.oauth != nil, canConfigure, !busy, !shellRunning, !changingSession, signingIn == nil else { throw PocketError("Wait for Pi to finish its current work.") }

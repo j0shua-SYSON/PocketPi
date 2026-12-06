@@ -54,9 +54,11 @@ export async function startFixture() {
       const published = "2026-01-01T00:00:00.000Z";
       if (address.pathname === "/-/v1/search") {
         const terms = (address.searchParams.get("text") ?? "").toLowerCase().replace(/keywords?:pi-package/g,"").trim();
-        const matches = Number(address.searchParams.get("from") ?? 0) === 0 &&
-          terms.split(/\s+/).every(term=>[galleryPackage.name,galleryPackage.description,"pi-package"].join(" ").toLowerCase().includes(term));
-        const objects = matches ? [{package:{...galleryPackage,date:published,links:{npm:"https://www.npmjs.com/package/"+galleryPackage.name}},score:{final:1}}] : [];
+        const candidates = terms.includes("malformed-release") ? [{...galleryPackage,name:"pocketpi-fixture-malformed-release",version:"1.2.3@invalid"}] : [galleryPackage];
+        const matches = candidates.filter(item=>terms.split(/\s+/).every(term=>[item.name,item.description,"pi-package"].join(" ").toLowerCase().includes(term)));
+        const objects = Number(address.searchParams.get("from") ?? 0) > 0 ? [] : matches.map(item=>({
+          package:{...item,date:published,links:{npm:"https://www.npmjs.com/package/"+item.name}},score:{final:1}
+        }));
         res.writeHead(200,{"Content-Type":"application/json"});
         res.end(JSON.stringify({objects,total:objects.length,time:published}));
         return;

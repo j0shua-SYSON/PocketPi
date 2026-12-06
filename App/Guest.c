@@ -103,7 +103,9 @@ static int install_pipe(int source, int slot) {
     return f_install(fd, 0) == slot ? 0 : _EBADF;
 }
 
-int pp_start(int input, int output, int error, const char *cwd, int login, const char *session) {
+enum launch_mode { AGENT, LOGIN, INSTALL_PACKAGE, REMOVE_PACKAGE };
+
+static int start_process(int input, int output, int error, const char *cwd, enum launch_mode mode, const char *argument) {
     if (!init_task) return _EINVAL;
     current = init_task;
     int err = become_new_init_child();
@@ -128,12 +130,25 @@ int pp_start(int input, int output, int error, const char *cwd, int login, const
             "2>/state/guest-stderr.log\0pocketpi\0";
     }
 #endif
-    if (login) arguments = "sh\0-c\0cd \"$1\" && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs /opt/pi/browser/login.mjs\0pocketpi\0";
+    if (mode == LOGIN) arguments = "sh\0-c\0cd \"$1\" && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs /opt/pi/browser/login.mjs\0pocketpi\0";
+    if (mode == INSTALL_PACKAGE || mode == REMOVE_PACKAGE) {
+        arguments = "sh\0-c\0cd \"$1\" && shift && "
+#if DEBUG && TARGET_OS_SIMULATOR
+            "if [ -f /state/test-package-registry ]; then "
+            "read -r NPM_CONFIG_REGISTRY < /state/test-package-registry; export NPM_CONFIG_REGISTRY; fi && "
+#endif
+            "exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs "
+            "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js \"$@\"\0pocketpi\0";
+    }
     size_t prefix = 0;
     for (int i = 0; i < 4; i++) prefix += strlen(arguments + prefix) + 1;
     char launch_args[4096];
-    const char *tail[] = {cwd, session[0] ? "--session" : "--continue", session};
-    int tail_count = login ? 1 : (session[0] ? 3 : 2);
+    const char *tail[] = {cwd, argument[0] ? "--session" : "--continue", argument};
+    int tail_count = mode == LOGIN ? 1 : (argument[0] ? 3 : 2);
+    if (mode == INSTALL_PACKAGE || mode == REMOVE_PACKAGE) {
+        tail[1] = mode == INSTALL_PACKAGE ? "install" : "remove";
+        tail_count = 3;
+    }
     memcpy(launch_args, arguments, prefix);
     size_t used = prefix;
     for (int i=0; i<tail_count && !err; i++) {
@@ -148,6 +163,14 @@ int pp_start(int input, int output, int error, const char *cwd, int login, const
     if (err < 0) task_discard_unstarted(child);
     current = NULL;
     return err < 0 ? err : pid;
+}
+
+int pp_start(int input, int output, int error, const char *cwd, int login, const char *session) {
+    return start_process(input, output, error, cwd, login ? LOGIN : AGENT, session);
+}
+
+int pp_package(int input, int output, int install, const char *source) {
+    return start_process(input, output, output, "/workspace", install ? INSTALL_PACKAGE : REMOVE_PACKAGE, source);
 }
 
 int pp_wait(int pid) {

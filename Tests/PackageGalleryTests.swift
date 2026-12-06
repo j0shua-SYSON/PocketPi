@@ -1,0 +1,54 @@
+import XCTest
+
+final class PackageGalleryTests: XCTestCase {
+    private func openGallery(_ app:XCUIApplication) {
+        let menu = app.buttons["Conversation actions"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout:25),app.debugDescription)
+        menu.tap()
+        app.buttons["package-gallery"].firstMatch.tap()
+    }
+
+    private func waitUntilReady(_ button:XCUIElement, in app:XCUIApplication) {
+        let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true"),object:button)
+        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:190),.completed,app.debugDescription)
+    }
+
+    func testDiscoverInstallAndRemovePromptPackage() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let name = "pocketpi-fixture-package"
+        let source = "npm:" + name + "@1.2.3"
+        app.launch()
+        openGallery(app)
+        let search = app.searchFields.firstMatch
+        if !search.isHittable, app.buttons["Search"].firstMatch.isHittable { app.buttons["Search"].firstMatch.tap() }
+        XCTAssertTrue(search.waitForExistence(timeout:8),app.debugDescription)
+        search.tap()
+        search.typeText(name)
+        let result = app.buttons["gallery-package-" + name].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout:25),app.debugDescription)
+        result.tap()
+        XCTAssertTrue(app.staticTexts[source].firstMatch.waitForExistence(timeout:8),app.debugDescription)
+        let install = app.buttons["gallery-install"].firstMatch
+        waitUntilReady(install,in:app)
+        install.tap()
+        waitUntilReady(app.buttons["gallery-remove"].firstMatch,in:app)
+        app.navigationBars.buttons["Packages"].firstMatch.tap()
+        app.navigationBars.buttons["Done"].firstMatch.tap()
+
+        app.buttons["Add to message"].firstMatch.tap()
+        app.buttons["Skills and commands"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["pi-command-package-proof"].firstMatch.waitForExistence(timeout:90),app.debugDescription)
+        app.navigationBars.buttons["Done"].firstMatch.tap()
+
+        openGallery(app)
+        app.segmentedControls.buttons["Installed"].firstMatch.tap()
+        let installed = app.buttons["installed-package-" + source].firstMatch
+        XCTAssertTrue(installed.waitForExistence(timeout:8),app.debugDescription)
+        installed.tap()
+        app.buttons["gallery-remove"].firstMatch.tap()
+        app.buttons["Remove"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Packages"].firstMatch.waitForExistence(timeout:190),app.debugDescription)
+        XCTAssertFalse(installed.exists,app.debugDescription)
+    }
+}

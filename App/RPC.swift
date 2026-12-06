@@ -79,6 +79,35 @@ final class RPC {
         }
     }
 
+    // Stop the interactive Pi process before its CLI updates the same settings.
+    // Both the CLI and the subsequently resumed session use the same /state mount.
+    func changePackage(_ source:String, install:Bool, session:String?, folder:UUID?, completion:@escaping (Result<Void,Error>) -> Void) {
+        reload(continuing:session,in:folder) {
+            let result = Result {
+                let input = try FileHandle(forReadingFrom:URL(fileURLWithPath:"/dev/null"))
+                defer { try? input.close() }
+                let output = Pipe()
+                let pid = pp_package(input.fileDescriptor,output.fileHandleForWriting.fileDescriptor,install ? 1 : 0,source)
+                try? output.fileHandleForWriting.close()
+                defer { try? output.fileHandleForReading.close() }
+                guard pid > 0 else { throw PocketError("Pi could not start its package manager (\(pid)).") }
+                var tail = Data()
+                while true {
+                    let chunk = output.fileHandleForReading.availableData
+                    if chunk.isEmpty { break }
+                    tail.append(chunk)
+                    if tail.count > 2048 { tail = Data(tail.suffix(2048)) }
+                }
+                let status = pp_wait(pid)
+                guard status == 0 else {
+                    let message = String(decoding:tail,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
+                    throw PocketError(message.isEmpty ? "Pi’s package command exited with status \(status)." : message)
+                }
+            }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
     private func startIfConfigured() {
         guard !running else { return }
         let login = queuedLogin

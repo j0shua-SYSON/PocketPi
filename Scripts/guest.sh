@@ -38,6 +38,7 @@ cp Browser/{pi,commands}.mjs work/guest/opt/pi/browser/
 cp AppSupport/login.mjs work/guest/opt/pi/browser/
 node Scripts/test-login.mjs
 "$bun" Scripts/test-login.mjs
+"$bun" Scripts/test-packages.mjs
 mkdir -p work/NativeTools
 cp work/guest/opt/pi/browser/{pi,commands,server,login}.mjs work/NativeTools/
 node Scripts/test-browser.mjs "$bun"

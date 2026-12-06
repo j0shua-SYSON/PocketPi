@@ -22,6 +22,7 @@ macOS also inspects the executable’s signed App ID, and Windows can do the sam
 | Use a browser | Open **Browser**, or ask Pi to open and interact with a page. You share the same tab. |
 | Run a shell command | Choose **Shell command** in the chat menu. Tap code or tool output to expand and copy it. |
 | Use a skill or command | Choose **+ → Skills and commands** to see what Pi has loaded. |
+| Install Pi packages | Open the chat menu **→ Packages**. Search the gallery, review a package and tap **Install**. Pi loads its resources on-device. Open **Installed** to remove it. |
 
 Open **Settings** from the chat menu or sidebar to adjust message queues, context summaries, retries, images and web search. **Manage providers** lets you edit or remove connections and import a Pi `models.json` file. Imports keep older models available.
 
