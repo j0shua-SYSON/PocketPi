@@ -72,6 +72,8 @@ state=Path(sys.argv[1])
 models=json.loads((state/'models.json').read_bytes())
 endpoint=models['providers']['fixture']['baseUrl'].removesuffix('/v1')
 (state/'test-package-registry').write_text(endpoint+'/\n')
+# Exercise Google's real model catalog while keeping simulator model calls on loopback.
+models['providers']['google']={'baseUrl':endpoint}
 # A built-in provider with both an imported model and saved multi-field credentials.
 models['providers']['cloudflare-workers-ai']={'baseUrl':endpoint+'/v1','api':'openai-completions','models':[{'id':'fixture-import'}]}
 (state/'models.json').write_text(json.dumps(models))
@@ -125,8 +127,16 @@ if ! xcodebuild "${settings[@]}" -scheme PocketPi -resultBundlePath "work/$famil
   diagnose
   exit 1
 fi
+xcrun xcresulttool export attachments --path "work/$family.xcresult" --output-path "work/$family-screenshots"
 data=$(xcrun simctl get_app_container "$device" "$bundle" data)
-test "$(cat "$mount_fixture/guest-proof.txt")" = 'Folder-mounted.'
+fixture_data=$(xcrun simctl get_app_container "$device" "$fixture_bundle" data)
+if [[ ! -f "$fixture_data/Documents/guest-proof.txt" ]]; then
+  echo "Verification could not find the guest write in the fixture's current Documents directory."
+  ls -ldi "$mount_fixture" "$fixture_data/Documents" || true
+  ls -la "$fixture_data/Documents" || true
+  find "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Containers" -name guest-proof.txt -print || true
+fi
+test "$(cat "$fixture_data/Documents/guest-proof.txt")" = 'Folder-mounted.'
 test "$(cat "$data/Documents/Clipboard project/proof.txt")" = 'Folder copy proof.'
 python3 - "$data/Documents/Attachments" <<'PY'
 from pathlib import Path
@@ -149,5 +159,4 @@ settings=json.loads((state/'settings.json').read_bytes())
 assert settings['retry']['enabled'] is False
 assert settings['images']['autoResize'] is False
 PY
-xcrun xcresulttool export attachments --path "work/$family.xcresult" --output-path "work/$family-screenshots"
 xcrun simctl shutdown "$device"

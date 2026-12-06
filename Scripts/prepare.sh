@@ -17,6 +17,11 @@ if [[ ! -d work/swiftterm/.git ]]; then
 fi
 [[ $(git -C work/swiftterm rev-parse HEAD) == "$swiftterm_revision" ]]
 caret_patch="$PWD/AppSupport/swiftterm-reduce-motion.patch"
+caret_source=Sources/SwiftTerm/iOS/iOSCaretView.swift
+# Upgrade the previous PocketPi caret patch in an existing dependency checkout.
+if [[ $(git -C work/swiftterm hash-object "$caret_source") == 461d357bb3a2a16c3ddd282c2adae171d43f1c7b ]]; then
+  git -C work/swiftterm restore --source=HEAD --worktree -- "$caret_source"
+fi
 if git -C work/swiftterm apply --check "$caret_patch" 2>/dev/null; then
   git -C work/swiftterm apply "$caret_patch"
 else

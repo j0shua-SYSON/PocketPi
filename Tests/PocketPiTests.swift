@@ -25,13 +25,29 @@ final class PocketPiTests: XCTestCase {
     }
     private func filesItem(_ name:String,in app:XCUIApplication,timeout:TimeInterval = 12) -> XCUIElement? {
         let query = app.cells.matching(NSPredicate(format:"label BEGINSWITH[c] %@",name))
-        var match: XCUIElement?
-        let visible = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-            match = query.allElementsBoundByIndex.first { $0.isHittable }
-            return match != nil
-        },object:app)
-        _ = XCTWaiter.wait(for:[visible],timeout:timeout)
-        return match
+        let first = query.firstMatch
+        guard first.waitForExistence(timeout:timeout) else { return nil }
+        if first.isHittable { return first }
+        return query.allElementsBoundByIndex.first { $0.isHittable }
+    }
+    private func openFilesContainer(_ name:String,in app:XCUIApplication) throws {
+        let nav = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
+        if nav.buttons[name + ", Actions Menu"].firstMatch.isHittable { return }
+        var container = filesItem(name,in:app,timeout:2)
+        if container == nil {
+            let phoneBack = nav.buttons["BackButton"].firstMatch
+            let historyBack = app.buttons["DOC.navBarButton.backInHistory"].firstMatch
+            if phoneBack.isHittable { phoneBack.tap() }
+            else if historyBack.isHittable { historyBack.tap() }
+            container = filesItem(name,in:app,timeout:3)
+        }
+        if container == nil {
+            let browse = app.buttons["Browse"].firstMatch
+            if browse.isHittable { browse.tap() }
+            try XCTUnwrap(filesItem("On My i",in:app),app.debugDescription).tap()
+            container = filesItem(name,in:app)
+        }
+        try XCTUnwrap(container,app.debugDescription).tap()
     }
     private func terminal(in app:XCUIApplication) -> XCUIElement {
         app.buttons["Terminal"].firstMatch.tap()
@@ -605,6 +621,7 @@ final class PocketPiTests: XCTestCase {
             app.buttons["File"].firstMatch.tap()
             if external {
                 app.buttons["Browse in Files"].firstMatch.tap()
+                if filesItem("Attach fixture",in:app,timeout:3) == nil { try openFilesContainer("PocketPi",in:app) }
                 try XCTUnwrap(filesItem("Attach fixture",in:app),app.debugDescription).tap()
                 let open = app.buttons["Open"].firstMatch
                 if open.exists && open.isHittable && open.isEnabled { open.tap() }
@@ -635,21 +652,7 @@ final class PocketPiTests: XCTestCase {
         mount.tap()
         app.buttons["Browse in Files"].firstMatch.tap()
         capture(app,"Files folder picker")
-        var fixture = filesItem("Provider fixture",in:app,timeout:3)
-        if fixture == nil {
-            let phoneBack = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"].buttons["BackButton"].firstMatch
-            let historyBack = app.buttons["DOC.navBarButton.backInHistory"].firstMatch
-            if phoneBack.isHittable { phoneBack.tap() }
-            else if historyBack.isHittable { historyBack.tap() }
-            fixture = filesItem("Provider fixture",in:app,timeout:4)
-        }
-        if fixture == nil {
-            let browse = app.buttons["Browse"].firstMatch
-            if browse.isHittable { browse.tap() }
-            try XCTUnwrap(filesItem("On My i",in:app),app.debugDescription).tap()
-            fixture = filesItem("Provider fixture",in:app)
-        }
-        try XCTUnwrap(fixture,app.debugDescription).tap()
+        try openFilesContainer("Provider fixture",in:app)
         let open = app.buttons["Open"].firstMatch
         let canOpen = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND hittable == true AND enabled == true"),object:open)
         XCTAssertEqual(XCTWaiter.wait(for:[canOpen],timeout:10),.completed,app.debugDescription)
@@ -661,6 +664,10 @@ final class PocketPiTests: XCTestCase {
         shell.typeText("fd -j 1 -d 1 -t f source.txt | xargs rg -j 1 --no-filename Folder > guest-proof.txt && cat guest-proof.txt\n")
         expectTerminal("Folder-mounted.",on:shell,in:app)
         capture(app,"Mounted workspace")
+        let owner = XCUIApplication(bundleIdentifier:"com.j0shua.PocketPi.FilesFixture")
+        owner.activate()
+        owner.buttons["Read guest file"].tap()
+        XCTAssertEqual(owner.staticTexts["guest-file-content"].firstMatch.label,"Folder-mounted.",owner.debugDescription)
         app.launch()
         app.buttons["Folders"].firstMatch.tap()
         XCTAssertTrue(mounted.waitForExistence(timeout:90),app.debugDescription)
