@@ -50,6 +50,7 @@ private struct ConversationView: View {
         let bytes:Int
     }
     @ObservedObject var book: Notebook
+    @StateObject private var terminals = WindowTerminals()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -146,6 +147,7 @@ private struct ConversationView: View {
         .onChange(of:showModels) { _,visible in if !visible { modelDetent = .medium } }
         .onChange(of:destination) { if destination != .chat { writing = false } }
         .onChange(of:book.composerID) { writing = false }
+        .onChange(of:book.folders.map(\.id)) { _,folders in terminals.keepFolders(Set(folders)) }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
         .sheet(isPresented:$showPackages) { NavigationStack { PackageGallery(book:book) } }
         .sheet(item:$photoRequest) { request in
@@ -204,7 +206,9 @@ private struct ConversationView: View {
         } message: { Text(shortRequest?.message ?? book.problem ?? "") }
     }
     private var terminal: some View {
-        TerminalScreen(session:book.terminalSession(), visible:destination == .terminal, workspaceReady:book.workspaceReady)
+        TerminalScreen(session:terminals.session(in:book.currentFolder,rpc:book.rpc),visible:destination == .terminal,
+                       workspaceReady:book.workspaceReady,failure:book.runtimeFailure,retry:book.retryRuntime)
+            .id(book.currentFolder)
             .id(book.currentFolder)
     }
     private var sidebar: some View {

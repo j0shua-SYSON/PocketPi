@@ -16,6 +16,12 @@ if [[ ! -d work/swiftterm/.git ]]; then
   git -C work/swiftterm checkout -q --detach FETCH_HEAD
 fi
 [[ $(git -C work/swiftterm rev-parse HEAD) == "$swiftterm_revision" ]]
+caret_patch="$PWD/AppSupport/swiftterm-reduce-motion.patch"
+if git -C work/swiftterm apply --check "$caret_patch" 2>/dev/null; then
+  git -C work/swiftterm apply "$caret_patch"
+else
+  git -C work/swiftterm apply --reverse --check "$caret_patch"
+fi
 cp work/swiftterm/LICENSE work/resources/SwiftTerm-LICENSE.txt
 python3 -m venv work/venv
 work/venv/bin/pip install --disable-pip-version-check meson==1.7.2 ninja==1.11.1.4

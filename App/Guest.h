@@ -13,4 +13,5 @@ int pp_pty_input(struct pp_pty *handle, const unsigned char *bytes, int count);
 void pp_pty_resize(struct pp_pty *handle, int columns, int rows);
 int pp_pty_status(struct pp_pty *handle, int *status);
 void pp_pty_release(struct pp_pty *handle);
+void pp_pty_end(struct pp_pty *handle, int force);
 #endif

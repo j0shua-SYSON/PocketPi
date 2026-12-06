@@ -81,13 +81,6 @@ final class Notebook: ObservableObject {
     @Published var status = "Starting Pi…"
     let rpc = RPC()
     @Published private(set) var workspaceReady = false
-    private var terminals: [UUID?:PocketTerminalSession] = [:]
-    func terminalSession() -> PocketTerminalSession {
-        if let existing = terminals[currentFolder] { return existing }
-        let session = PocketTerminalSession(rpc:rpc,folder:currentFolder)
-        terminals[currentFolder] = session
-        return session
-    }
     let providers = ProviderLibrary(state:Workspace().state)
     var settings:PiSettingsFile { PiSettingsFile(url:rpc.workspace.state.appendingPathComponent("settings.json")) }
     @Published var configuredProviders: [String] = []

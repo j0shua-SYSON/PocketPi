@@ -4,6 +4,20 @@ import SwiftUI
 import SwiftTerm
 
 @MainActor
+final class WindowTerminals:ObservableObject {
+    private var sessions:[UUID?:PocketTerminalSession] = [:]
+    func session(in folder:UUID?,rpc:RPC) -> PocketTerminalSession {
+        if let session = sessions[folder] { return session }
+        let session = PocketTerminalSession(rpc:rpc,folder:folder)
+        sessions[folder] = session
+        return session
+    }
+    func keepFolders(_ mounted:Set<UUID>) {
+        sessions = sessions.filter { $0.key.map(mounted.contains) ?? true }
+    }
+}
+
+@MainActor
 final class PocketTerminalSession: ObservableObject {
     enum Phase: Equatable { case idle, starting, running, stopped(String) }
     @Published private(set) var phase = Phase.idle
@@ -14,11 +28,12 @@ final class PocketTerminalSession: ObservableObject {
     private var connection:TerminalConnection?
 
     init(rpc:RPC,folder:UUID?) { self.rpc = rpc; self.folder = folder }
+    deinit { connection?.end() }
     func start() {
         guard phase != .starting && phase != .running else { return }
+        if case .stopped = phase { display.resetToInitialState() }
         phase = .starting
-        rpc.startTerminal(in:folder,columns:columns,rows:rows) { [weak self] result in
-            guard let self else { return }
+        rpc.startTerminal(in:folder,columns:columns,rows:rows) { result in
             switch result {
             case .failure(let error): self.phase = .stopped(error.localizedDescription)
             case .success(let (handle,reader)):
@@ -50,6 +65,7 @@ private final class TerminalConnection {
     private var handle:OpaquePointer?
     private var pending = Data()
     private var writing = false
+    private var closing = false
     private var timer:DispatchSourceTimer?
     init(handle:OpaquePointer) { self.handle = handle }
 
@@ -76,6 +92,7 @@ private final class TerminalConnection {
                 var status:Int32 = 0
                 let ended = pp_pty_status(handle,&status)
                 guard ended != 0 else { return }
+                if self.closing { pp_pty_end(handle,1) }
                 self.handle = nil
                 self.pending.removeAll()
                 timer.cancel()
@@ -90,10 +107,21 @@ private final class TerminalConnection {
     func resize(columns:Int,rows:Int) {
         queue.async { if let handle = self.handle { pp_pty_resize(handle,Int32(columns),Int32(rows)) } }
     }
+    func end() {
+        queue.async {
+            guard !self.closing, let handle = self.handle else { return }
+            self.closing = true
+            self.pending.removeAll()
+            pp_pty_end(handle,0)
+            self.queue.asyncAfter(deadline:.now()+2) {
+                if let handle = self.handle { pp_pty_end(handle,1) }
+            }
+        }
+    }
     func send(_ bytes:[UInt8]) {
         guard !bytes.isEmpty else { return }
         queue.async {
-            guard self.handle != nil else { return }
+            guard !self.closing, self.handle != nil else { return }
             self.pending.append(contentsOf:bytes)
             if !self.writing { self.writing = true; self.drainInput() }
         }

@@ -5,6 +5,8 @@ struct TerminalScreen: View {
     @ObservedObject var session:PocketTerminalSession
     let visible:Bool
     let workspaceReady:Bool
+    let failure:Notebook.RuntimeFailure?
+    let retry:() -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -17,11 +19,19 @@ struct TerminalScreen: View {
                     Button("Start shell") { session.start() }
                 }.padding(.horizontal).padding(.vertical,6)
             }
-            TerminalSurface(session:session,visible:visible,reduceMotion:reduceMotion,textSize:textSize)
+            TerminalSurface(session:session,acceptsInput:visible && session.phase == .running,reduceMotion:reduceMotion,textSize:textSize)
                 .padding(.horizontal,5)
         }
         .overlay {
-            if session.phase == .idle || session.phase == .starting { ProgressView("Opening terminal…") }
+            if !workspaceReady, let failure {
+                ContentUnavailableView {
+                    Label("Workspace unavailable",systemImage:"terminal")
+                } description: {
+                    Text(failure.message)
+                } actions: {
+                    if failure.canRetry { Button("Retry",action:retry) }
+                }
+            } else if session.phase == .idle || session.phase == .starting { ProgressView("Opening terminal…") }
         }
         .task(id:visible && workspaceReady) {
             if visible && workspaceReady && session.phase == .idle { session.start() }
@@ -31,7 +41,7 @@ struct TerminalScreen: View {
 
 private struct TerminalSurface:UIViewRepresentable {
     let session:PocketTerminalSession
-    let visible:Bool
+    let acceptsInput:Bool
     let reduceMotion:Bool
     let textSize:DynamicTypeSize
     func makeUIView(context:Context) -> PocketTerminalDisplay { session.display }
@@ -42,7 +52,8 @@ private struct TerminalSurface:UIViewRepresentable {
             view.reduceMotionEnabled = reduceMotion
             view.setCursorStyle(reduceMotion ? .steadyBlock : .blinkBlock)
         }
-        if !visible && view.isFirstResponder { view.resignFirstResponder() }
+        view.acceptsInput = acceptsInput
+        if !acceptsInput && view.isFirstResponder { view.resignFirstResponder() }
     }
     static func dismantleUIView(_ view:PocketTerminalDisplay, coordinator:()) { view.resignFirstResponder() }
 }
@@ -50,6 +61,13 @@ private struct TerminalSurface:UIViewRepresentable {
 final class PocketTerminalDisplay:TerminalView, TerminalViewDelegate {
     private weak var session:PocketTerminalSession?
     var reduceMotionEnabled:Bool?
+    var acceptsInput = false
+    override var canBecomeFirstResponder:Bool { acceptsInput && super.canBecomeFirstResponder }
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { controlModifier = false }
+        return resigned
+    }
     init(session:PocketTerminalSession) {
         self.session = session
         super.init(frame:CGRect(x:0,y:0,width:360,height:420),font:.monospacedSystemFont(ofSize:15,weight:.regular))
@@ -135,6 +153,15 @@ private final class TerminalKeys:UIInputView {
     }
     private func press(_ name:String) {
         guard let display else { return }
+        if display.controlModifier && name != "Ctrl" {
+            let directions = ["↑":"A","↓":"B","→":"C","←":"D"]
+            if let end = directions[name] {
+                display.controlModifier = false
+                display.send(data:Array(("\u{1b}[1;5" + end).utf8)[...])
+                return
+            }
+            if name == "Esc" || name == "Tab" { display.controlModifier = false }
+        }
         switch name {
         case "Ctrl": display.controlModifier.toggle(); updateControl()
         case "Esc": display.send(data:[0x1b][...])

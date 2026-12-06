@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <dispatch/dispatch.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include "kernel/calls.h"
@@ -20,6 +21,47 @@
 extern int do_wait(int, pid_t_, struct siginfo_ *, struct rusage_ *, int);
 extern const char *uname_hostname_override;
 static struct task *init_task;
+static dispatch_source_t orphan_exits;
+static unsigned owners[MAX_PID + 1]; // protected by the guest's pids_lock
+
+// Pi, the package manager and each terminal collect their own exit codes.
+// PID 1 must still reap background jobs that outlive their original parents.
+static void collect_orphans(void *context) {
+    (void) context;
+    current = init_task;
+    for (;;) {
+        pid_t_ pid = 0;
+        lock(&pids_lock);
+        struct task *child;
+        list_for_each_entry(&init_task->children, child, siblings) {
+            if (child->zombie && task_is_leader(child) && !owners[child->pid]) { pid = child->pid; break; }
+        }
+        unlock(&pids_lock);
+        if (!pid) break;
+        struct siginfo_ info = {0};
+        if (do_wait(1, pid, &info, NULL, 4 | 1) < 0 || !info.child.pid) break;
+    }
+    current = NULL;
+}
+static void child_exited(struct task *task, int status) {
+    (void)task; (void)status;
+    dispatch_source_merge_data(orphan_exits, 1);
+}
+static void forget_child(int pid) {
+    lock(&pids_lock);
+    if (owners[pid]) owners[pid]--;
+    unlock(&pids_lock);
+    dispatch_source_merge_data(orphan_exits, 1);
+}
+static int start_owned_child(struct task *child) {
+    int pid = child->pid;
+    lock(&pids_lock);
+    owners[pid]++;
+    unlock(&pids_lock);
+    int err = task_start(child);
+    if (err) forget_child(pid);
+    return err;
+}
 
 int pp_import(const char *archive, const char *destination, char *message, int size) {
     struct fakefsify_error error = {0};
@@ -74,7 +116,15 @@ int pp_boot(const char *root, const char *workspace, const char *state, const ch
         if (!err && modules[0]) err = do_mount(&realfs, modules, "/opt/pi/node_modules", "", MS_READONLY_);
         if (!err) err = do_mount(&realfs, tools, "/opt/pi/browser", "", MS_READONLY_);
     }
-    if (!err) { configure_dns(); init_task = current; }
+    if (!err) {
+        configure_dns();
+        init_task = current;
+        dispatch_queue_t queue = dispatch_queue_create("PocketPi.Guest.Orphans", DISPATCH_QUEUE_SERIAL);
+        orphan_exits = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_ADD, 0, 0, queue);
+        dispatch_source_set_event_handler_f(orphan_exits, collect_orphans);
+        dispatch_resume(orphan_exits);
+        exit_hook = child_exited;
+    }
     current = NULL;
     return err;
 }
@@ -166,7 +216,7 @@ static int start_process(int input, int output, int error, const char *cwd, enum
     }
     launch_args[used] = 0;
     if (!err) err = do_execve("/bin/sh", 4 + tail_count, launch_args, env);
-    if (!err) err = task_start(child);
+    if (!err) err = start_owned_child(child);
     if (err < 0) task_discard_unstarted(child);
     current = NULL;
     return err < 0 ? err : pid;
@@ -185,6 +235,7 @@ int pp_wait(int pid) {
     struct siginfo_ info = {0};
     int err;
     do { err = do_wait(1, pid, &info, NULL, 4); } while (err == _EINTR);
+    forget_child(pid);
     current = NULL;
     return err < 0 ? err : info.child.status;
 }
@@ -260,7 +311,14 @@ int pp_pty_start(const char *cwd, int columns, int rows, struct pp_pty **out, in
     pp_pty_resize(handle, columns, rows);
     char path[64];
     snprintf(path, sizeof(path), "/dev/pts/%d", tty->num);
-    err = create_stdio(path, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
+    struct fd *slave = generic_open(path, O_RDWR_, 0);
+    if (IS_ERR(slave)) { err = (int)PTR_ERR(slave); goto discard; }
+    if (!S_ISCHR(slave->type)) { fd_close(slave); err = _ENOTTY; goto discard; }
+    for (int slot = 0; slot < 3; slot++) {
+        current->files->files[slot] = fd_retain(slave);
+        current->files->generation[slot]++;
+    }
+    fd_close(slave);
     static const char shell[] = "sh\0-c\0cd \"$1\" && exec /bin/sh -i\0pocketpi\0";
     static const char environment[] = "TERM=xterm-256color\0HOME=/root\0LANG=C.UTF-8\0"
         "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0PI_CODING_AGENT_DIR=/state\0"
@@ -275,7 +333,7 @@ int pp_pty_start(const char *cwd, int columns, int rows, struct pp_pty **out, in
         argv[sizeof(shell) - 1 + size] = 0;
         err = do_execve("/bin/sh", 5, argv, environment);
     }
-    if (!err) err = task_start(child);
+    if (!err) err = start_owned_child(child);
     if (!err) {
         *out = handle;
         *reader = sockets[0];
@@ -294,8 +352,48 @@ fail:
 
 int pp_pty_input(struct pp_pty *handle, const unsigned char *bytes, int count) {
     if (count <= 0) return 0;
-    ssize_t n = tty_input(handle->tty, (const char *)bytes, (size_t)count, false);
+    struct tty *tty = handle->tty;
+    lock(&tty->lock);
+    if (tty->termios.lflags & ICANON_) {
+        int room = (int)sizeof(tty->buf) - (int)tty->bufsize - 1;
+        if (room > 0) {
+            if (count > room) count = room;
+        } else if (memchr(tty->buf_flag, true, tty->bufsize)) {
+            // A completed line is available. Let the program consume it before accepting more.
+            unlock(&tty->lock);
+            return 0;
+        } else {
+            // Reserve the final byte for the delimiter, as Linux does for canonical lines.
+            // Erase, kill and signal characters must still reach the line discipline.
+            unsigned char *cc = tty->termios.cc;
+            int skip = 0;
+            while (skip < count) {
+                unsigned char ch = bytes[skip];
+                if (ch == '\r' || ch == '\n' || (ch && (ch == cc[VEOF_] || ch == cc[VEOL_] ||
+                    ch == cc[VERASE_] || ch == cc[VKILL_] || ((tty->termios.lflags & ISIG_) &&
+                    (ch == cc[VINTR_] || ch == cc[VSUSP_] || ch == cc[VQUIT_]))))) break;
+                skip++;
+            }
+            if (skip) { unlock(&tty->lock); return skip; }
+            count = 1;
+        }
+    }
+    unlock(&tty->lock);
+    ssize_t n = tty_input(tty, (const char *)bytes, (size_t)count, false);
     return n == _EAGAIN || n == _EINTR ? 0 : (int)n;
+}
+
+// Used when a window or its mounted workspace is retired. A second signal
+// is only needed for a program that ignores the terminal hangup.
+void pp_pty_end(struct pp_pty *handle, int force) {
+    lock(&pids_lock);
+    for (int id = 2; id <= MAX_PID; id++) {
+        struct task *task = pid_get_task(id);
+        if (!task || !task_is_leader(task) || task->group->sid != handle->pid) continue;
+        send_signal(task, force ? SIGKILL_ : SIGHUP_, SIGINFO_NIL);
+        if (!force) send_signal(task, SIGCONT_, SIGINFO_NIL);
+    }
+    unlock(&pids_lock);
 }
 
 // Poll only the shell we own. Pi has its own child and its own waiter.
@@ -306,6 +404,8 @@ int pp_pty_status(struct pp_pty *handle, int *status) {
     current = NULL;
     if (err < 0) return err == _EINTR ? 0 : err;
     if (!info.child.pid) return 0;
-    *status = info.child.status;
+    forget_child(handle->pid);
+    int raw = info.child.status;
+    *status = (raw & 0x7f) ? 128 + (raw & 0x7f) : (raw >> 8) & 0xff;
     return 1;
 }

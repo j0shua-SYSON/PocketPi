@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 xcodebuild -quiet -project PocketPi.xcodeproj -scheme PocketPi -configuration Release -destination 'generic/platform=iOS' \
-  -derivedDataPath work/device -clonedSourcePackagesDirPath work/packages -packageCachePath work/cache/swiftpm \
+  -derivedDataPath work/device -clonedSourcePackagesDirPath "$PWD/work/packages" -packageCachePath "$PWD/work/cache/swiftpm" \
   -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build
 mkdir -p work/package/Payload
 ditto work/device/Build/Products/Release-iphoneos/PocketPi.app work/package/Payload/PocketPi.app

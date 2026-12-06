@@ -1,0 +1,12 @@
+diff --git a/Sources/SwiftTerm/iOS/iOSCaretView.swift b/Sources/SwiftTerm/iOS/iOSCaretView.swift
+--- a/Sources/SwiftTerm/iOS/iOSCaretView.swift
++++ b/Sources/SwiftTerm/iOS/iOSCaretView.swift
+@@ -79,7 +79,7 @@
+         if window == nil {
+             return
+         }
+-        if to {
++        if to && !UIAccessibility.isReduceMotionEnabled {
+             UIView.animate(withDuration: 0.7, delay: 0, options: [.autoreverse, .repeat, .curveEaseIn], animations: {
+                 self.layer.opacity = 0.0
+             }, completion: { [weak self] done in
