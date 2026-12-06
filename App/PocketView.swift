@@ -73,6 +73,7 @@ private struct ConversationView: View {
     @State private var compactChatOpen = true
     @State private var dialogText = ""
     @State private var showCommands = false
+    @State private var focusAfterPicker:UUID?
     @State private var searchPanel = false
     @State private var photoRequest:PhotoRequest?
     @State private var showFile = false
@@ -404,15 +405,19 @@ private struct ConversationView: View {
                 }
                 .accessibilityLabel("Add to message")
                 .composerPicker(isPresented:$showCommands,anchored:usePopover,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
-                                height:min(searchPanel ? 490 : (book.commands.isEmpty ? 300 : 420),max(240,windowSize.height-80))) {
+                                height:min(searchPanel ? 490 : (book.commands.isEmpty ? 300 : 420),max(240,windowSize.height-80)),
+                                onDismiss:{
+                                    if focusAfterPicker == book.composerID { writing = true }
+                                    focusAfterPicker = nil
+                                }) {
                     if searchPanel {
                         WebSearchPanel { link in
                             draft += (draft.isEmpty ? "" : " ") + link.absoluteString
-                            showCommands = false; writing = true
+                            focusAfterPicker = book.composerID; showCommands = false
                         }
                     } else {
                         CommandsView(commands:book.commands) { command in
-                            draft = "/" + command.name + " "; showCommands = false; writing = true
+                            draft = "/" + command.name + " "; focusAfterPicker = book.composerID; showCommands = false
                         }
                     }
                 }
@@ -477,8 +482,8 @@ private extension View {
         else { defaultScrollAnchor(.bottom) }
     }
     func composerPicker<Panel:View>(isPresented:Binding<Bool>,anchored:Bool,largeText:Bool,width:CGFloat,height:CGFloat,detent:Binding<PresentationDetent>? = nil,
-                                    @ViewBuilder panel:@escaping () -> Panel) -> some View {
-        modifier(ComposerPicker(isPresented:isPresented,anchored:anchored,largeText:largeText,width:width,height:height,detent:detent,panel:panel))
+                                    onDismiss:@escaping () -> Void = {},@ViewBuilder panel:@escaping () -> Panel) -> some View {
+        modifier(ComposerPicker(isPresented:isPresented,anchored:anchored,largeText:largeText,width:width,height:height,detent:detent,onDismiss:onDismiss,panel:panel))
     }
 }
 
@@ -489,6 +494,7 @@ private struct ComposerPicker<Panel:View>:ViewModifier {
     let width:CGFloat
     let height:CGFloat
     let detent:Binding<PresentationDetent>?
+    let onDismiss:() -> Void
     let panel:() -> Panel
     @State private var presentedAsPopover:Bool?
     @State private var sheetDetent:PresentationDetent = .medium
@@ -496,9 +502,9 @@ private struct ComposerPicker<Panel:View>:ViewModifier {
     func body(content:Content) -> some View {
         content
             .popover(isPresented:presentation(popover:true),attachmentAnchor:.rect(.bounds),arrowEdge:.bottom) {
-                panel().frame(width:width,height:height).presentationCompactAdaptation(.popover)
+                panel().frame(width:width,height:height).presentationCompactAdaptation(.popover).onDisappear(perform:onDismiss)
             }
-            .sheet(isPresented:presentation(popover:false)) {
+            .sheet(isPresented:presentation(popover:false),onDismiss:onDismiss) {
                 panel()
                     .presentationDetents(largeText ? [.large] : [.medium,.large],selection:largeText ? .constant(.large) : (detent ?? $sheetDetent))
                     .presentationDragIndicator(.visible)

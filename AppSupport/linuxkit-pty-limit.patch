@@ -1,0 +1,13 @@
+diff --git a/fs/pty.c b/fs/pty.c
+--- a/fs/pty.c
++++ b/fs/pty.c
+@@ -135,7 +135,8 @@ static int pty_reserve_next() {
+         if (pty_slave.ttys[pty_num] == NULL)
+             break;
+     }
+-    pty_slave.ttys[pty_num] = (void *) 1; // anything non-null to reserve it
++    if (pty_num < MAX_PTYS)
++        pty_slave.ttys[pty_num] = (void *) 1; // reserve the available slot
+     unlock(&ttys_lock);
+     return pty_num;
+ }

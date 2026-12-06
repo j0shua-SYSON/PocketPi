@@ -1,12 +1,115 @@
 diff --git a/Sources/SwiftTerm/iOS/iOSCaretView.swift b/Sources/SwiftTerm/iOS/iOSCaretView.swift
+index b9196fb..affb060 100644
 --- a/Sources/SwiftTerm/iOS/iOSCaretView.swift
 +++ b/Sources/SwiftTerm/iOS/iOSCaretView.swift
-@@ -79,7 +79,7 @@
-         if window == nil {
+@@ -15,6 +15,7 @@ import CoreGraphics
+ 
+ // The CaretView is used to show the cursor
+ class CaretView: UIView {
++    private var blinkTimer: Timer?
+     weak var terminal: (any CaretHost)?
+     var ctline: CTLine?
+     /// Cell width of the character currently under the caret (2 for full-width
+@@ -58,37 +59,43 @@ class CaretView: UIView {
+         }
+     }
+ 
+-    override func willMove(toWindow newWindow: UIWindow?) {
+-        if newWindow != nil {
+-            updateCursorStyle()
+-        }
+-    }
+-    
+     override func didMoveToWindow() {
+-        if window != nil {
+-            NotificationCenter.default.addObserver(self, selector: #selector(foreground), name: NSNotification.Name(rawValue: UIApplication.willEnterForegroundNotification.rawValue), object: nil)
+-        } else {
+-            NotificationCenter.default.removeObserver(self,  name: NSNotification.Name(rawValue: UIApplication.willEnterForegroundNotification.rawValue), object: nil)
++        super.didMoveToWindow()
++        let center = NotificationCenter.default
++        center.removeObserver(self, name: UIScene.didActivateNotification, object: nil)
++        center.removeObserver(self, name: UIScene.willDeactivateNotification, object: nil)
++        center.removeObserver(self, name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
++        if let scene = window?.windowScene {
++            center.addObserver(self, selector: #selector(foreground), name: UIScene.didActivateNotification, object: scene)
++            center.addObserver(self, selector: #selector(disableAnimations), name: UIScene.willDeactivateNotification, object: scene)
++            center.addObserver(self, selector: #selector(foreground), name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+         }
+-        updateCursorStyle ();
++        updateCursorStyle()
+     }
+     
+     func updateAnimation (to: Bool) {
+-        layer.removeAllAnimations()
+-        self.layer.opacity = 1
+-        if window == nil {
++        guard to, window?.windowScene?.activationState == .foregroundActive,
++              !UIAccessibility.isReduceMotionEnabled else {
++            disableAnimations()
              return
          }
 -        if to {
-+        if to && !UIAccessibility.isReduceMotionEnabled {
-             UIView.animate(withDuration: 0.7, delay: 0, options: [.autoreverse, .repeat, .curveEaseIn], animations: {
-                 self.layer.opacity = 0.0
-             }, completion: { [weak self] done in
+-            UIView.animate(withDuration: 0.7, delay: 0, options: [.autoreverse, .repeat, .curveEaseIn], animations: {
+-                self.layer.opacity = 0.0
+-            }, completion: { [weak self] done in
+-                // Attempt again, could be the window transitioning
+-                if done {
+-                    self?.updateAnimation(to: to)
+-                }
+-            })
+-        }
++        guard blinkTimer == nil else { return }
++        let timer = Timer(timeInterval: 0.7, target: self, selector: #selector(toggleCaret), userInfo: nil, repeats: true)
++        timer.fireDate = Date(timeIntervalSinceNow: 0.7)
++        timer.tolerance = 0.07
++        blinkTimer = timer
++        RunLoop.main.add(timer, forMode: .common)
++    }
++
++    private func setCaretOpacity(_ opacity: Float) {
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        layer.opacity = opacity
++        CATransaction.commit()
++    }
++
++    @objc private func toggleCaret() {
++        setCaretOpacity(layer.opacity == 1 ? 0 : 1)
+     }
+     
+     func setText (_ data: CaretRenderData) {
+@@ -128,28 +135,17 @@ class CaretView: UIView {
+         updateView()
+     }
+     
+-    func disableAnimations() {
+-        layer.removeAllAnimations()
+-        layer.opacity = 1
++    @objc func disableAnimations() {
++        blinkTimer?.invalidate()
++        blinkTimer = nil
++        setCaretOpacity(1)
+     }
+ 
+     /// Makes the cursor visible now and delays the next blink cycle. Repeated
+     /// input therefore keeps the cursor visible until typing pauses.
+     func resetBlinkAfterInput () {
+-        let canBlink = !tracksFocus || (terminal?.hasFocus ?? true)
+-        guard canBlink else { return }
+-        switch style {
+-        case .blinkUnderline, .blinkBlock, .blinkBar:
+-            layer.removeAllAnimations()
+-            layer.opacity = 1
+-            guard window != nil else { return }
+-            UIView.animate(withDuration: 0.7, delay: 0.7,
+-                           options: [.autoreverse, .repeat, .curveEaseIn]) {
+-                self.layer.opacity = 0
+-            }
+-        case .steadyBar, .steadyBlock, .steadyUnderline:
+-            break
+-        }
++        setCaretOpacity(1)
++        blinkTimer?.fireDate = Date(timeIntervalSinceNow: 0.7)
+     }
+     
+     public var defaultCaretColor = UIColor.gray

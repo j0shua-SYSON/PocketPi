@@ -19,19 +19,23 @@ struct ToolActivity:View {
                 }.padding(.leading,6)
             }
         } label: {
-            ActivityLabel(working:working)
+            ActivityLabel(working:working,failures:steps.filter(\.failed).count)
         }.disclosureGroupStyle(TranscriptDisclosure(id:"tool-" + (steps.first?.name ?? "pending")))
     }
 }
 
 private struct ActivityLabel:View {
     let working:Bool
+    let failures:Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var visible = false
-    private var label:some View {
-        Text(verbatim:working ? "Working.." : "Worked").font(.subheadline.weight(.medium))
+    private var title:String {
+        if working { return "Working.." }
+        if failures == 0 { return "Worked" }
+        return failures == 1 ? "1 action failed" : "\(failures) actions failed"
     }
+    private var label:some View { Text(verbatim:title).font(.subheadline.weight(.medium)) }
 
     var body:some View {
         label.foregroundStyle(.secondary)

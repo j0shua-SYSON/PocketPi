@@ -22,10 +22,11 @@ struct ChatDraftField:View {
     @State private var expanded = false
     @State private var fullEditorFocused = false
     @State private var selection = DraftSelection()
+    @State private var handoff = 0
     @ScaledMetric(relativeTo:.body) private var previewHeight:CGFloat = 60
 
     var body:some View {
-        ComposerEditor(text:$text,focused:$focused,prompt:prompt,selection:selection) { exceedsLimit in
+        ComposerEditor(text:$text,focused:inlineFocus,prompt:prompt,selection:selection,handoff:handoff) { exceedsLimit in
             longDraft = exceedsLimit
             if exceedsLimit && focused { openEditor() }
         }
@@ -41,10 +42,13 @@ struct ChatDraftField:View {
                         Spacer()
                         Image(systemName:"arrow.up.left.and.arrow.down.right").foregroundStyle(.secondary)
                     }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel("Edit full message")
+                }.buttonStyle(.plain).accessibilityLabel("Edit full message").accessibilityValue(String(text.prefix(180)))
             }
         }
-        .sheet(isPresented:$expanded) {
+        .onChange(of:focused) {
+            if focused && longDraft && !expanded { openEditor() }
+        }
+        .sheet(isPresented:$expanded,onDismiss:{ handoff &+= 1 }) {
             NavigationStack {
                 ComposerEditor(text:$text,focused:$fullEditorFocused,prompt:"Full message",selection:selection,fullPage:true)
                     .frame(maxWidth:.infinity,maxHeight:.infinity).padding(.horizontal,16)
@@ -53,6 +57,11 @@ struct ChatDraftField:View {
                     .onAppear { fullEditorFocused = true }.onDisappear { fullEditorFocused = false }
             }.presentationDetents([.large])
         }
+    }
+    private var inlineFocus:Binding<Bool> {
+        Binding(get:{ focused && !longDraft && !expanded },set:{ value in
+            if !longDraft && !expanded { focused = value }
+        })
     }
     private func openEditor() { focused = false; expanded = true }
 }
@@ -63,6 +72,7 @@ private struct ComposerEditor:UIViewRepresentable {
     let prompt:String
     let selection:DraftSelection
     var fullPage = false
+    var handoff = 0
     var overflow:(Bool) -> Void = { _ in }
 
     final class TextView:UITextView {
@@ -78,6 +88,7 @@ private struct ComposerEditor:UIViewRepresentable {
     final class Coordinator:NSObject,UITextViewDelegate {
         var editor:ComposerEditor
         var overflowed = false
+        var appliedHandoff = 0
         init(_ editor:ComposerEditor) { self.editor = editor }
         func textViewDidChange(_ textView:UITextView) {
             (textView as? TextView)?.placeholder.isHidden = !textView.text.isEmpty
@@ -127,6 +138,10 @@ private struct ComposerEditor:UIViewRepresentable {
         view.accessibilityLabel = prompt
         view.placeholder.text = prompt
         if view.text != text && view.markedTextRange == nil { view.text = text }
+        if handoff != context.coordinator.appliedHandoff && view.markedTextRange == nil {
+            context.coordinator.appliedHandoff = handoff
+            if let range = selection.range, NSMaxRange(range) <= (text as NSString).length { view.selectedRange = range }
+        }
         view.placeholder.isHidden = !view.text.isEmpty
         if !focused && view.isFirstResponder { view.resignFirstResponder() }
         if focused && !view.isFirstResponder {

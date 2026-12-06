@@ -14,6 +14,15 @@ final class PocketPiTests: XCTestCase {
         if !toggle.isHittable || toggle.frame.midY > app.frame.height-80 { app.swipeUp() }
         toggle.coordinate(withNormalizedOffset:CGVector(dx:0.91,dy:0.5)).tap()
     }
+    private func selectTestModel(in app:XCUIApplication) {
+        let pill = app.buttons["Choose model"].firstMatch
+        guard pill.value as? String != "fixture/offline-test" else { return }
+        pill.tap()
+        app.buttons["models-provider-fixture"].firstMatch.tap()
+        app.buttons["model-fixture/offline-test"].firstMatch.tap()
+        let switched = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == 'fixture/offline-test'"),object:pill)
+        XCTAssertEqual(XCTWaiter.wait(for:[switched],timeout:60),.completed,app.debugDescription)
+    }
     private func filesItem(_ name:String,in app:XCUIApplication,timeout:TimeInterval = 12) -> XCUIElement? {
         let query = app.cells.matching(NSPredicate(format:"label BEGINSWITH[c] %@",name))
         var match: XCUIElement?
@@ -33,6 +42,9 @@ final class PocketPiTests: XCTestCase {
         },object:nil)
         XCTAssertEqual(XCTWaiter.wait(for:[prompt],timeout:170),.completed,app.debugDescription)
         screen.tap()
+        let keys = app.buttons["terminal-hide-keyboard"].firstMatch
+        let keyboardReady = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND hittable == true"),object:keys)
+        XCTAssertEqual(XCTWaiter.wait(for:[keyboardReady],timeout:12),.completed,app.debugDescription)
         return screen
     }
     private func expectTerminal(_ text:String,on screen:XCUIElement,in app:XCUIApplication) {
@@ -108,9 +120,11 @@ final class PocketPiTests: XCTestCase {
         shell.typeText("saved=41; tty; cat result.txt\n")
         expectTerminal("Pi wrote this.",on:shell,in:app)
         expectTerminal("/dev/pts/",on:shell,in:app)
-        shell.typeText("sleep 60\n")
+        shell.typeText("sleep 600\n")
         app.buttons["terminal-key-Control"].firstMatch.tap()
         shell.typeText("c")
+        shell.typeText("echo signal-status=$?\n")
+        expectTerminal("signal-status=130",on:shell,in:app)
         shell.typeText("echo $((saved+1))\n")
         expectTerminal("42",on:shell,in:app)
         app.buttons["terminal-hide-keyboard"].firstMatch.tap()
@@ -397,14 +411,7 @@ final class PocketPiTests: XCTestCase {
         fresh.tap()
         let add = app.buttons["Add to message"].firstMatch
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:add)],timeout:60),.completed,app.debugDescription)
-        let pill = app.buttons["Choose model"].firstMatch
-        if pill.value as? String != "fixture/offline-test" {
-            pill.tap()
-            app.buttons["models-provider-fixture"].tap()
-            app.buttons["model-fixture/offline-test"].tap()
-            let switched = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == 'fixture/offline-test'"),object:pill)
-            XCTAssertEqual(XCTWaiter.wait(for:[switched],timeout:60),.completed,app.debugDescription)
-        }
+        selectTestModel(in:app)
         for caption in ["","Caption proof"] {
             add.tap()
             app.buttons["Photo"].firstMatch.tap()
@@ -510,12 +517,23 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Edit full message"].firstMatch.tap()
         XCTAssertEqual(full.value as? String,expected)
         app.buttons["Done"].firstMatch.tap()
+        app.buttons["Add to message"].firstMatch.tap()
+        app.buttons["Web search"].firstMatch.tap()
+        let query = app.textFields["Search the web"].firstMatch
+        query.tap(); query.typeText("PocketPi native search\n")
+        let hit = app.buttons["Search proof"].firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout:25),app.debugDescription)
+        hit.tap()
+        XCTAssertTrue(full.waitForExistence(timeout:12),app.debugDescription)
+        XCTAssertEqual(full.value as? String,expected + " https://example.org/search-proof")
+        app.buttons["Done"].firstMatch.tap()
     }
 
     func testTurnInBackground() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         launchChat(app)
+        selectTestModel(in:app)
         app.buttons["Conversation actions"].firstMatch.tap()
         app.buttons["Settings"].firstMatch.tap()
         app.buttons["Background activity"].firstMatch.tap()
@@ -619,8 +637,10 @@ final class PocketPiTests: XCTestCase {
         capture(app,"Files folder picker")
         var fixture = filesItem("Provider fixture",in:app,timeout:3)
         if fixture == nil {
-            let back = app.buttons["DOC.navBarButton.backInHistory"].firstMatch
-            if back.isHittable { back.tap() }
+            let phoneBack = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"].buttons["BackButton"].firstMatch
+            let historyBack = app.buttons["DOC.navBarButton.backInHistory"].firstMatch
+            if phoneBack.isHittable { phoneBack.tap() }
+            else if historyBack.isHittable { historyBack.tap() }
             fixture = filesItem("Provider fixture",in:app,timeout:4)
         }
         if fixture == nil {
@@ -673,7 +693,7 @@ final class PocketPiTests: XCTestCase {
         let enabled = NSPredicate(format:"exists == true AND enabled == true")
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:mount)],timeout:180),.completed,app.debugDescription)
         mount.tap()
-        let paste = app.buttons["paste-from-files"].firstMatch
+        let paste = app.descendants(matching:.any)["paste-from-files"].firstMatch
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:paste)],timeout:12),.completed,app.debugDescription)
         paste.tap()
         let project = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'working-folder-' AND label CONTAINS 'Clipboard project'")).firstMatch
