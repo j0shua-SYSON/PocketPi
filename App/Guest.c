@@ -6,10 +6,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include "kernel/calls.h"
 #include "kernel/init.h"
 #include "fs/devices.h"
+#include "fs/tty.h"
 #include "fs/path.h"
 #include "fs/real.h"
 #include "tools/fakefs.h"
@@ -54,6 +57,10 @@ int pp_boot(const char *root, const char *workspace, const char *state, const ch
     if (!err) err = do_mount(&procfs, "proc", "/proc", "", 0);
     if (!err) {
         generic_mkdirat(AT_PWD, "/dev/shm", 01777);
+        generic_mkdirat(AT_PWD, "/dev/pts", 0755);
+        generic_mknodat(AT_PWD, "/dev/tty", S_IFCHR | 0666, dev_make(TTY_ALTERNATE_MAJOR, DEV_TTY_MINOR));
+        generic_mknodat(AT_PWD, "/dev/ptmx", S_IFCHR | 0666, dev_make(TTY_ALTERNATE_MAJOR, DEV_PTMX_MINOR));
+        err = do_mount(&devptsfs, "devpts", "/dev/pts", "", 0);
         const char *nodes[] = {"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"};
         int minors[] = {3, 5, 8, 9};
         for (size_t i=0; i<4; i++) generic_mknodat(AT_PWD, nodes[i], S_IFCHR | 0666, dev_make(MEM_MAJOR, minors[i]));
@@ -180,4 +187,125 @@ int pp_wait(int pid) {
     do { err = do_wait(1, pid, &info, NULL, 4); } while (err == _EINTR);
     current = NULL;
     return err < 0 ? err : info.child.status;
+}
+
+struct pp_pty {
+    struct tty *tty;
+    int pid;
+};
+
+// ios-linuxkit's line discipline owns input editing, foreground jobs and signals.
+// The host socket carries display bytes only. Its reader applies backpressure.
+static int display_write(struct tty *tty, const void *data, size_t length, bool unused) {
+    (void) unused;
+    int socket = (int)(intptr_t)tty->data - 1;
+    const char *bytes = data;
+    for (size_t offset = 0; offset < length;) {
+        ssize_t n = write(socket, bytes + offset, length - offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return _EIO;
+        offset += n;
+    }
+    return (int)length;
+}
+
+static void display_cleanup(struct tty *tty) {
+    if (tty->data) close((int)(intptr_t)tty->data - 1);
+}
+static const struct tty_driver_ops display_ops = {.write = display_write, .cleanup = display_cleanup};
+static struct tty_driver display_driver = {.ops = &display_ops};
+
+void pp_pty_resize(struct pp_pty *handle, int columns, int rows) {
+    if (columns < 1 || rows < 1 || columns > UINT16_MAX || rows > UINT16_MAX) return;
+    struct tty *tty = handle->tty;
+    lock(&tty->lock);
+    bool changed = tty->winsize.col != columns || tty->winsize.row != rows;
+    tty->winsize = (struct winsize_){.col = columns, .row = rows};
+    pid_t_ group = tty->fg_group;
+    unlock(&tty->lock);
+    if (changed && group) send_group_signal(group, SIGWINCH_, SIGINFO_NIL);
+}
+
+void pp_pty_release(struct pp_pty *handle) {
+    struct tty *tty = handle->tty;
+    shutdown((int)(intptr_t)tty->data - 1, SHUT_WR);
+    lock(&tty->lock);
+    tty_hangup(tty);
+    unlock(&tty->lock);
+    lock(&ttys_lock);
+    tty_release(tty);
+    unlock(&ttys_lock);
+    free(handle);
+}
+
+int pp_pty_start(const char *cwd, int columns, int rows, struct pp_pty **out, int *reader) {
+    if (!init_task) return _EINVAL;
+    struct pp_pty *handle = calloc(1, sizeof(*handle));
+    if (!handle) return _ENOMEM;
+    int sockets[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) != 0) { free(handle); return _EIO; }
+    int enabled = 1;
+    if (setsockopt(sockets[1], SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) != 0) {
+        close(sockets[0]); close(sockets[1]); free(handle); return _EIO;
+    }
+    current = init_task;
+    int err = become_new_init_child();
+    if (err < 0) goto fail;
+    struct task *child = current;
+    struct tty *tty = pty_open_fake(&display_driver);
+    if (IS_ERR(tty)) { err = (int)PTR_ERR(tty); goto discard; }
+    handle->tty = tty;
+    handle->pid = child->pid;
+    tty->data = (void *)(intptr_t)(sockets[1] + 1);
+    pp_pty_resize(handle, columns, rows);
+    char path[64];
+    snprintf(path, sizeof(path), "/dev/pts/%d", tty->num);
+    err = create_stdio(path, TTY_PSEUDO_SLAVE_MAJOR, tty->num);
+    static const char shell[] = "sh\0-c\0cd \"$1\" && exec /bin/sh -i\0pocketpi\0";
+    static const char environment[] = "TERM=xterm-256color\0HOME=/root\0LANG=C.UTF-8\0"
+        "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0PI_CODING_AGENT_DIR=/state\0"
+        "PI_OFFLINE=1\0DO_NOT_TRACK=1\0BUN_JSC_useJIT=0\0BUN_JSC_numberOfGCMarkers=1\0"
+        "BUN_JSC_useConcurrentGC=0\0BUN_RUNTIME_TRANSPILER_CACHE_PATH=0\0";
+    char argv[2048];
+    size_t size = strlen(cwd) + 1;
+    if (sizeof(shell) + size > sizeof(argv)) err = _E2BIG;
+    if (!err) {
+        memcpy(argv, shell, sizeof(shell) - 1);
+        memcpy(argv + sizeof(shell) - 1, cwd, size);
+        argv[sizeof(shell) - 1 + size] = 0;
+        err = do_execve("/bin/sh", 5, argv, environment);
+    }
+    if (!err) err = task_start(child);
+    if (!err) {
+        *out = handle;
+        *reader = sockets[0];
+        current = NULL;
+        return 0;
+    }
+discard:
+    task_discard_unstarted(child);
+fail:
+    current = NULL;
+    close(sockets[0]);
+    if (handle->tty) pp_pty_release(handle);
+    else { close(sockets[1]); free(handle); }
+    return err;
+}
+
+int pp_pty_input(struct pp_pty *handle, const unsigned char *bytes, int count) {
+    if (count <= 0) return 0;
+    ssize_t n = tty_input(handle->tty, (const char *)bytes, (size_t)count, false);
+    return n == _EAGAIN || n == _EINTR ? 0 : (int)n;
+}
+
+// Poll only the shell we own. Pi has its own child and its own waiter.
+int pp_pty_status(struct pp_pty *handle, int *status) {
+    current = init_task;
+    struct siginfo_ info = {0};
+    int err = do_wait(1, handle->pid, &info, NULL, 4 | 1);
+    current = NULL;
+    if (err < 0) return err == _EINTR ? 0 : err;
+    if (!info.child.pid) return 0;
+    *status = info.child.status;
+    return 1;
 }

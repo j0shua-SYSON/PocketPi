@@ -24,10 +24,20 @@ final class PocketPiTests: XCTestCase {
         _ = XCTWaiter.wait(for:[visible],timeout:12)
         return match
     }
-    private func expandShell(in app:XCUIApplication) {
-        let row = app.descendants(matching:.any)["shell-output"].firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout:60),app.debugDescription)
-        row.tap()
+    private func terminal(in app:XCUIApplication) -> XCUIElement {
+        app.buttons["Terminal"].firstMatch.tap()
+        let screen = app.descendants(matching:.any)["terminal-screen"].firstMatch
+        let prompt = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+            guard screen.exists, let value = screen.value as? String else { return false }
+            return value.contains("#") || value.contains("$")
+        },object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[prompt],timeout:170),.completed,app.debugDescription)
+        screen.tap()
+        return screen
+    }
+    private func expectTerminal(_ text:String,on screen:XCUIElement,in app:XCUIApplication) {
+        let output = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value CONTAINS %@",text),object:screen)
+        XCTAssertEqual(XCTWaiter.wait(for:[output],timeout:60),.completed,app.debugDescription)
     }
     private func capture(_ app:XCUIApplication,_ name:String) {
         let shot = XCTAttachment(screenshot:app.screenshot())
@@ -93,15 +103,22 @@ final class PocketPiTests: XCTestCase {
         write.tap()
         XCTAssertTrue(app.buttons["Copy Result"].firstMatch.waitForExistence(timeout:5),app.debugDescription)
         write.tap()
-        app.buttons["Conversation actions"].tap()
-        app.buttons["Shell command"].tap()
-        composer.tap()
-        composer.typeText("cat result.txt")
-        app.buttons["Send message"].tap()
-        expandShell(in:app)
-        XCTAssertTrue(rendered("Pi wrote this.",in:app,id:"output-text").waitForExistence(timeout:60), app.debugDescription)
-        app.buttons["Conversation actions"].tap()
-        app.buttons["Message Pi"].tap()
+        let shell = terminal(in:app)
+        shell.typeText("saved=41; tty; cat result.txt\n")
+        expectTerminal("Pi wrote this.",on:shell,in:app)
+        expectTerminal("/dev/pts/",on:shell,in:app)
+        shell.typeText("sleep 60\n")
+        app.buttons["terminal-key-Control"].firstMatch.tap()
+        shell.typeText("c")
+        shell.typeText("echo $((saved+1))\n")
+        expectTerminal("42",on:shell,in:app)
+        app.buttons["terminal-hide-keyboard"].firstMatch.tap()
+        app.buttons["Chat"].firstMatch.tap()
+        let resumed = terminal(in:app)
+        resumed.typeText("echo $((saved+8))\n")
+        expectTerminal("49",on:resumed,in:app)
+        app.buttons["terminal-hide-keyboard"].firstMatch.tap()
+        app.buttons["Chat"].firstMatch.tap()
         composer.tap()
         composer.typeText("Browse the fixture.")
         app.buttons["Send message"].tap()
@@ -365,13 +382,6 @@ final class PocketPiTests: XCTestCase {
             if !caption.isEmpty {
                 let composer = app.descendants(matching:.any)["composer"].firstMatch
                 composer.tap(); composer.typeText(caption)
-                app.buttons["Conversation actions"].firstMatch.tap()
-                app.buttons["Shell command"].firstMatch.tap()
-                XCTAssertFalse(app.buttons["remove-photo"].exists)
-                XCTAssertFalse((composer.value as? String ?? "").contains(caption))
-                XCTAssertFalse(app.buttons["Send message"].isEnabled)
-                app.buttons["Conversation actions"].firstMatch.tap()
-                app.buttons["Message Pi"].firstMatch.tap()
                 XCTAssertEqual(composer.value as? String,caption)
                 XCTAssertTrue(app.buttons["remove-photo"].exists)
                 app.buttons["Choose model"].firstMatch.tap()
@@ -463,19 +473,18 @@ final class PocketPiTests: XCTestCase {
         if toggle.value as? String != "1" { flip(toggle,in:app) }
         app.navigationBars["Background activity"].buttons["Done"].tap()
         app.navigationBars["Settings"].buttons["Done"].tap()
-        app.buttons["Conversation actions"].firstMatch.tap()
-        app.buttons["Shell command"].firstMatch.tap()
         let composer = app.descendants(matching:.any)["composer"].firstMatch
         composer.tap()
-        composer.typeText("sleep 42 && date +background-%s")
+        composer.typeText("Run the background command.")
         app.buttons["Send message"].tap()
+        let row = app.descendants(matching:.any)["tool-bash"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout:60),app.debugDescription)
         XCUIDevice.shared.press(.home)
         let stayedAway = XCTestExpectation(description:"Stay on the Home Screen until the guest command finishes")
         DispatchQueue.main.asyncAfter(deadline:.now()+55) { stayedAway.fulfill() }
         wait(for:[stayedAway],timeout:60)
         let returned = Int(Date().timeIntervalSince1970)
         app.activate()
-        let row = app.buttons.matching(NSPredicate(format:"identifier == %@ AND label CONTAINS %@", "shell-output","sleep 42")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout:35),app.debugDescription)
         row.tap()
         let output = app.descendants(matching:.any).matching(NSPredicate(format:"identifier == %@ AND (value MATCHES %@ OR label MATCHES %@)","output-text","background-[0-9]+\\s*","background-[0-9]+\\s*")).firstMatch
@@ -566,19 +575,9 @@ final class PocketPiTests: XCTestCase {
         open.tap()
         let mounted = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Mount fixture")).firstMatch
         XCTAssertTrue(mounted.waitForExistence(timeout:30),app.debugDescription)
-        app.buttons["Chat"].firstMatch.tap()
-        app.buttons["Conversation actions"].tap()
-        app.buttons["Shell command"].tap()
-        let composer = app.descendants(matching:.any)["composer"].firstMatch
-        composer.tap()
-        composer.typeText("test -f ./source.txt && fd -j 1 -d 1 -t f source.txt | xargs rg -j 1 --no-filename Folder-mounted > guest-proof.txt && cat guest-proof.txt")
-        let send = app.buttons["Send message"]
-        let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"enabled == true"),object:send)
-        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:180),.completed,app.debugDescription)
-        send.tap()
-        expandShell(in:app)
-        let output = rendered("Folder-mounted.",in:app,id:"output-text")
-        XCTAssertTrue(output.waitForExistence(timeout:60),app.debugDescription)
+        let shell = terminal(in:app)
+        shell.typeText("fd -j 1 -d 1 -t f source.txt | xargs rg -j 1 --no-filename Folder > guest-proof.txt && cat guest-proof.txt\n")
+        expectTerminal("Folder-mounted.",on:shell,in:app)
         capture(app,"Mounted workspace")
         app.launch()
         app.buttons["Folders"].firstMatch.tap()

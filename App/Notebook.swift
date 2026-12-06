@@ -60,15 +60,14 @@ final class Notebook: ObservableObject {
     private var createdStateRequest:String?
     private var createdHistoryRequest:String?
     var changingSession:Bool { creatingSession || openingSession != nil }
-    var canStartSession:Bool { ready && !busy && !shellRunning && !changingSession }
+    var canStartSession:Bool { ready && !busy && !changingSession }
     private var switchRequest:String?
     private var switchingTo:String?
     private var transcriptRequest:String?
     @Published var canConfigure = false
     private var signingIn:ProviderSignIn?
     @Published var ready = false
-    @Published var busy = false { didSet { background.update(workInProgress:busy || shellRunning) } }
-    @Published var shellRunning = false { didSet { background.update(workInProgress:busy || shellRunning) } }
+    @Published var busy = false { didSet { background.update(workInProgress:busy) } }
     let background = BackgroundActivity()
     @Published var draftReply = ""
     @Published var pending:[PendingPrompt] = []
@@ -81,13 +80,21 @@ final class Notebook: ObservableObject {
     @Published var dialog: Dialog?
     @Published var status = "Starting Pi…"
     let rpc = RPC()
+    @Published private(set) var workspaceReady = false
+    private var terminals: [UUID?:PocketTerminalSession] = [:]
+    func terminalSession() -> PocketTerminalSession {
+        if let existing = terminals[currentFolder] { return existing }
+        let session = PocketTerminalSession(rpc:rpc,folder:currentFolder)
+        terminals[currentFolder] = session
+        return session
+    }
     let providers = ProviderLibrary(state:Workspace().state)
     var settings:PiSettingsFile { PiSettingsFile(url:rpc.workspace.state.appendingPathComponent("settings.json")) }
     @Published var configuredProviders: [String] = []
     @Published private(set) var installedPackages: [String] = []
     @Published private(set) var packageOperation: String?
     @Published private(set) var packageError: String?
-    var canManagePackages:Bool { canConfigure && !busy && !shellRunning && !changingSession && signingIn == nil && packageOperation == nil }
+    var canManagePackages:Bool { canConfigure && !busy && !changingSession && signingIn == nil && packageOperation == nil }
     let browser = PocketBrowser()
     @Published var folders: [MountedFolder] = []
     @Published var currentFolder: UUID?
@@ -115,6 +122,7 @@ final class Notebook: ObservableObject {
         do { try browser.start() } catch { problem = error.localizedDescription }
         rpc.folderList = { [weak self] rows, id in DispatchQueue.main.async {
             guard let self else { return }
+            self.workspaceReady = true
             if self.currentFolder != id {
                 self.ready = false
                 self.canConfigure = false
@@ -171,7 +179,7 @@ final class Notebook: ObservableObject {
         }
         rpc.failed = { [weak self] error,canRetry in DispatchQueue.main.async {
             guard let self else { return }
-            self.ready = false; self.busy = false; self.shellRunning = false; self.status = "Pi stopped"; self.problem = error
+            self.ready = false; self.busy = false; self.status = "Pi stopped"; self.problem = error
             self.runtimeFailure = RuntimeFailure(message:error,canRetry:canRetry)
             self.endSessionSwitch()
             self.endSessionCreation()
@@ -191,7 +199,6 @@ final class Notebook: ObservableObject {
         rpc.reload(continuing:sessionPath,in:currentFolder)
     }
     func send(_ kind: String, _ values: [String:Any] = [:]) {
-        if kind == "bash" { guard !shellRunning, !changingSession, history.error == nil else { return }; shellRunning = true }
         if kind == "get_available_models" { modelCatalogError = nil }
         var message = values
         message["type"] = kind
@@ -308,7 +315,7 @@ final class Notebook: ObservableObject {
         }
     }
     func startSignIn(_ preset:ProviderPreset) throws -> ProviderSignIn {
-        guard preset.oauth != nil, canConfigure, !busy, !shellRunning, !changingSession, signingIn == nil else { throw PocketError("Wait for Pi to finish its current work.") }
+        guard preset.oauth != nil, canConfigure, !busy, !changingSession, signingIn == nil else { throw PocketError("Wait for Pi to finish its current work.") }
         let flow = ProviderSignIn(preset)
         signingIn = flow
         ready = false
@@ -325,7 +332,7 @@ final class Notebook: ObservableObject {
         rpc.cancelLogin(flow.id)
     }
     func changeProviders(_ action:(ProviderLibrary) throws -> Void) throws {
-        guard canConfigure && !busy && !shellRunning && !changingSession else { throw PocketError("Wait for Pi to finish its current work.") }
+        guard canConfigure && !busy && !changingSession else { throw PocketError("Wait for Pi to finish its current work.") }
         try action(providers)
         refreshProviders()
         ready = false
@@ -340,7 +347,7 @@ final class Notebook: ObservableObject {
             completion(Result { try file.save(changes,duringTurn:duringTurn) })
             return
         }
-        guard canConfigure && !busy && !shellRunning && !changingSession else {
+        guard canConfigure && !busy && !changingSession else {
             completion(.failure(PocketError("Wait for Pi to finish before saving settings.")))
             return
         }
@@ -383,7 +390,7 @@ final class Notebook: ObservableObject {
         UserDefaults.standard.set(pinnedSessions.sorted(),forKey:"pinnedSessions")
     }
     func openSession(_ session:SavedSession) {
-        guard ready, !busy, !shellRunning, !creatingSession else { return }
+        guard ready, !busy, !creatingSession else { return }
         guard session.id != (openingSession?.id ?? sessionPath) else { return }
         openingSession = session
         if switchRequest == nil { requestSwitch(session) }
@@ -477,7 +484,6 @@ final class Notebook: ObservableObject {
                 endSessionSwitch()
                 send("get_state")
             }
-            if item["command"] as? String == "bash" { shellRunning = false }
             if item["command"] as? String == "get_messages" {
                 let valid = item["success"] as? Bool == true && linesFromRPC != nil
                 let error = valid ? nil : (item["error"] as? String ?? "Pi did not return the conversation history.")

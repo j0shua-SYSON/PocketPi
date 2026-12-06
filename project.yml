@@ -1,4 +1,7 @@
 name: PocketPi
+packages:
+  SwiftTerm:
+    path: work/swiftterm
 options:
   deploymentTarget:
     iOS: "17.0"
@@ -12,6 +15,9 @@ targets:
   PocketPi:
     type: application
     platform: iOS
+    dependencies:
+      - package: SwiftTerm
+        product: SwiftTerm
     info:
       path: work/AppInfo.plist
       properties:

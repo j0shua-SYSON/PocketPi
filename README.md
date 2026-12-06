@@ -20,7 +20,7 @@ macOS also inspects the executable’s signed App ID, and Windows can do the sam
 | Attach a photo or file | Tap **+** in the composer. **File** lists your PocketPi workspace and offers **Browse in Files** for other locations. Photos require a model that accepts images. |
 | Search the web | Ask Pi to search, or choose **+ → Web search** to add a link to your draft. |
 | Use a browser | Open **Browser**, or ask Pi to open and interact with a page. You share the same tab. |
-| Run a shell command | Choose **Shell command** in the chat menu. Tap code or tool output to expand and copy it. |
+| Run a shell command | Open **Terminal** for an interactive Linux shell in the current workspace. Esc, Tab, Ctrl, arrows and shell punctuation sit above the keyboard. Switching tabs keeps the shell and its scrollback. |
 | Use a skill or command | Choose **+ → Skills and commands** to see what Pi has loaded. |
 | Install Pi packages | Open the chat menu **→ Packages**. Search the gallery, review a package and tap **Install**. Pi loads its resources on-device. Open **Installed** to remove it. |
 
@@ -29,6 +29,8 @@ Open **Settings** from the chat menu or sidebar to adjust message queues, contex
 **Background activity** is optional for sideloaded builds. It uses location updates during an active task and discards the coordinates. iOS may show a location indicator, use more battery or suspend the app. [Apple’s background-mode guidance](https://developer.apple.com/app-store/review/guidelines/#software-requirements)
 
 ## Build and source
+
+The Terminal uses SwiftTerm’s native iOS view and an ios-linuxkit pseudo-terminal. Each working folder has its own shell for the lifetime of the app. [SwiftTerm 1.99.5](https://github.com/migueldeicaza/SwiftTerm/tree/ec2cb009ad72ff56ef7046c5977278ea674f4f85)
 
 GitHub Actions builds the unsigned IPA and runs iPhone and iPad simulator tests. Local dependencies and build products go in the ignored `work/` directory. [Build workflow](https://github.com/j0shua-SYSON/PocketPi/actions/workflows/build.yml) · [Build scripts](Scripts)
 

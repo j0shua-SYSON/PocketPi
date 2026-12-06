@@ -9,7 +9,8 @@ if [[ ${2:-} == --boot ]]; then
   xcrun simctl bootstatus "$device" -b > "work/$family-boot.log" 2>&1 &
   exit 0
 fi
-settings=(-project PocketPi.xcodeproj -scheme PocketPi -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath work/simulator)
+settings=(-project PocketPi.xcodeproj -scheme PocketPi -configuration Debug -destination "platform=iOS Simulator,id=$device" -derivedDataPath work/simulator
+  -clonedSourcePackagesDirPath work/packages -packageCachePath work/cache/swiftpm -skipPackagePluginValidation)
 xcodebuild -quiet "${settings[@]}" build-for-testing
 xcrun simctl bootstatus "$device" -b
 if [[ $family == iPad ]]; then xcrun simctl ui "$device" appearance dark; else xcrun simctl ui "$device" appearance light; fi

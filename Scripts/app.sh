@@ -2,7 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 xcodebuild -quiet -project PocketPi.xcodeproj -scheme PocketPi -configuration Release -destination 'generic/platform=iOS' \
-  -derivedDataPath work/device CODE_SIGNING_ALLOWED=NO build
+  -derivedDataPath work/device -clonedSourcePackagesDirPath work/packages -packageCachePath work/cache/swiftpm \
+  -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build
 mkdir -p work/package/Payload
 ditto work/device/Build/Products/Release-iphoneos/PocketPi.app work/package/Payload/PocketPi.app
 python3 - <<'PY'
@@ -18,6 +19,7 @@ for key in ["CFBundleIcons", "CFBundleIcons~ipad"]:
     assert info[key]["CFBundlePrimaryIcon"]["CFBundleIconName"] == "PocketPi"
 assert (app / "Assets.car").stat().st_size > 0
 assert (app / "root.tar.gz").is_file()
+assert (app / "SwiftTerm-LICENSE.txt").is_file()
 PY
 (cd work/package && /usr/bin/zip -qry ../PocketPi-unsigned.ipa Payload)
 unzip -tq work/PocketPi-unsigned.ipa

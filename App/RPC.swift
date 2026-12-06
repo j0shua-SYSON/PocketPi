@@ -24,6 +24,26 @@ final class RPC {
 
     func launch() { control.async { self.startIfConfigured() } }
 
+    func startTerminal(in folder:UUID?, columns:Int, rows:Int, completion:@escaping (Result<(OpaquePointer,FileHandle),Error>) -> Void) {
+        control.async {
+            let result = Result { () -> (OpaquePointer,FileHandle) in
+                guard self.booted else { throw PocketError("The Linux workspace is still starting.") }
+                var cwd = "/workspace"
+                if let folder {
+                    guard let entry = self.folders.entries.first(where: { $0.id == folder && !$0.needsAccess }) else {
+                        throw PocketError("Reconnect this working folder before starting a shell.")
+                    }
+                    cwd = entry.point
+                }
+                var handle:OpaquePointer?, reader:Int32 = -1
+                let status = pp_pty_start(cwd,Int32(columns),Int32(rows),&handle,&reader)
+                guard status == 0, let handle else { throw PocketError("Linux could not open a terminal (\(status)).") }
+                return (handle,FileHandle(fileDescriptor:reader,closeOnDealloc:true))
+            }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
     func beginLogin(_ id:String, provider:String) {
         control.async {
             self.queuedLogin = (id,provider)

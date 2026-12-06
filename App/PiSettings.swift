@@ -82,7 +82,7 @@ struct PiSettingsView: View {
                          if saving { ProgressView().accessibilityLabel("Saving settings") }
                          else {
                              Button("Save",action:save)
-                                 .disabled(!changes.isEmpty && (!loaded || !book.canConfigure || book.shellRunning || book.busy || book.changingSession))
+                                 .disabled(!changes.isEmpty && (!loaded || !book.canConfigure || book.busy || book.changingSession))
                          }
                      }
                  }

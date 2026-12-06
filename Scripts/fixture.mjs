@@ -112,6 +112,10 @@ export async function startFixture() {
       const bytes = Buffer.from(image.image_url.url.split(",")[1],"base64");
       assert(image.image_url.url.startsWith("data:image/jpeg;base64,") && bytes[0] === 255 && bytes[1] === 216 && bytes.length > 100);
       answer = JSON.stringify(latest.content).includes("Caption proof") ? "Caption and photo received." : "Photo received.";
+    } else if (JSON.stringify(latest.content).includes("Run the background command.")) {
+      const reply = history.slice(history.lastIndexOf(latest)+1).find(m=>m.role==="tool");
+      if (!reply) call = {id:"background1",name:"bash",args:{command:"sleep 42 && date +background-%s"}};
+      else { assert(/background-\d+/.test(reply.content)); answer = "Background command complete."; }
     } else if (JSON.stringify(latest.content).includes("Search the index")) {
       assert(body.tools.some(t=>t.function.name==="web_search"));
       const replies = history.slice(history.lastIndexOf(latest)+1).filter(m=>m.role==="tool");

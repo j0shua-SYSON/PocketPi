@@ -10,6 +10,13 @@ if [[ ! -d work/linuxkit/.git ]]; then
   git -C work/linuxkit checkout -q --detach FETCH_HEAD
 fi
 [[ $(git -C work/linuxkit rev-parse HEAD) == "$linuxkit_revision" ]]
+if [[ ! -d work/swiftterm/.git ]]; then
+  git init -q work/swiftterm
+  git -C work/swiftterm fetch -q --depth 1 https://github.com/migueldeicaza/SwiftTerm.git "$swiftterm_revision"
+  git -C work/swiftterm checkout -q --detach FETCH_HEAD
+fi
+[[ $(git -C work/swiftterm rev-parse HEAD) == "$swiftterm_revision" ]]
+cp work/swiftterm/LICENSE work/resources/SwiftTerm-LICENSE.txt
 python3 -m venv work/venv
 work/venv/bin/pip install --disable-pip-version-check meson==1.7.2 ninja==1.11.1.4
 cp work/linuxkit/LICENSE.IOS work/resources/

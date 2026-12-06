@@ -3,6 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cp LICENSE work/resources/GPL-3.0.txt
 work/tools/xcodegen/bin/xcodegen generate
+mkdir -p PocketPi.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+cp work/swiftterm/Package.resolved PocketPi.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
 python3 - <<'PY'
 import re
 from pathlib import Path

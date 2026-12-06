@@ -7,4 +7,10 @@ int pp_folder(const char *source, const char *point);
 int pp_start(int input, int output, int error, const char *cwd, int login, const char *session);
 int pp_package(int input, int output, int install, const char *source);
 int pp_wait(int pid);
+struct pp_pty;
+int pp_pty_start(const char *cwd, int columns, int rows, struct pp_pty **handle, int *reader);
+int pp_pty_input(struct pp_pty *handle, const unsigned char *bytes, int count);
+void pp_pty_resize(struct pp_pty *handle, int columns, int rows);
+int pp_pty_status(struct pp_pty *handle, int *status);
+void pp_pty_release(struct pp_pty *handle);
 #endif

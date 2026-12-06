@@ -117,7 +117,7 @@ struct SessionSidebar: View {
                 .frame(minHeight:46).contentShape(Rectangle())
         }
         .buttonStyle(SessionButtonStyle(selected:selected))
-        .disabled(!book.ready || book.busy || book.shellRunning || book.creatingSession)
+        .disabled(!book.ready || book.busy || book.creatingSession)
         .listRowSeparator(.hidden).listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top:2,leading:10,bottom:2,trailing:10))
         .accessibilityValue(session.date.formatted(date:.abbreviated,time:.shortened))

@@ -14,7 +14,6 @@ struct ComposerEditor:UIViewRepresentable {
     @Binding var text:String
     @Binding var focused:Bool
     let prompt:String
-    let shell:Bool
 
     final class TextView:UITextView {
         let placeholder = UILabel()
@@ -61,13 +60,9 @@ struct ComposerEditor:UIViewRepresentable {
     }
     func updateUIView(_ view:TextView,context:Context) {
         context.coordinator.editor = self
-        let font = shell ? UIFontMetrics(forTextStyle:.body).scaledFont(for:UIFont.monospacedSystemFont(ofSize:17,weight:.regular),compatibleWith:view.traitCollection) : UIFont.preferredFont(forTextStyle:.title3,compatibleWith:view.traitCollection)
+        let font = UIFont.preferredFont(forTextStyle:.title3,compatibleWith:view.traitCollection)
         if view.font != font { view.font = font; view.placeholder.font = font }
-        view.autocapitalizationType = shell ? .none : .sentences
-        view.autocorrectionType = shell ? .no : .default
-        view.smartDashesType = shell ? .no : .default
-        view.smartQuotesType = shell ? .no : .default
-        view.spellCheckingType = shell ? .no : .default
+        view.autocapitalizationType = .sentences
         view.accessibilityLabel = prompt
         view.placeholder.text = prompt
         if view.text != text && view.markedTextRange == nil { view.text = text }

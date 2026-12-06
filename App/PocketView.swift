@@ -27,12 +27,13 @@ private struct PiMark: View {
 }
 
 enum Destination: String, CaseIterable {
-    case chat = "Chat", browser = "Browser", folders = "Folders"
+    case chat = "Chat", browser = "Browser", terminal = "Terminal", folders = "Folders"
 
     var symbol: String {
         switch self {
         case .chat: return "bubble.left.and.bubble.right"
         case .browser: return "safari"
+        case .terminal: return "terminal"
         case .folders: return "folder"
         }
     }
@@ -41,9 +42,7 @@ enum Destination: String, CaseIterable {
 private struct ConversationView: View {
     private struct SavedDraft {
         var text = ""
-        var command = ""
         var photo:Data?
-        var shell = false
     }
     private struct PhotoRequest:Identifiable {
         let id:UUID
@@ -79,16 +78,9 @@ private struct ConversationView: View {
     @State private var pendingPhotos:Set<UUID> = []
     @State private var writing = false
     private var preparingPhoto:Bool { pendingPhotos.contains(book.composerID) }
-    private var shell:Bool {
-        get { drafts[book.composerID]?.shell ?? false }
-        nonmutating set { drafts[book.composerID,default:SavedDraft()].shell = newValue }
-    }
     private var draft:String {
-        get { shell ? drafts[book.composerID]?.command ?? "" : drafts[book.composerID]?.text ?? "" }
-        nonmutating set {
-            if shell { drafts[book.composerID,default:SavedDraft()].command = newValue }
-            else { drafts[book.composerID,default:SavedDraft()].text = newValue }
-        }
+        get { drafts[book.composerID]?.text ?? "" }
+        nonmutating set { drafts[book.composerID,default:SavedDraft()].text = newValue }
     }
     private var photoData:Data? {
         get { drafts[book.composerID]?.photo }
@@ -102,9 +94,9 @@ private struct ConversationView: View {
         book.dialog.flatMap { ["confirm","input"].contains($0.method) ? $0 : nil }
     }
     private var canSend:Bool {
-        !book.changingSession && book.history.error == nil && (shell || !preparingPhoto) && book.ready && (shell ? !book.shellRunning : book.model != nil)
-        && (!draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || (photoData != nil && !shell))
-        && (photoData == nil || shell || book.model?.acceptsImages == true)
+        !book.changingSession && book.history.error == nil && !preparingPhoto && book.ready && book.model != nil
+        && (!draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || photoData != nil)
+        && (photoData == nil || book.model?.acceptsImages == true)
     }
     private var surface:Color {
         colorScheme == .dark ? Color(red:0.165,green:0.172,blue:0.183) : Color(uiColor:.systemBackground)
@@ -121,6 +113,7 @@ private struct ConversationView: View {
                         conversation.opacity(destination == .chat ? 1 : 0)
                             .accessibilityHidden(destination != .chat).allowsHitTesting(destination == .chat)
                         if destination == .browser { BrowserView(browser:book.browser) }
+                        if destination == .terminal { terminal }
                         if destination == .folders { FolderView(book:book) }
                     }.navigationTitle(destination == .chat ? activeFolder : destination.rawValue)
                      .navigationBarTitleDisplayMode(.inline)
@@ -137,6 +130,8 @@ private struct ConversationView: View {
                         .tabItem { Label("Chat",systemImage:Destination.chat.symbol) }.tag(Destination.chat)
                     NavigationStack { BrowserView(browser:book.browser) }
                         .tabItem { Label("Browser",systemImage:Destination.browser.symbol) }.tag(Destination.browser)
+                    NavigationStack { terminal.navigationTitle("Terminal").navigationBarTitleDisplayMode(.inline) }
+                        .tabItem { Label("Terminal",systemImage:Destination.terminal.symbol) }.tag(Destination.terminal)
                     NavigationStack { FolderView(book:book) }
                         .tabItem { Label("Folders",systemImage:Destination.folders.symbol) }.tag(Destination.folders)
                 }
@@ -208,6 +203,10 @@ private struct ConversationView: View {
             } else { Button("OK") { book.problem = nil } }
         } message: { Text(shortRequest?.message ?? book.problem ?? "") }
     }
+    private var terminal: some View {
+        TerminalScreen(session:book.terminalSession(), visible:destination == .terminal, workspaceReady:book.workspaceReady)
+            .id(book.currentFolder)
+    }
     private var sidebar: some View {
         SessionSidebar(book:book,destination:Binding(get:{ destination },set:{ destination = $0; column = .detail }),open:{ session in
             destination = .chat
@@ -236,7 +235,7 @@ private struct ConversationView: View {
                     if book.history.isRetrying { ProgressView("Loading history…") }
                     else { Button("Retry loading history") { book.retryHistory() }.disabled(!book.ready) }
                 }
-            } else if book.lines.isEmpty && book.draftReply.isEmpty && book.pending.isEmpty && !book.busy && !book.shellRunning {
+            } else if book.lines.isEmpty && book.draftReply.isEmpty && book.pending.isEmpty && !book.busy {
                 VStack(spacing:16) {
                     PiMark().frame(width:48,height:48)
                     Text(book.ready ? "What are we building?" : book.status)
@@ -266,16 +265,16 @@ private struct ConversationView: View {
                                     if let error = prompt.error {
                                         Text(error).font(.caption).foregroundStyle(.red)
                                         Button("Edit and retry") {
-                                            shell = false; draft = prompt.text; photoData = prompt.photo
+                                            draft = prompt.text; photoData = prompt.photo
                                             book.pending.removeAll { $0.id == prompt.id }; writing = true
                                         }
                                     } else { Text("Sending to Pi…").font(.caption).foregroundStyle(.secondary) }
                                 }.frame(maxWidth:.infinity,alignment:.trailing)
                             }
-                            if book.busy || book.shellRunning {
+                            if book.busy {
                                 HStack(spacing:8) {
                                     ProgressView().controlSize(.small)
-                                    Text(book.shellRunning ? "Running command…" : "Pi is working…").font(.footnote).foregroundStyle(.secondary)
+                                    Text("Pi is working…").font(.footnote).foregroundStyle(.secondary)
                                 }
                             }
                             Color.clear.frame(height:1).id("bottom")
@@ -338,7 +337,6 @@ private struct ConversationView: View {
     }
     private var actions: some View {
         Menu {
-            Button(shell ? "Message Pi" : "Shell command",systemImage:"terminal") { writing = false; shell.toggle() }
             Button("Models",systemImage:"cpu") { showModels = true }
             Button("Packages",systemImage:"shippingbox") { showPackages = true }
                 .accessibilityIdentifier("package-gallery")
@@ -347,8 +345,8 @@ private struct ConversationView: View {
     }
     private var composer: some View {
         VStack(alignment:.leading,spacing:9) {
-            if !shell && preparingPhoto { ProgressView("Preparing photo").controlSize(.small).font(.caption).padding(.horizontal,8) }
-            if !shell, let photoData, let image = UIImage(data:photoData) {
+            if preparingPhoto { ProgressView("Preparing photo").controlSize(.small).font(.caption).padding(.horizontal,8) }
+            if let photoData, let image = UIImage(data:photoData) {
                 HStack(spacing:10) {
                     Image(uiImage:image).resizable().scaledToFill().frame(width:52,height:52).clipShape(RoundedRectangle(cornerRadius:9))
                     if book.model?.acceptsImages == false {
@@ -361,20 +359,19 @@ private struct ConversationView: View {
                     .transition(reduceMotion ? .identity : .opacity.combined(with:.move(edge:.bottom)))
             }
             let editorID = book.composerID
-            let field:WritableKeyPath<SavedDraft,String> = shell ? \.command : \.text
-            ComposerEditor(text:Binding(get:{ drafts[editorID]?[keyPath:field] ?? "" },set:{ drafts[editorID,default:SavedDraft()][keyPath:field] = $0 }),focused:$writing,
-                           prompt:shell ? "Shell command" : (book.busy ? (duringTurn == "followUp" ? "Queue a follow-up" : "Steer Pi") : "Ask Pi"),shell:shell)
-                .id(shell).id(editorID).padding(.horizontal,7).padding(.top,5)
+            ComposerEditor(text:Binding(get:{ drafts[editorID]?.text ?? "" },set:{ drafts[editorID,default:SavedDraft()].text = $0 }),focused:$writing,
+                           prompt:book.busy ? (duringTurn == "followUp" ? "Queue a follow-up" : "Steer Pi") : "Ask Pi")
+                .id(editorID).padding(.horizontal,7).padding(.top,5)
             HStack(spacing:7) {
                 Menu {
                     Button("Photo",systemImage:"photo") {
                         guard let model = book.model else { return }
                         writing = false
                         photoRequest = PhotoRequest(id:book.composerID,side:model.photoSide,bytes:model.photoBytes)
-                    }.disabled(book.model?.acceptsImages != true || shell || preparingPhoto)
-                    Button("File",systemImage:"doc") { fileDestination = book.composerID; showFile=true }.disabled(shell)
-                    Button("Web search",systemImage:"magnifyingglass") { searchPanel = true; showCommands = true }.disabled(shell)
-                    Button("Skills and commands",systemImage:"command") { searchPanel = false; showCommands = true }.disabled(shell)
+                    }.disabled(book.model?.acceptsImages != true || preparingPhoto)
+                    Button("File",systemImage:"doc") { fileDestination = book.composerID; showFile=true }
+                    Button("Web search",systemImage:"magnifyingglass") { searchPanel = true; showCommands = true }
+                    Button("Skills and commands",systemImage:"command") { searchPanel = false; showCommands = true }
                 } label: {
                     Image(systemName:"plus").font(.system(size:19,weight:.medium)).foregroundStyle(.primary)
                         .frame(width:38,height:38).background(controlSurface,in:Circle()).frame(minWidth:44,minHeight:44)
@@ -407,17 +404,16 @@ private struct ConversationView: View {
                                 height:min(460,max(240,windowSize.height-80)),detent:$modelDetent) {
                         ModelsView(book:book,onNavigate:{ modelDetent = .large })
                     }
-                if shell { Label("Shell",systemImage:"terminal").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-                if book.busy || book.shellRunning {
-                    Button { book.send(book.shellRunning ? "abort_bash" : "abort") } label: {
+                if book.busy {
+                    Button { book.send("abort") } label: {
                         Image(systemName:"stop.fill").font(.caption).frame(width:36,height:36)
                             .background(controlSurface,in:Circle()).frame(minWidth:44,minHeight:44)
                     }.buttonStyle(.plain).accessibilityLabel("Stop")
                 }
                 Button {
                     followsTail = true
-                    if shell { book.send("bash",["command":draft]) } else { book.submit(draft,photo:photoData); photoData=nil }
+                    book.submit(draft,photo:photoData); photoData=nil
                     draft = ""; writing = false
                 } label: {
                     Image(systemName:"arrow.up").font(.system(size:19,weight:.bold))
