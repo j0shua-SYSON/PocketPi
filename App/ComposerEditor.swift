@@ -98,7 +98,7 @@ private struct ComposerEditor:UIViewRepresentable {
             measure.textContainer.lineFragmentPadding = view.textContainer.lineFragmentPadding
             measure.isScrollEnabled = false
             measure.text = Array(repeating:"M",count:6).joined(separator:"\n")
-            maxInlineHeight = ceil(measure.sizeThatFits(CGSize(width:1024,height:.greatestFiniteMagnitude)).height)
+            maxInlineHeight = ceil(measure.sizeThatFits(CGSize(width:1024,height:CGFloat.greatestFiniteMagnitude)).height)
         }
         func textViewDidChange(_ textView:UITextView) {
             (textView as? TextView)?.placeholder.isHidden = !textView.text.isEmpty

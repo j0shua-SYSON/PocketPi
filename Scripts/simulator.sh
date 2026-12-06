@@ -85,7 +85,15 @@ cp Scripts/trace-start.mjs "$state/trace.mjs"
 launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")
 pid=$(echo "$launch" | awk '/: [0-9]+$/ {print $NF}' | tail -1)
 echo "Simulator $device launched $bundle as $pid"
+inspect_mount() {
+  local current
+  current=$(xcrun simctl get_app_container "$device" "$fixture_bundle" data) || return
+  ls -ldi "$mount_fixture" "$current/Documents" || true
+  ls -la "$current/Documents" || true
+  find "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Containers" -name guest-proof.txt -print || true
+}
 diagnose() {
+  inspect_mount
   tail -c 8000 "$log" || true
   if grep -q 'Pi exited (wait status' "$log" 2>/dev/null; then
     local retry="$PWD/work/$family-retry.log"
@@ -132,9 +140,7 @@ data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 fixture_data=$(xcrun simctl get_app_container "$device" "$fixture_bundle" data)
 if [[ ! -f "$fixture_data/Documents/guest-proof.txt" ]]; then
   echo "Verification could not find the guest write in the fixture's current Documents directory."
-  ls -ldi "$mount_fixture" "$fixture_data/Documents" || true
-  ls -la "$fixture_data/Documents" || true
-  find "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Containers" -name guest-proof.txt -print || true
+  inspect_mount
 fi
 test "$(cat "$fixture_data/Documents/guest-proof.txt")" = 'Folder-mounted.'
 test "$(cat "$data/Documents/Clipboard project/proof.txt")" = 'Folder copy proof.'

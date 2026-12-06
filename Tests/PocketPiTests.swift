@@ -75,18 +75,28 @@ final class PocketPiTests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
     }
+    private func rotateChat(_ app:XCUIApplication,to orientation:UIDeviceOrientation) {
+        XCUIDevice.shared.orientation = orientation
+        let picker = app.buttons["Choose model"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+            let frame = app.frame
+            guard (frame.width > frame.height) == orientation.isLandscape, picker.exists, picker.isHittable else { return false }
+            return frame.contains(picker.frame) && picker.frame.midY > frame.midY
+        },object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:15),.completed,app.debugDescription)
+    }
 
     func testPiProviderSelectionAndShellCommand() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         launchChat(app)
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
-        if tablet { XCUIDevice.shared.orientation = .portrait }
+        if tablet { rotateChat(app,to:.portrait) }
         let picker = app.buttons["Choose model"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout:30))
         if tablet {
             capture(app,"Portrait chat")
-            XCUIDevice.shared.orientation = .landscapeLeft
+            rotateChat(app,to:.landscapeLeft)
             XCTAssertTrue(app.buttons["Folders"].firstMatch.waitForExistence(timeout:10))
             XCTAssertTrue(picker.isHittable)
         }
