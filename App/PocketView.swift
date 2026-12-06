@@ -62,7 +62,7 @@ private struct ConversationView: View {
     @State private var visibility: NavigationSplitViewVisibility = .all
     @ScaledMetric(relativeTo:.body) private var readingWidth: CGFloat = 680
     @State private var drafts:[UUID:SavedDraft] = [:]
-    @State private var showModels = false
+    @State private var modelPresentation:ComposerPresentation?
     @State private var modelDetent = PresentationDetent.medium
     @State private var showSettings = false
     @State private var showPackages = false
@@ -72,7 +72,7 @@ private struct ConversationView: View {
     @State private var column: NavigationSplitViewColumn = .detail
     @State private var compactChatOpen = true
     @State private var dialogText = ""
-    @State private var showCommands = false
+    @State private var commandPresentation:ComposerPresentation?
     @State private var focusAfterPicker:UUID?
     @State private var searchPanel = false
     @State private var photoRequest:PhotoRequest?
@@ -92,6 +92,7 @@ private struct ConversationView: View {
     private var usesSplitNavigation:Bool { UIDevice.current.userInterfaceIdiom == .pad || widthClass == .regular }
     private var activeFolder: String { book.folders.first(where: { $0.id == book.currentFolder })?.name ?? "PocketPi" }
     private var usePopover: Bool { widthClass == .regular && !typeSize.isAccessibilitySize }
+    private var pickerStyle:ComposerPresentation { usePopover ? .popover : .sheet }
     private var pickerWidth: CGFloat { min(392,max(260,windowSize.width-48)) }
     private var shortRequest: Dialog? {
         book.dialog.flatMap { ["confirm","input"].contains($0.method) ? $0 : nil }
@@ -176,8 +177,8 @@ private struct ConversationView: View {
             }
         }
         .onChange(of:scenePhase) { if scenePhase == .active { book.background.resume() } }
-        .onChange(of:showModels) { _,visible in if !visible { modelDetent = initialModelDetent } }
-        .onChange(of:book.configuredProviders.count,initial:true) { if !showModels { modelDetent = initialModelDetent } }
+        .onChange(of:modelPresentation) { if modelPresentation == nil { modelDetent = initialModelDetent } }
+        .onChange(of:book.configuredProviders.count,initial:true) { if modelPresentation == nil { modelDetent = initialModelDetent } }
         .onChange(of:destination) { if destination != .chat { writing = false } }
         .onChange(of:book.composerID) { writing = false }
         .onChange(of:book.transcriptIdentity) { followsTail = true; expandedActivities.removeAll() }
@@ -262,7 +263,7 @@ private struct ConversationView: View {
                     Text(book.ready ? "What are we building?" : book.status)
                         .font(.system(.title,design:.serif).weight(.semibold)).multilineTextAlignment(.center)
                     if !book.ready && book.runtimeFailure == nil {
-                        if book.canConfigure { Button("Connect a provider") { showModels = true }.buttonStyle(.bordered) }
+                        if book.canConfigure { Button("Connect a provider") { modelPresentation = pickerStyle }.buttonStyle(.bordered) }
                         else { ProgressView().controlSize(.small) }
                     }
                 }.multilineTextAlignment(.center).padding().frame(maxWidth:420)
@@ -364,7 +365,7 @@ private struct ConversationView: View {
     }
     private var actions: some View {
         Menu {
-            Button("Models",systemImage:"cpu") { showModels = true }
+            Button("Models",systemImage:"cpu") { modelPresentation = pickerStyle }
             Button("Packages",systemImage:"shippingbox") { showPackages = true }
                 .accessibilityIdentifier("package-gallery")
             Button("Settings",systemImage:"gearshape") { showSettings = true }
@@ -377,7 +378,7 @@ private struct ConversationView: View {
                 HStack(spacing:10) {
                     Image(uiImage:image).resizable().scaledToFill().frame(width:52,height:52).clipShape(RoundedRectangle(cornerRadius:9))
                     if book.model?.acceptsImages == false {
-                        Button("Choose a model that supports photos") { showModels = true }
+                        Button("Choose a model that supports photos") { modelPresentation = pickerStyle }
                             .font(.subheadline).accessibilityIdentifier("photo-needs-model")
                     } else { Text("Photo").font(.subheadline.weight(.medium)) }
                     Button("Remove photo",systemImage:"xmark") { self.photoData=nil }.labelStyle(.iconOnly)
@@ -397,14 +398,14 @@ private struct ConversationView: View {
                         photoRequest = PhotoRequest(id:book.composerID,side:model.photoSide,bytes:model.photoBytes)
                     }.disabled(book.model?.acceptsImages != true || preparingPhoto)
                     Button("File",systemImage:"doc") { fileDestination = book.composerID; showFile=true }
-                    Button("Web search",systemImage:"magnifyingglass") { searchPanel = true; showCommands = true }
-                    Button("Skills and commands",systemImage:"command") { searchPanel = false; showCommands = true }
+                    Button("Web search",systemImage:"magnifyingglass") { searchPanel = true; commandPresentation = pickerStyle }
+                    Button("Skills and commands",systemImage:"command") { searchPanel = false; commandPresentation = pickerStyle }
                 } label: {
                     Image(systemName:"plus").font(.system(size:19,weight:.medium)).foregroundStyle(.primary)
                         .frame(width:38,height:38).background(controlSurface,in:Circle()).frame(minWidth:44,minHeight:44)
                 }
                 .accessibilityLabel("Add to message")
-                .composerPicker(isPresented:$showCommands,anchored:usePopover,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
+                .composerPicker(presentation:$commandPresentation,preferred:pickerStyle,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
                                 height:min(searchPanel ? 490 : (book.commands.isEmpty ? 300 : 420),max(240,windowSize.height-80)),
                                 onDismiss:{
                                     if focusAfterPicker == book.composerID { writing = true }
@@ -413,15 +414,15 @@ private struct ConversationView: View {
                     if searchPanel {
                         WebSearchPanel { link in
                             draft += (draft.isEmpty ? "" : " ") + link.absoluteString
-                            focusAfterPicker = book.composerID; showCommands = false
+                            focusAfterPicker = book.composerID; commandPresentation = nil
                         }
                     } else {
                         CommandsView(commands:book.commands) { command in
-                            draft = "/" + command.name + " "; focusAfterPicker = book.composerID; showCommands = false
+                            draft = "/" + command.name + " "; focusAfterPicker = book.composerID; commandPresentation = nil
                         }
                     }
                 }
-                Button { showModels = true } label: {
+                Button { modelPresentation = pickerStyle } label: {
                     HStack(spacing:7) {
                         Text(book.model?.name ?? (book.unavailableModel == nil ? "Models" : "Choose a model")).lineLimit(1).font(.subheadline.weight(.semibold))
                         if usePopover && book.effort != "off" && book.effortLevels.count > 1 {
@@ -429,9 +430,9 @@ private struct ConversationView: View {
                         }
                         Image(systemName:"chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     }.padding(.horizontal,13).padding(.vertical,8).background(controlSurface,in:Capsule())
-                     .foregroundStyle(.primary).frame(minHeight:44)
+                     .foregroundStyle(.primary).frame(minHeight:44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Choose model").accessibilityValue(book.model?.id ?? "")
-                .composerPicker(isPresented:$showModels,anchored:usePopover,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
+                .composerPicker(presentation:$modelPresentation,preferred:pickerStyle,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
                                 height:min(460,max(240,windowSize.height-80)),detent:$modelDetent) {
                         ModelsView(book:book,onNavigate:{ modelDetent = .large })
                     }
@@ -459,7 +460,8 @@ private struct ConversationView: View {
         }.padding(.horizontal,11).padding(.top,10).padding(.bottom,7)
         .background(surface,in:RoundedRectangle(cornerRadius:26,style:.continuous))
         .overlay { RoundedRectangle(cornerRadius:26,style:.continuous)
-                .strokeBorder(writing ? inkAccent.opacity(0.7) : Color.primary.opacity(contrast == .increased ? 0.48 : 0.16),lineWidth:writing ? 1.5 : 1) }
+                .strokeBorder(writing ? inkAccent.opacity(0.7) : Color.primary.opacity(contrast == .increased ? 0.48 : 0.16),lineWidth:writing ? 1.5 : 1)
+                .allowsHitTesting(false).accessibilityHidden(true) }
         .dismissKeyboardOnDownwardSwipe(while:writing) { writing = false }
         .shadow(color:.black.opacity(colorScheme == .dark ? 0.22 : 0.10),radius:12,y:4)
         .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.bottom,8)
@@ -481,44 +483,46 @@ private extension View {
         }
         else { defaultScrollAnchor(.bottom) }
     }
-    func composerPicker<Panel:View>(isPresented:Binding<Bool>,anchored:Bool,largeText:Bool,width:CGFloat,height:CGFloat,detent:Binding<PresentationDetent>? = nil,
+    func composerPicker<Panel:View>(presentation:Binding<ComposerPresentation?>,preferred:ComposerPresentation,largeText:Bool,width:CGFloat,height:CGFloat,detent:Binding<PresentationDetent>? = nil,
                                     onDismiss:@escaping () -> Void = {},@ViewBuilder panel:@escaping () -> Panel) -> some View {
-        modifier(ComposerPicker(isPresented:isPresented,anchored:anchored,largeText:largeText,width:width,height:height,detent:detent,onDismiss:onDismiss,panel:panel))
+        modifier(ComposerPicker(presentation:presentation,preferred:preferred,largeText:largeText,width:width,height:height,detent:detent,onDismiss:onDismiss,panel:panel))
     }
 }
 
+private enum ComposerPresentation:Equatable { case popover, sheet }
+
 private struct ComposerPicker<Panel:View>:ViewModifier {
-    @Binding var isPresented:Bool
-    let anchored:Bool
+    @Binding var presentation:ComposerPresentation?
+    let preferred:ComposerPresentation
     let largeText:Bool
     let width:CGFloat
     let height:CGFloat
     let detent:Binding<PresentationDetent>?
     let onDismiss:() -> Void
     let panel:() -> Panel
-    @State private var presentedAsPopover:Bool?
     @State private var sheetDetent:PresentationDetent = .medium
 
     func body(content:Content) -> some View {
-        content
-            .popover(isPresented:presentation(popover:true),attachmentAnchor:.rect(.bounds),arrowEdge:.bottom) {
+        switch presentation ?? preferred {
+        case .popover:
+            content.popover(isPresented:visible(.popover),attachmentAnchor:.rect(.bounds),arrowEdge:.bottom) {
                 panel().frame(width:width,height:height).presentationCompactAdaptation(.popover).onDisappear(perform:onDismiss)
             }
-            .sheet(isPresented:presentation(popover:false),onDismiss:onDismiss) {
+        case .sheet:
+            content.sheet(isPresented:visible(.sheet),onDismiss:{
+                sheetDetent = .medium
+                onDismiss()
+            }) {
                 panel()
                     .presentationDetents(largeText ? [.large] : [.medium,.large],selection:largeText ? .constant(.large) : (detent ?? $sheetDetent))
                     .presentationDragIndicator(.visible)
             }
-            .onChange(of:isPresented,initial:true) {
-                // Retain the active provider editor or command list while its iPad window resizes.
-                presentedAsPopover = isPresented ? anchored : nil
-                if !isPresented { sheetDetent = .medium }
-            }
+        }
     }
 
-    private func presentation(popover:Bool) -> Binding<Bool> {
-        Binding(get:{ isPresented && presentedAsPopover == popover },set:{ visible in
-            if !visible && presentedAsPopover == popover { isPresented = false }
+    private func visible(_ style:ComposerPresentation) -> Binding<Bool> {
+        Binding(get:{ presentation == style },set:{ visible in
+            if !visible && presentation == style { presentation = nil }
         })
     }
 }

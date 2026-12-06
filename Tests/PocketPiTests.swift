@@ -34,22 +34,46 @@ final class PocketPiTests: XCTestCase {
         let nav = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
         let picker = app.descendants(matching:.any).matching(NSPredicate(format:"identifier == 'File View' OR identifier == 'Browse View (Picker)' OR identifier BEGINSWITH 'DOC.browsingRoot'")).firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout:25),app.debugDescription)
-        if nav.buttons[name + ", Actions Menu"].firstMatch.isHittable || filesItem(item,in:app,timeout:3) != nil { return }
-        var container = filesItem(name,in:app,timeout:2)
-        if container == nil {
-            let phoneBack = nav.buttons["BackButton"].firstMatch
-            let historyBack = app.buttons["DOC.navBarButton.backInHistory"].firstMatch
-            if phoneBack.isHittable { phoneBack.tap() }
-            else if historyBack.isHittable { historyBack.tap() }
-            container = filesItem(name,in:app,timeout:10)
+        func cell(_ prefix:String) -> XCUIElement {
+            app.cells.matching(NSPredicate(format:"label BEGINSWITH[c] %@",prefix)).firstMatch
         }
-        if container == nil {
-            let browse = app.buttons["Browse"].firstMatch
-            if browse.isHittable { browse.tap() }
-            try XCTUnwrap(filesItem("On My i",in:app),app.debugDescription).tap()
-            container = filesItem(name,in:app)
+        func visible(_ element:XCUIElement) -> Bool { element.exists && element.isHittable }
+        let browse = app.buttons["Browse"].firstMatch
+        let location = cell("On My i")
+        let back = nav.buttons["BackButton"].firstMatch
+        let history = app.buttons["DOC.navBarButton.backInHistory"].firstMatch
+        let folder = cell(name)
+        let marker = cell(item)
+        let title = nav.buttons[name + ", Actions Menu"].firstMatch
+        var openedBrowse = false
+        var openedLocation = false
+        // Browse may restore a directory inside another app instead of showing Locations.
+        for _ in 0..<9 {
+            if visible(title) || visible(marker) { return }
+            if visible(folder) {
+                folder.tap()
+                XCTAssertNotNil(filesItem(item,in:app,timeout:25),app.debugDescription)
+                return
+            }
+            if !openedBrowse && visible(browse) && !browse.isSelected {
+                openedBrowse = true
+                browse.tap()
+            } else if !openedLocation && visible(location) {
+                openedLocation = true
+                location.tap()
+            } else if visible(back) { back.tap() }
+            else if visible(history) { history.tap() }
+            else if !openedBrowse && visible(browse) {
+                openedBrowse = true
+                browse.tap()
+            }
+            // Let the restored directory publish its listings before moving back another level.
+            let listed = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+                visible(marker) || visible(folder)
+            },object:nil)
+            _ = XCTWaiter.wait(for:[listed],timeout:4)
         }
-        try XCTUnwrap(container,app.debugDescription).tap()
+        XCTFail("Files did not reach the directory containing " + item + "\n" + app.debugDescription)
     }
     private func terminal(in app:XCUIApplication) -> XCUIElement {
         app.buttons["Terminal"].firstMatch.tap()
