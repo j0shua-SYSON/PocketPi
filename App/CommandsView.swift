@@ -17,7 +17,7 @@ struct CommandsView: View {
             }
             .overlay { if commands.isEmpty { ContentUnavailableView("No installed commands", systemImage:"command",description:Text("Pi lists commands from installed skills, extensions and prompt templates here.")) } }
             .navigationTitle("Skills and commands").navigationBarTitleDisplayMode(.inline)
-            .searchable(text:$search,prompt:"Search commands")
+            .pickerSearch("Search commands",text:$search)
             .toolbar { Button("Done") { dismiss() } }
         }
     }

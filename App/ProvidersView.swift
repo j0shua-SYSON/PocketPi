@@ -63,7 +63,7 @@ struct ModelsView: View {
                     ContentUnavailableView.search(text:query)
                 }
             }.navigationTitle("Models").navigationBarTitleDisplayMode(.inline)
-             .searchable(text:$query,prompt:"Search models")
+             .pickerSearch("Search models",text:$query)
              .toolbar { Button("Done") { dismiss() } }
              .navigationDestination(for:ProviderRoute.self) { route in
                  switch route {
@@ -153,7 +153,7 @@ private struct ProviderModelsView:View {
             else if items.isEmpty { Text("Pi has no available models for this provider. Check its credentials and configuration.").foregroundStyle(.secondary) }
             else if !query.isEmpty && rows.isEmpty { ContentUnavailableView.search(text:query) }
         }.navigationTitle(showMore ? "More models" : book.providers.name(provider)).navigationBarTitleDisplayMode(.inline)
-         .searchable(text:$query,prompt:"Search this provider")
+         .pickerSearch("Search this provider",text:$query)
     }
     private func row(_ item:ModelChoice,date:String?) -> some View {
         Button { choose(item) } label: {
@@ -180,9 +180,9 @@ private struct ProvidersView: View {
         List {
             Section {
                 Button("Add provider",systemImage:"plus") { path.append(.add) }
-                    .disabled(!book.canConfigure || book.busy).accessibilityIdentifier("add-provider")
+                    .disabled(!book.canChangeConfiguration).accessibilityIdentifier("add-provider")
                 Button("Import models.json",systemImage:"square.and.arrow.down") { importing = true }
-                    .disabled(!book.canConfigure || book.busy)
+                    .disabled(!book.canChangeConfiguration)
             }
             if !book.configuredProviders.isEmpty {
                 Section("Configured") {
@@ -241,7 +241,8 @@ private struct AddProviderView: View {
             if !query.isEmpty && choices.isEmpty && customEndpoints.isEmpty {
                 ContentUnavailableView.search(text:query).accessibilityIdentifier("provider-no-matches")
             }
-        }.navigationTitle("Add provider").navigationBarTitleDisplayMode(.inline).searchable(text:$query,prompt:"Find a provider")
+        }.navigationTitle("Add provider").navigationBarTitleDisplayMode(.inline)
+            .pickerSearch("Find a provider",text:$query)
     }
     private func matches(_ value:String) -> Bool { query.isEmpty || value.localizedCaseInsensitiveContains(query) }
     private func row(_ preset:ProviderPreset) -> some View {
@@ -265,7 +266,6 @@ private struct ProviderEditor: View {
     @State private var error = ""
     @State private var confirmRemove = false
     @State private var login:ProviderSignIn?
-    @State private var activeSignIn:ProviderSignIn?
     init(book:Notebook,preset:ProviderPreset?,endpoint:String?,existing:Bool,saved:@escaping () -> Void) {
         self.book = book; self.preset = preset; self.existing = existing; self.saved = saved
         savedFieldKeys = preset.flatMap { try? book.providers.savedFields(for:$0) } ?? []
@@ -281,17 +281,27 @@ private struct ProviderEditor: View {
             }),name:config["name"] as? String ?? (endpoint == "ollama" ? "Ollama" : endpoint == "lm-studio" ? "LM Studio" : "")))
     }
     var body: some View {
+        VStack(spacing:0) {
+            if let flow = login {
+                ProviderSignInView(flow:flow,answer:{ book.rpc.answerLogin(flow.id,prompt:$0,value:$1) },close:{
+                    login = nil
+                    if flow.outcome == "connected" { saved() } else { book.cancelSignIn(flow) }
+                }).navigationBarBackButtonHidden(true)
+            } else {
+                editor
+            }
+        }.onDisappear { if let flow = login { book.cancelSignIn(flow) } }
+    }
+    private var editor:some View {
         Form {
             if let preset {
                 if let label = preset.oauth {
                     Section {
                         Button(label,systemImage:"person.crop.circle.badge.checkmark") {
                             do {
-                                let flow = try book.startSignIn(preset)
-                                activeSignIn = flow
-                                login = flow
+                                login = try book.startSignIn(preset)
                             } catch { self.error = error.localizedDescription }
-                        }.disabled(!book.canConfigure || book.busy).accessibilityIdentifier("sign-in-provider")
+                        }.disabled(!book.canChangeConfiguration).accessibilityIdentifier("sign-in-provider")
                     }
                 }
                 if !preset.fields.isEmpty { Section {
@@ -350,20 +360,13 @@ private struct ProviderEditor: View {
                         }
                         saved()
                     } catch { self.error = error.localizedDescription }
-                }.disabled(!book.canConfigure || book.busy).accessibilityIdentifier("save-provider") }
+                }.disabled(!book.canChangeConfiguration).accessibilityIdentifier("save-provider") }
                 if existing {
                     Button("Remove provider",role:.destructive) { confirmRemove = true }
-                        .disabled(!book.canConfigure || book.busy).accessibilityIdentifier("remove-provider")
+                        .disabled(!book.canChangeConfiguration).accessibilityIdentifier("remove-provider")
                 }
             }
         }.autocorrectionDisabled().textInputAutocapitalization(.never)
-         .sheet(item:$login,onDismiss:{
-             guard let flow = activeSignIn else { return }
-             activeSignIn = nil
-             if flow.outcome == "connected" { saved() } else { book.cancelSignIn(flow) }
-         }) { flow in
-             ProviderSignInView(flow:flow,answer:{ book.rpc.answerLogin(flow.id,prompt:$0,value:$1) },close:{ login = nil })
-         }
          .navigationTitle(preset?.name ?? (existing ? book.providers.name(draft.id) : "Custom endpoint")).navigationBarTitleDisplayMode(.inline)
          .alert("Remove provider?",isPresented:$confirmRemove) {
              Button("Remove",role:.destructive) {

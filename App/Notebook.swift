@@ -60,7 +60,7 @@ final class Notebook: ObservableObject {
     private var createdStateRequest:String?
     private var createdHistoryRequest:String?
     var changingSession:Bool { creatingSession || openingSession != nil }
-    var canStartSession:Bool { ready && !busy && !changingSession }
+    var canStartSession:Bool { ready && !history.awaitingStartup && !busy && !changingSession }
     private var switchRequest:String?
     private var switchingTo:String?
     private var transcriptRequest:String?
@@ -87,7 +87,7 @@ final class Notebook: ObservableObject {
     @Published private(set) var installedPackages: [String] = []
     @Published private(set) var packageOperation: String?
     @Published private(set) var packageError: String?
-    var canManagePackages:Bool { canConfigure && !busy && !changingSession && signingIn == nil && packageOperation == nil }
+    var canChangeConfiguration:Bool { canConfigure && !busy && !changingSession && signingIn == nil && packageOperation == nil }
     let browser = PocketBrowser()
     @Published var folders: [MountedFolder] = []
     @Published var currentFolder: UUID?
@@ -293,7 +293,7 @@ final class Notebook: ObservableObject {
         changePackage(source,install:false)
     }
     private func changePackage(_ source:String,install:Bool) {
-        guard canManagePackages else { packageError = "Wait for Pi to finish its current work."; return }
+        guard canChangeConfiguration else { packageError = "Wait for Pi to finish its current work."; return }
         packageError = nil
         packageOperation = source
         ready = false
@@ -308,7 +308,7 @@ final class Notebook: ObservableObject {
         }
     }
     func startSignIn(_ preset:ProviderPreset) throws -> ProviderSignIn {
-        guard preset.oauth != nil, canConfigure, !busy, !changingSession, signingIn == nil else { throw PocketError("Wait for Pi to finish its current work.") }
+        guard preset.oauth != nil, canChangeConfiguration else { throw PocketError("Wait for Pi to finish its current work.") }
         let flow = ProviderSignIn(preset)
         signingIn = flow
         ready = false
@@ -325,7 +325,7 @@ final class Notebook: ObservableObject {
         rpc.cancelLogin(flow.id)
     }
     func changeProviders(_ action:(ProviderLibrary) throws -> Void) throws {
-        guard canConfigure && !busy && !changingSession else { throw PocketError("Wait for Pi to finish its current work.") }
+        guard canChangeConfiguration else { throw PocketError("Wait for Pi to finish its current work.") }
         try action(providers)
         refreshProviders()
         ready = false
@@ -340,7 +340,7 @@ final class Notebook: ObservableObject {
             completion(Result { try file.save(changes,duringTurn:duringTurn) })
             return
         }
-        guard canConfigure && !busy && !changingSession else {
+        guard canChangeConfiguration else {
             completion(.failure(PocketError("Wait for Pi to finish before saving settings.")))
             return
         }

@@ -33,11 +33,12 @@ final class PackageGalleryTests: XCTestCase {
         waitUntilReady(install,in:app)
         install.tap()
         waitUntilReady(app.buttons["gallery-remove"].firstMatch,in:app)
-        app.navigationBars.buttons["Packages"].firstMatch.tap()
-        app.navigationBars.buttons["Done"].firstMatch.tap()
+        app.buttons["gallery-done"].firstMatch.tap()
 
         app.buttons["Add to message"].firstMatch.tap()
         app.buttons["Skills and commands"].firstMatch.tap()
+        let commandSearch = app.searchFields["Search commands"].firstMatch
+        commandSearch.tap(); commandSearch.typeText("package-proof")
         XCTAssertTrue(app.buttons["pi-command-package-proof"].firstMatch.waitForExistence(timeout:90),app.debugDescription)
         app.navigationBars.buttons["Done"].firstMatch.tap()
 

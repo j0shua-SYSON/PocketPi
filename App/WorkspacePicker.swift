@@ -73,6 +73,7 @@ struct WorkspacePicker: View {
             directory(root)
                 .navigationDestination(for: URL.self) { directory($0) }
         }
+        .accessibilityHidden(browseFiles)
         .sheet(isPresented: $browseFiles, onDismiss: {
             if let document = external {
                 external = nil

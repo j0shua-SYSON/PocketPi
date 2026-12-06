@@ -14,8 +14,8 @@ final class PocketPiTests: XCTestCase {
         if !toggle.isHittable || toggle.frame.midY > app.frame.height-80 { app.swipeUp() }
         toggle.coordinate(withNormalizedOffset:CGVector(dx:0.91,dy:0.5)).tap()
     }
-    private func visibleFolder(_ name:String,in app:XCUIApplication) -> XCUIElement? {
-        let query = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@ AND label CONTAINS[c] %@",name+",","item"))
+    private func filesItem(_ name:String,in app:XCUIApplication) -> XCUIElement? {
+        let query = app.cells.matching(NSPredicate(format:"label BEGINSWITH[c] %@",name))
         var match: XCUIElement?
         let visible = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
             match = query.allElementsBoundByIndex.first { $0.isHittable }
@@ -210,15 +210,21 @@ final class PocketPiTests: XCTestCase {
         let anchor = add.frame
         add.tap()
         app.buttons["Skills and commands"].tap()
-        let command = app.buttons["pi-command-check-project"]
-        XCTAssertTrue(command.waitForExistence(timeout:15),app.debugDescription)
+        let commandBar = app.navigationBars["Skills and commands"].firstMatch
+        XCTAssertTrue(commandBar.waitForExistence(timeout:15),app.debugDescription)
         if tablet {
-            XCTAssertLessThan(command.frame.width,app.frame.width * 0.65)
-            XCTAssertLessThan(command.frame.midY,anchor.midY)
+            XCTAssertLessThan(commandBar.frame.width,app.frame.width * 0.65)
+            XCTAssertLessThan(commandBar.frame.midY,anchor.midY)
         }
+        let commandSearch = app.searchFields["Search commands"].firstMatch
+        commandSearch.tap()
+        commandSearch.typeText("check-project")
+        let command = app.buttons["pi-command-check-project"]
+        XCTAssertTrue(command.waitForExistence(timeout:10),app.debugDescription)
         capture(app,"Commands")
         command.tap()
-        XCTAssertTrue((composer.value as? String)?.hasPrefix("/check-project") == true)
+        let inserted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value BEGINSWITH '/check-project'"),object:composer)
+        XCTAssertEqual(XCTWaiter.wait(for:[inserted],timeout:10),.completed,app.debugDescription)
         add.tap()
         app.buttons["Web search"].firstMatch.tap()
         let query = app.textFields["Search the web"].firstMatch
@@ -344,13 +350,17 @@ final class PocketPiTests: XCTestCase {
         app.launch()
         let restored = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@","fixture/legacy-1"),object:pill)
         XCTAssertEqual(XCTWaiter.wait(for:[restored],timeout:180),.completed,app.debugDescription)
-        app.buttons["new-chat-toolbar"].tap()
-        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout:25))
+        let newChat = app.buttons["new-chat-toolbar"].firstMatch
+        let enabled = NSPredicate(format:"exists == true AND enabled == true AND hittable == true")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:newChat)],timeout:90),.completed,app.debugDescription)
+        newChat.tap()
+        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout:60),app.debugDescription)
         let composer = app.descendants(matching:.any)["composer"].firstMatch
         composer.tap(); composer.typeText("Model identity")
         app.buttons["Send message"].tap()
         XCTAssertTrue(rendered("Serving legacy-1",in:app).waitForExistence(timeout:90),app.debugDescription)
-        app.buttons["new-chat-toolbar"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:newChat)],timeout:30),.completed,app.debugDescription)
+        newChat.tap()
         XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout:25))
         if UIDevice.current.userInterfaceIdiom != .pad { app.navigationBars.buttons.element(boundBy:0).tap() }
         let savedChat = app.buttons["Model identity"].firstMatch
@@ -383,8 +393,18 @@ final class PocketPiTests: XCTestCase {
         let fresh = app.buttons["new-chat-toolbar"].firstMatch
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:fresh)],timeout:160),.completed,app.debugDescription)
         fresh.tap()
+        let add = app.buttons["Add to message"].firstMatch
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:add)],timeout:60),.completed,app.debugDescription)
+        let pill = app.buttons["Choose model"].firstMatch
+        if pill.value as? String != "fixture/offline-test" {
+            pill.tap()
+            app.buttons["models-provider-fixture"].tap()
+            app.buttons["model-fixture/offline-test"].tap()
+            let switched = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == 'fixture/offline-test'"),object:pill)
+            XCTAssertEqual(XCTWaiter.wait(for:[switched],timeout:60),.completed,app.debugDescription)
+        }
         for caption in ["","Caption proof"] {
-            app.buttons["Add to message"].tap()
+            add.tap()
             app.buttons["Photo"].firstMatch.tap()
             pickPhoto(in:app)
             if !caption.isEmpty {
@@ -509,9 +529,16 @@ final class PocketPiTests: XCTestCase {
         launchChat(app)
         app.buttons["Choose model"].firstMatch.tap()
         app.buttons["manage-providers"].firstMatch.tap()
-        app.buttons["add-provider"].firstMatch.tap()
+        let addProvider = app.buttons["add-provider"].firstMatch
+        let enabled = NSPredicate(format:"exists == true AND enabled == true AND hittable == true")
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:addProvider)],timeout:100),.completed,app.debugDescription)
+        addProvider.tap()
+        let search = app.searchFields["Find a provider"].firstMatch
+        search.tap(); search.typeText("OpenRouter")
         app.buttons["preset-openrouter"].firstMatch.tap()
-        app.buttons["sign-in-provider"].firstMatch.tap()
+        let start = app.buttons["sign-in-provider"].firstMatch
+        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:start)],timeout:25),.completed,app.debugDescription)
+        start.tap()
         let open = app.buttons["Open sign-in page"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout:140),app.debugDescription)
         capture(app,"OpenRouter sign-in")
@@ -535,9 +562,7 @@ final class PocketPiTests: XCTestCase {
             app.buttons["File"].firstMatch.tap()
             if external {
                 app.buttons["Browse in Files"].firstMatch.tap()
-                let item = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@", "Attach fixture")).firstMatch
-                XCTAssertTrue(item.waitForExistence(timeout:18), app.debugDescription)
-                item.tap()
+                try XCTUnwrap(filesItem("Attach fixture",in:app),app.debugDescription).tap()
                 let open = app.buttons["Open"].firstMatch
                 if open.exists && open.isHittable && open.isEnabled { open.tap() }
             } else {
@@ -567,19 +592,20 @@ final class PocketPiTests: XCTestCase {
         mount.tap()
         app.buttons["Browse in Files"].firstMatch.tap()
         capture(app,"Files folder picker")
-        let fixture = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@", "Mount fixture")).firstMatch
-        if !fixture.waitForExistence(timeout:8) {
+        var fixture = filesItem("Mount fixture",in:app)
+        if fixture == nil {
             let browse = app.buttons["Browse"].firstMatch
             if browse.exists { browse.tap() }
             let device = app.descendants(matching:.any).matching(NSPredicate(format:"label BEGINSWITH %@", "On My i")).firstMatch
             XCTAssertTrue(device.waitForExistence(timeout:8),app.debugDescription)
             device.tap()
-            try XCTUnwrap(visibleFolder("PocketPi",in:app),app.debugDescription).tap()
+            try XCTUnwrap(filesItem("PocketPi",in:app),app.debugDescription).tap()
+            fixture = filesItem("Mount fixture",in:app)
         }
-        XCTAssertTrue(fixture.waitForExistence(timeout:12),app.debugDescription)
-        fixture.tap()
+        try XCTUnwrap(fixture,app.debugDescription).tap()
         let open = app.buttons["Open"].firstMatch
-        XCTAssertTrue(open.waitForExistence(timeout:8),app.debugDescription)
+        let canOpen = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND hittable == true AND enabled == true"),object:open)
+        XCTAssertEqual(XCTWaiter.wait(for:[canOpen],timeout:10),.completed,app.debugDescription)
         open.tap()
         let mounted = app.buttons.matching(NSPredicate(format:"label CONTAINS %@", "Mount fixture")).firstMatch
         XCTAssertTrue(mounted.waitForExistence(timeout:30),app.debugDescription)

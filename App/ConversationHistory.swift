@@ -3,6 +3,7 @@ import Foundation
 struct ConversationHistory {
     private var expectedID:String?
     private var acceptsStartup = true
+    var awaitingStartup:Bool { acceptsStartup }
     private(set) var error:String?
     var isRetrying:Bool { error != nil && expectedID != nil }
 

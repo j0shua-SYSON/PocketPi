@@ -87,7 +87,7 @@ struct ProviderSignInView: View {
     @AccessibilityFocusState(for:.voiceOver) private var focus:FocusTarget?
     @State private var openFailed = false
     var body:some View {
-        NavigationStack {
+        Group {
             Form {
                 if let result = flow.outcome {
                     Section {

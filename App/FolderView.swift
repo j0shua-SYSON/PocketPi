@@ -24,7 +24,7 @@ struct FolderView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            .disabled(!book.canConfigure || book.busy || book.changingSession)
+            .disabled(!book.canChangeConfiguration)
             .navigationTitle("Folders")
             .sheet(isPresented:$picking) {
                 WorkspacePicker(kind:.folder, root:book.rpc.workspace.documents) { document in

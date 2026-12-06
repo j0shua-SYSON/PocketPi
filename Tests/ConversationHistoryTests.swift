@@ -18,7 +18,9 @@ final class ConversationHistoryTests:XCTestCase {
 
     func testWorkspaceAndConversationChangesInvalidateOldHistory() {
         var history = ConversationHistory()
+        XCTAssertTrue(history.awaitingStartup)
         XCTAssertTrue(history.receive(id:nil,error:nil))
+        XCTAssertFalse(history.awaitingStartup)
         history.expect("old")
         history.invalidate()
         XCTAssertFalse(history.receive(id:"old",error:"Delayed failure"))

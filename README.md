@@ -30,7 +30,7 @@ Open **Settings** from the chat menu or sidebar to adjust message queues, contex
 
 ## Build and source
 
-The Terminal uses SwiftTerm’s native iOS view and an ios-linuxkit pseudo-terminal. Each working folder has its own shell for the lifetime of the app. [SwiftTerm 1.99.5](https://github.com/migueldeicaza/SwiftTerm/tree/ec2cb009ad72ff56ef7046c5977278ea674f4f85)
+Terminal uses SwiftTerm’s native iOS view and an ios-linuxkit pseudo-terminal. Each window keeps a shell for each working folder. Switching tabs preserves your shell, command history and scrollback. [SwiftTerm 1.99.5](https://github.com/migueldeicaza/SwiftTerm/tree/ec2cb009ad72ff56ef7046c5977278ea674f4f85)
 
 GitHub Actions builds the unsigned IPA and runs iPhone and iPad simulator tests. Local dependencies and build products go in the ignored `work/` directory. [Build workflow](https://github.com/j0shua-SYSON/PocketPi/actions/workflows/build.yml) · [Build scripts](Scripts)
 

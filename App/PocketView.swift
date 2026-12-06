@@ -144,12 +144,13 @@ private struct ConversationView: View {
             }
         }
         .onChange(of:scenePhase) { if scenePhase == .active { book.background.resume() } }
-        .onChange(of:showModels) { _,visible in if !visible { modelDetent = .medium } }
+        .onChange(of:showModels) { _,visible in if !visible { modelDetent = initialModelDetent } }
+        .onChange(of:book.configuredProviders.count,initial:true) { if !showModels { modelDetent = initialModelDetent } }
         .onChange(of:destination) { if destination != .chat { writing = false } }
         .onChange(of:book.composerID) { writing = false }
         .onChange(of:book.folders.map(\.id)) { _,folders in terminals.keepFolders(Set(folders)) }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
-        .sheet(isPresented:$showPackages) { NavigationStack { PackageGallery(book:book) } }
+        .sheet(isPresented:$showPackages) { NavigationStack { PackageGallery(book:book,close:{ showPackages = false }) } }
         .sheet(item:$photoRequest) { request in
             PhotoPicker { provider in
                 photoRequest = nil
@@ -211,6 +212,9 @@ private struct ConversationView: View {
             .id(book.currentFolder)
             .id(book.currentFolder)
     }
+    private var initialModelDetent:PresentationDetent {
+        book.configuredProviders.count >= 3 ? .large : .medium
+    }
     private var sidebar: some View {
         SessionSidebar(book:book,destination:Binding(get:{ destination },set:{ destination = $0; column = .detail }),open:{ session in
             destination = .chat
@@ -239,6 +243,8 @@ private struct ConversationView: View {
                     if book.history.isRetrying { ProgressView("Loading history…") }
                     else { Button("Retry loading history") { book.retryHistory() }.disabled(!book.ready) }
                 }
+            } else if book.ready && book.history.awaitingStartup && book.lines.isEmpty && book.pending.isEmpty {
+                ProgressView("Loading conversation…")
             } else if book.lines.isEmpty && book.draftReply.isEmpty && book.pending.isEmpty && !book.busy {
                 VStack(spacing:16) {
                     PiMark().frame(width:48,height:48)

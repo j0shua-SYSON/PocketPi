@@ -7,8 +7,8 @@ struct PackageGallery: View {
         let source:String?
     }
     @ObservedObject var book:Notebook
+    let close:() -> Void
     @StateObject private var catalog = PackageCatalog()
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var tab = Tab.discover
     @State private var query = ""
@@ -51,10 +51,10 @@ struct PackageGallery: View {
         .background(Color(uiColor:.systemGroupedBackground))
         .navigationTitle("Packages").navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for:DetailsRoute.self) { route in
-            PackageDetails(book:book,item:route.item,originalSource:route.source)
+            PackageDetails(book:book,item:route.item,originalSource:route.source,close:close)
         }
-        .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { dismiss() } } }
-        .searchable(text:tab == .discover ? $query : $installedQuery,prompt:tab == .discover ? "Search Pi packages" : "Search installed packages")
+        .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done",action:close).accessibilityIdentifier("gallery-done") } }
+        .pickerSearch(tab == .discover ? "Search Pi packages" : "Search installed packages",text:tab == .discover ? $query : $installedQuery)
         .task(id:searchTerm) {
             guard let term = searchTerm, completedQuery != term else { return }
             completedQuery = nil
@@ -145,6 +145,7 @@ private struct PackageDetails: View {
     @ObservedObject var book:Notebook
     let item:GalleryPackage?
     let originalSource:String?
+    let close:() -> Void
     @State private var confirmingRemoval = false
     private enum Change:Equatable { case install, remove }
     @State private var change:Change?
@@ -187,7 +188,7 @@ private struct PackageDetails: View {
                     ProgressView(change == .remove ? "Removing package…" : change == .install ? "Installing package…" : "Changing package…")
                 } else if let source = installedSource {
                     Button("Remove package",role:.destructive) { confirmingRemoval = true }
-                        .disabled(!book.canManagePackages)
+                        .disabled(!book.canChangeConfiguration)
                         .accessibilityIdentifier("gallery-remove")
                         .confirmationDialog("Remove this package?",isPresented:$confirmingRemoval,titleVisibility:.visible) {
                             Button("Remove",role:.destructive) {
@@ -202,14 +203,14 @@ private struct PackageDetails: View {
                         change = .install
                         book.clearPackageError()
                         book.installPackage(item)
-                    }.disabled(!book.canManagePackages)
+                    }.disabled(!book.canChangeConfiguration)
                      .accessibilityIdentifier("gallery-install")
                 }
                 if change != nil, let error = book.packageError {
                     Text(verbatim:error).foregroundStyle(.red).accessibilityFocused($errorFocused)
                 }
             } footer: {
-                if !book.canManagePackages && book.packageOperation == nil {
+                if !book.canChangeConfiguration && book.packageOperation == nil {
                     Text("Package changes are available when Pi is ready and idle.")
                 } else if let item, installedSource == nil {
                     Text("Install version " + item.version + " in Pi. Package extensions can use the tools and files available to your agent.")
@@ -220,6 +221,7 @@ private struct PackageDetails: View {
         .frame(maxWidth:760).frame(maxWidth:.infinity)
         .background(Color(uiColor:.systemGroupedBackground))
         .navigationTitle("Package details").navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done",action:close).accessibilityIdentifier("gallery-done") } }
         .onChange(of:book.packageError) { _,error in if change != nil && error != nil { errorFocused = true } }
         .onChange(of:installedSource) { old,new in
             if change == .install && old == nil && new != nil {
