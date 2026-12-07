@@ -50,6 +50,29 @@ final class QualityOfLifeTests: XCTestCase {
         XCTAssertEqual(NotificationRouter.preview(text), "Done I fixed the parser in main.swift. [code] Tests pass")
     }
 
+    func testGitHubRemotesParse() {
+        let expected = GitHubRepository(owner:"octo",name:"tools")
+        for remote in ["https://github.com/octo/tools.git","https://github.com/octo/tools","https://x-access-token:abc@github.com/octo/tools.git",
+                       "git@github.com:octo/tools.git","ssh://git@github.com/octo/tools.git","https://github.com/octo/tools/\n"] {
+            XCTAssertEqual(GitHubRepository.parse(remote), expected, remote)
+        }
+        XCTAssertNil(GitHubRepository.parse("https://gitlab.com/octo/tools.git"))
+        XCTAssertNil(GitHubRepository.parse("https://github.com/octo"))
+        XCTAssertNil(GitHubRepository.parse("/srv/git/tools.git"))
+    }
+
+    func testOlderNightShiftTasksDecodeWithoutRepeats() throws {
+        let saved = try JSONEncoder().encode([NightTask(prompt:"Run the tests",folder:nil,folderName:"Files")])
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with:saved) as? [[String:Any]])
+        object[0].removeValue(forKey:"repeats"); object[0].removeValue(forKey:"notBefore")
+        let tasks = try JSONDecoder().decode([NightTask].self,from:JSONSerialization.data(withJSONObject:object))
+        XCTAssertNil(tasks.first?.repeats)
+        XCTAssertEqual(tasks.first?.isDue, true)
+        var later = tasks[0]
+        later.notBefore = Date().addingTimeInterval(3600)
+        XCTAssertFalse(later.isDue)
+    }
+
     func testAllowedCommandsSurviveDecoding() throws {
         let data = Data("{\"version\":2,\"commands\":\"ask\",\"allowedCommands\":[\"npm test\"]}".utf8)
         let controls = try JSONDecoder().decode(AgentControls.self,from:data)

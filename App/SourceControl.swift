@@ -235,6 +235,13 @@ struct SourceControlView: View {
                 }
             } footer: { Text("HTTPS remotes sign in with this project’s GITHUB_TOKEN secret, if you’ve added one.") }
             .disabled(working != nil)
+            Section {
+                NavigationLink {
+                    PullRequestsView(book:book,folder:folder,branch:repository.branch) {
+                        await remote(repository.upstream == nil ? "push -u origin HEAD" : "push",title:String(localized:"Pushing"))
+                    }
+                } label: { Label("Pull Requests",systemImage:"arrow.triangle.pull") }
+            } footer: { Text("For GitHub repositories: create, review and merge pull requests with the GITHUB_TOKEN secret.") }
         }
         if !staged.isEmpty {
             Section {
@@ -376,9 +383,10 @@ struct SourceControlView: View {
     }
 
     /// Push and pull: HTTPS remotes get a credential helper that answers with the project's GITHUB_TOKEN secret.
-    private func remote(_ arguments:String,title:String) async {
+    @discardableResult
+    private func remote(_ arguments:String,title:String) async -> Bool {
         let helper = #"!f() { test "$1" = get && test -n "$GITHUB_TOKEN" && echo username=x-access-token && echo "password=$GITHUB_TOKEN"; }; f"#
-        await run(title,"git -c credential.helper= -c credential.helper=\(Shell.quote(helper)) \(arguments)",timeout:300)
+        return await run(title,"git -c credential.helper= -c credential.helper=\(Shell.quote(helper)) \(arguments)",timeout:300)
     }
 
     private func clone(_ url:String,name:String) async {

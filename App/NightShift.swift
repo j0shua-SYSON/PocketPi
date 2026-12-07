@@ -19,6 +19,12 @@ struct NightTask: Codable, Identifiable, Equatable {
     var filesChanged = 0
     var summary = ""
     var problem: String?
+    enum Repeat: String, Codable, CaseIterable { case nightly, weekly }
+    /// A repeating task queues a fresh copy for the next night (or week) each time it runs.
+    var repeats: Repeat?
+    /// A repeating task's next copy waits until this time.
+    var notBefore: Date?
+    var isDue: Bool { (notBefore ?? .distantPast) <= Date() }
     var title: String { String(prompt.split(whereSeparator:\.isNewline).first ?? "").trimmingCharacters(in:.whitespaces) }
 }
 
@@ -54,14 +60,28 @@ struct NightTask: Codable, Identifiable, Equatable {
     }
 
     var queued: [NightTask] { tasks.filter { $0.state == .queued } }
+    /// Queued tasks that may run now; a repeating task's next copy waits for its night.
+    var due: [NightTask] { queued.filter(\.isDue) }
     var reports: [NightTask] { tasks.filter { $0.state != .queued }.sorted { ($0.finished ?? $0.created) > ($1.finished ?? $1.created) } }
 
     // MARK: Queue
 
-    func add(_ prompt:String,folder:UUID?,folderName:String) {
+    func add(_ prompt:String,folder:UUID?,folderName:String,repeats:NightTask.Repeat? = nil) {
         let text = prompt.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        tasks.append(NightTask(prompt:text,folder:folder,folderName:folderName))
+        var task = NightTask(prompt:text,folder:folder,folderName:folderName)
+        task.repeats = repeats
+        tasks.append(task)
+        save(); schedule()
+    }
+    /// After a repeating task runs, its next copy waits at least half a day (or most of a week), so it runs
+    /// once per night window.
+    private func scheduleRepeat(_ id:UUID) {
+        guard let task = tasks.first(where:{ $0.id == id }), let repeats = task.repeats else { return }
+        var next = NightTask(prompt:task.prompt,folder:task.folder,folderName:task.folderName)
+        next.repeats = repeats
+        next.notBefore = Date().addingTimeInterval(repeats == .weekly ? 6.5 * 86400 : 12 * 3600)
+        tasks.append(next)
         save(); schedule()
     }
     func remove(_ id:UUID) {
@@ -77,6 +97,8 @@ struct NightTask: Codable, Identifiable, Equatable {
     func requeue(_ id:UUID) {
         guard let index = tasks.firstIndex(where:{ $0.id == id }) else { return }
         tasks[index].state = .queued; tasks[index].problem = nil; tasks[index].started = nil; tasks[index].finished = nil
+        // Trying a repeating task again is a one-off; its next copy is already queued.
+        tasks[index].repeats = nil; tasks[index].notBefore = nil
         save(); schedule()
     }
     func clearReports() { tasks.removeAll { $0.state != .queued && $0.id != current }; save() }
@@ -112,13 +134,13 @@ struct NightTask: Codable, Identifiable, Equatable {
     }
 
     private func tick() {
-        guard current == nil, let book, !queued.isEmpty else {
-            if queued.isEmpty { runNow = false; finishBackground(success:true) }
+        guard current == nil, let book, !due.isEmpty else {
+            if due.isEmpty { runNow = false; finishBackground(success:true) }
             return
         }
-        let due = runNow || (enabled && charging && inWindow) || backgroundTask != nil
-        guard due, book.workspaceReady, book.ready, book.canStartSession, book.dialog == nil else { return }
-        guard let next = queued.first else { return }
+        let time = runNow || (enabled && charging && inWindow) || backgroundTask != nil
+        guard time, book.workspaceReady, book.ready, book.canStartSession, book.dialog == nil else { return }
+        guard let next = due.first else { return }
         Task { await run(next.id) }
     }
 
@@ -142,6 +164,7 @@ struct NightTask: Codable, Identifiable, Equatable {
         guard let book, current == nil, let task = tasks.first(where:{ $0.id == id }) else { return }
         current = id
         defer { current = nil; status = nil; tick() }
+        defer { scheduleRepeat(id) }
         update(id) { $0.state = .running; $0.started = Date(); $0.problem = nil }
         func fail(_ message:String) { update(id) { $0.state = .failed; $0.finished = Date(); $0.problem = message } }
 
@@ -202,7 +225,7 @@ struct NightTask: Codable, Identifiable, Equatable {
             item.summary = String(reply.prefix(1200))
             if item.state == .running { item.state = .done; item.finished = Date() }
         }
-        if queued.isEmpty { await announce() }
+        if due.isEmpty { await announce() }
     }
 
     private func announce() async {
@@ -224,9 +247,10 @@ struct NightTask: Codable, Identifiable, Equatable {
     func registerBackgroundTask() {
         registered = BGTaskScheduler.shared.register(forTaskWithIdentifier:Self.taskID,using:.main) { [weak self] task in
             MainActor.assumeIsolated {
-                guard let self, self.book != nil, !self.queued.isEmpty else {
+                guard let self, self.book != nil, !self.due.isEmpty else {
                     task.setTaskCompleted(success:false)
-                    if let self, !self.queued.isEmpty { Task { await self.remindToOpen() } }
+                    if let self, !self.due.isEmpty { Task { await self.remindToOpen() } }
+                    else { self?.schedule() }
                     return
                 }
                 self.backgroundTask = task
@@ -257,7 +281,12 @@ struct NightTask: Codable, Identifiable, Equatable {
         request.requiresNetworkConnectivity = true
         let calendar = Calendar.current
         let tonight = calendar.nextDate(after:Date(),matching:DateComponents(hour:startHour,minute:0),matchingPolicy:.nextTime) ?? Date()
-        request.earliestBeginDate = inWindow ? Date() : tonight
+        var begin = inWindow ? Date() : tonight
+        // Only repeating tasks waiting for a later night: wake for the first night window after the next one is due.
+        if due.isEmpty, let next = queued.compactMap(\.notBefore).min(), next > begin {
+            begin = calendar.nextDate(after:next,matching:DateComponents(hour:startHour,minute:0),matchingPolicy:.nextTime) ?? next
+        }
+        request.earliestBeginDate = begin
         try? BGTaskScheduler.shared.submit(request)
     }
     private func remindToOpen() async {
@@ -275,6 +304,7 @@ struct NightShiftView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var shift = NightShift.shared
     @State private var draft = ""
+    @State private var repeats: NightTask.Repeat?
     @FocusState private var writing: Bool
     private var folderName: String { book.folders.first { $0.id == book.currentFolder }?.name ?? String(localized:"PocketPi Files") }
 
@@ -283,8 +313,13 @@ struct NightShiftView: View {
             Section {
                 TextField("What should Pi do tonight?",text:$draft,axis:.vertical).lineLimit(2...8).focused($writing)
                     .accessibilityIdentifier("night-task")
+                Picker("Repeat",selection:$repeats) {
+                    Text("Never").tag(NightTask.Repeat?.none)
+                    Text("Every Night").tag(NightTask.Repeat?.some(.nightly))
+                    Text("Every Week").tag(NightTask.Repeat?.some(.weekly))
+                }
                 Button("Add to Night Shift",systemImage:"moon.zzz") {
-                    shift.add(draft,folder:book.currentFolder,folderName:folderName); draft = ""; writing = false
+                    shift.add(draft,folder:book.currentFolder,folderName:folderName,repeats:repeats); draft = ""; repeats = nil; writing = false
                 }.disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             } header: { Text("New Task") } footer: { Text("Runs in \(folderName), in a new chat. In a Git repository with no uncommitted changes, each task gets its own branch.") }
 
@@ -293,7 +328,7 @@ struct NightShiftView: View {
                     ForEach(shift.queued) { task in
                         VStack(alignment:.leading,spacing:2) {
                             Text(verbatim:task.title).lineLimit(2)
-                            Text(verbatim:task.folderName).font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim:queuedDetail(task)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .onDelete { offsets in
@@ -302,7 +337,7 @@ struct NightShiftView: View {
                     }
                     .onMove { shift.moveQueued(from:$0,to:$1) }
                     Button("Start Now",systemImage:"play.fill") { shift.startNow() }
-                        .disabled(shift.current != nil || !book.ready)
+                        .disabled(shift.current != nil || !book.ready || shift.due.isEmpty)
                 }
             }
 
@@ -341,6 +376,19 @@ struct NightShiftView: View {
         .toolbar { if !shift.queued.isEmpty { EditButton() } }
     }
 
+    /// The folder, and for a repeating task how often it runs and when it next can.
+    private func queuedDetail(_ task:NightTask) -> String {
+        var parts = [task.folderName]
+        switch task.repeats {
+        case .nightly?: parts.append(String(localized:"Every night"))
+        case .weekly?: parts.append(String(localized:"Every week"))
+        case nil: break
+        }
+        if let next = task.notBefore, next > Date() {
+            parts.append(String(localized:"Next after \(next.formatted(.dateTime.weekday(.abbreviated).hour().minute()))"))
+        }
+        return parts.joined(separator:" · ")
+    }
     private func hour(_ value:Int) -> String {
         Calendar.current.date(bySettingHour:value,minute:0,second:0,of:Date())?.formatted(date:.omitted,time:.shortened) ?? "\(value):00"
     }
