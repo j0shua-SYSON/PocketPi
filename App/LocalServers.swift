@@ -14,7 +14,8 @@ struct LocalServer: Identifiable, Hashable, Sendable {
 
 /// Probes this device's Wi-Fi subnet for model servers, so a private local setup needs no typed address.
 enum LocalServerScan {
-    /// Every other address in each /24 this device is on (Wi-Fi or a bridge), skipping loopback.
+    /// Every other address on each subnet this device is on (Wi-Fi or a bridge), skipping loopback.
+    /// Networks wider than a /24 are searched only in the 254 addresses around this device.
     static func neighbourHosts() -> [String] {
         var pointer: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&pointer) == 0, let first = pointer else { return [] }
@@ -27,9 +28,15 @@ enum LocalServerScan {
             let name = String(cString:entry.pointee.ifa_name)
             guard name.hasPrefix("en") || name.hasPrefix("bridge") else { continue }
             let own = address.withMemoryRebound(to:sockaddr_in.self,capacity:1) { UInt32(bigEndian:$0.pointee.sin_addr.s_addr) }
-            let base = own & 0xFFFF_FF00
-            for last in UInt32(1)...UInt32(254) {
-                let candidate = base | last
+            var mask: UInt32 = 0xFFFF_FF00
+            if let netmask = entry.pointee.ifa_netmask {
+                let value = netmask.withMemoryRebound(to:sockaddr_in.self,capacity:1) { UInt32(bigEndian:$0.pointee.sin_addr.s_addr) }
+                // A longer prefix is a larger number; never go wider than a /24.
+                if value != 0 { mask = max(value,0xFFFF_FF00) }
+            }
+            let base = own & mask, broadcast = own | ~mask
+            guard broadcast > base &+ 1 else { continue }
+            for candidate in (base + 1)..<broadcast {
                 guard candidate != own else { continue }
                 let text = [candidate >> 24,candidate >> 16,candidate >> 8,candidate].map { String($0 & 255) }.joined(separator:".")
                 if seen.insert(text).inserted { hosts.append(text) }
@@ -99,11 +106,15 @@ struct LocalServerFinder: View {
     @State private var scanning = false
     @State private var scanned = false
     @State private var found: [LocalServer] = []
+    @State private var scan: Task<Void,Never>?
     var body: some View {
         Button {
-            Task {
+            scan = Task {
                 scanning = true
-                found = await LocalServerScan.scan()
+                let servers = await LocalServerScan.scan()
+                // Leaving the screen cancels the search; nothing is left to update then.
+                guard !Task.isCancelled else { return }
+                found = servers
                 scanning = false; scanned = true
                 PocketFeedback.announce(found.isEmpty ? String(localized:"No servers found") : String(localized:"Found \(found.count) servers"))
             }
@@ -116,6 +127,7 @@ struct LocalServerFinder: View {
         }
         .disabled(scanning)
         .accessibilityIdentifier("find-local-servers")
+        .onDisappear { scan?.cancel(); scan = nil; scanning = false }
         ForEach(found) { server in
             Button { use(server) } label: {
                 HStack(spacing:PocketSpacing.control) {

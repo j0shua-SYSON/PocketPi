@@ -69,9 +69,13 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
     /// Creates the project in PocketPi Files and returns its folder; the name gets a number if it's taken.
     func create(named rawName: String, in root: URL) throws -> URL {
         let name = rawName.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !name.isEmpty, name.count <= 80, !name.contains("/"), !name.hasPrefix("."), name != "Attachments" else {
-            throw PocketError(String(localized:"Choose a name without slashes that doesn’t start with a dot."))
+        guard !name.isEmpty else { throw PocketError(String(localized:"Enter a name for the project.")) }
+        guard name.count <= 80 else { throw PocketError(String(localized:"Use a name of 80 characters or fewer.")) }
+        guard !name.contains("/"), !name.contains(":"), !name.hasPrefix(".") else {
+            throw PocketError(String(localized:"Choose a name without slashes or colons that doesn’t start with a dot."))
         }
+        // PocketPi keeps chat attachments in a folder with this name.
+        guard name != "Attachments" else { throw PocketError(String(localized:"“Attachments” is used by PocketPi. Choose another name.")) }
         let manager = FileManager.default
         var folder = root.appendingPathComponent(name,isDirectory:true)
         var counter = 2

@@ -1202,7 +1202,11 @@ private struct ConversationView: View {
     private var micButton:some View {
         Button {
             if dictation.isActive { dictation.stop() }
-            else { dictationBase = draft; dictation.toggle() }
+            else {
+                // A previous dictation error shouldn't linger once the person tries again.
+                if let old = dictation.problem, attachmentIssue[book.composerID] == old { attachmentIssue[book.composerID] = nil }
+                dictationBase = draft; dictation.toggle()
+            }
         } label: {
             Image(systemName:dictation.isActive ? "waveform" : "mic")
                 .font(.body.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.accessibility2)

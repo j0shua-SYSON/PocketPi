@@ -221,9 +221,16 @@ private struct ChangePreview: View {
                     guard let url else { return ([],false) }
                     guard let handle = try? FileHandle(forReadingFrom:url) else { return nil }
                     defer { try? handle.close() }
-                    guard let data = try? handle.read(upToCount:262144), let text = String(data:data,encoding:.utf8) else { return nil }
-                    let all = text.components(separatedBy:"\n")
-                    return (Array(all.prefix(3000)),all.count > 3000 || data.count >= 262144)
+                    guard let data = try? handle.read(upToCount:262144) else { return nil }
+                    let cut = data.count >= 262144
+                    var text = String(data:data,encoding:.utf8)
+                    // The read limit can split a multi-byte character; that's still text, not a binary file.
+                    if text == nil && cut { for drop in 1...3 where text == nil { text = String(data:data.dropLast(drop),encoding:.utf8) } }
+                    guard let text else { return nil }
+                    var all = text.components(separatedBy:"\n")
+                    // A final newline ends the last line; it doesn't start an empty one.
+                    if all.last == "" { all.removeLast() }
+                    return (Array(all.prefix(3000)),all.count > 3000 || cut)
                 }
                 guard let old = lines(item.before.flatMap { try? FileChangeSet.blob($0) }),
                       let new = lines(item.after.flatMap { try? FileChangeSet.blob($0) }) else {
