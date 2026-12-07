@@ -77,6 +77,7 @@ private struct ConversationView: View {
     @State private var unreadReply = false
     @Environment(\.verticalSizeClass) private var heightClass
     @SceneStorage("destination") private var destination = Destination.chat
+    @SceneStorage("canvasPanel") private var showCanvasPanel = false
     @State private var returnAfterFolderChange = false
     @ScaledMetric(relativeTo:.body) private var readingWidth: CGFloat = 680
     private let drafts:DraftStore
@@ -332,8 +333,14 @@ private struct ConversationView: View {
     }
     private func handleSystemAction() {
         guard let first = AppRoutes.shared.pending.first else { return }
+        if case .canvas = first {
+            _ = AppRoutes.shared.take()
+            destination = .canvas; column = .detail
+            return
+        }
         destination = .chat; compactChatOpen = true; column = .detail
         switch first {
+        case .canvas: break
         case .newChat:
             guard book.canOpenNewChat else { return }
             _ = AppRoutes.shared.take(); newChat()
@@ -494,7 +501,7 @@ private struct ConversationView: View {
                 } detail: {
                     ZStack {
                         // Chat stays mounted so returning to it keeps its scroll position and open disclosures.
-                        conversation.opacity(destination == .chat ? 1 : 0).allowsHitTesting(destination == .chat)
+                        chatWithCanvas.opacity(destination == .chat ? 1 : 0).allowsHitTesting(destination == .chat)
                             .accessibilityHidden(destination != .chat).disabled(destination != .chat)
                         if destination == .browser { browserScreen }
                         if destination == .terminal { terminal }
@@ -525,15 +532,36 @@ private struct ConversationView: View {
             }
         }
     }
+    private func askFromCanvas(_ request:String) {
+        // A starter from the empty canvas lands in the composer, ready to send or edit.
+        draft = draft.isEmpty ? request : draft + "\n" + request
+        destination = .chat; compactChatOpen = true; column = .detail
+        writing = !book.configuredProviders.isEmpty
+    }
     private var canvas: some View {
         LiveCanvas(book:book,visible:destination == .canvas,chat:{
             destination = .chat; compactChatOpen = true; column = .detail
-        },ask:{ request in
-            // A starter from the empty canvas lands in the composer, ready to send or edit.
-            draft = draft.isEmpty ? request : draft + "\n" + request
-            destination = .chat; compactChatOpen = true; column = .detail
-            writing = !book.configuredProviders.isEmpty
-        })
+        },ask:askFromCanvas)
+    }
+    private var showsCanvasPanel:Bool { usesSplitNavigation && showCanvasPanel && destination == .chat }
+    /// On iPad the canvas can sit beside the chat, so the page updates in view while Pi works on it.
+    private var chatWithCanvas: some View {
+        HStack(spacing:0) {
+            conversation
+            if showsCanvasPanel {
+                Divider().ignoresSafeArea()
+                LiveCanvas(book:book,visible:showsCanvasPanel,chat:{},ask:askFromCanvas,embedded:true,
+                           close:{ withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel = false } },
+                           expand:{ destination = .canvas; column = .detail })
+                    .containerRelativeFrame(.horizontal) { length,_ in max(320,length * 0.42) }
+                    .transition(.move(edge:.trailing))
+            }
+        }
+    }
+    /// From a tool step that edited the canvas: beside the chat on iPad, the Canvas tab on iPhone.
+    private func openCanvas() {
+        if usesSplitNavigation { withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel = true } }
+        else { destination = .canvas }
     }
     private var browserScreen: some View {
         BrowserView(browser:book.selectedBrowser,profile:$book.browserProfile,backToChat:{
@@ -804,7 +832,8 @@ private struct ConversationView: View {
                                let cwd = book.folders.first { $0.id == book.currentFolder }?.point ?? "/workspace"
                                if let url = WorkspacePath.url(path,folders:book.folders,cwd:cwd) { previewFile = url }
                                else { book.noticeText = "Reconnect the file’s folder to preview it." }
-                           },memory:disclosures,authorName:line.authorModel.flatMap { id in book.models.first { $0.model == id || $0.id == id }?.name }) { url in
+                           },memory:disclosures,authorName:line.authorModel.flatMap { id in book.models.first { $0.model == id || $0.id == id }?.name },
+                           openCanvas:line.touchesCanvas ? { openCanvas() } : nil) { url in
                 do { try book.openSource(url); destination = .browser }
                 catch { book.problem = error.localizedDescription }
             }.transition(line.kind == .assistant || line.kind == .activity ? .identity : (reduceMotion ? .opacity : .opacity.combined(with:.offset(y:4)))).accessibilityRotorEntry(id:line.id,in:messageRotor)
@@ -904,6 +933,13 @@ private struct ConversationView: View {
         })
     }
     @ToolbarContentBuilder private var chatActions:some ToolbarContent {
+        if usesSplitNavigation {
+            ToolbarItem(placement:.topBarTrailing) {
+                Button(showCanvasPanel ? "Hide Canvas" : "Show Canvas",systemImage:"sidebar.right") {
+                    withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel.toggle() }
+                }.accessibilityIdentifier("toggle-canvas-panel")
+            }
+        }
         // iPad keeps New Chat in the detail toolbar too: in portrait the sidebar is usually hidden.
         ToolbarItem(placement:.topBarTrailing) {
             Button("New Chat",systemImage:"square.and.pencil") { newChat() }

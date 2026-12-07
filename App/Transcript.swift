@@ -215,6 +215,12 @@ struct Line: Identifiable {
 }
 
 extension Line {
+    /// Whether any step in this group wrote or edited the Live Canvas.
+    var touchesCanvas:Bool {
+        kind == .activity && steps.contains { step in
+            ["write","edit"].contains(step.name) && !step.failed && ((step.arguments["path"] as? String) ?? "").contains(".pocketpi/canvas/")
+        }
+    }
     var rotorLabel:String {
         let excerpt = String((reply?.text ?? text).prefix(80))
         if kind == .user { return String(localized:"You") + ". " + excerpt }
@@ -235,6 +241,8 @@ struct TranscriptLine: View {
     var memory:DisclosureMemory?
     /// The display name of the model that wrote this reply, when known.
     var authorName:String? = nil
+    /// For a step that wrote the Live Canvas: shows it.
+    var openCanvas:(() -> Void)? = nil
     @State private var selectingText = false
     let openLink:(URL) -> Void
     var body: some View {
@@ -280,7 +288,17 @@ struct TranscriptLine: View {
             }
         case .user:
             UserBubble(text:line.text,photos:line.photos,files:line.files).accessibilityElement(children:.contain).accessibilityLabel("Your message").accessibilityInputLabels(["Your message"])
-        case .activity: ToolActivity(steps:line.steps,working:working,expanded:expanded,openFile:openFile,memory:memory,openLink:openLink)
+        case .activity:
+            VStack(alignment:.leading,spacing:0) {
+                ToolActivity(steps:line.steps,working:working,expanded:expanded,openFile:openFile,memory:memory,openLink:openLink)
+                if let openCanvas, !working {
+                    Button(action:openCanvas) {
+                        Label("Open Canvas",systemImage:"rectangle.on.rectangle")
+                            .font(.subheadline.weight(.medium)).padding(.horizontal,PocketSpacing.control).frame(minHeight:34)
+                            .background(PocketFill.inset,in:Capsule()).frame(minHeight:44).contentShape(Capsule())
+                    }.buttonStyle(.plain).foregroundStyle(.tint).accessibilityIdentifier("open-canvas")
+                }
+            }
         case .assistant:
             VStack(alignment:.leading,spacing:PocketSpacing.tight) {
                 AssistantText(source:line.text,onSelection:onSelection,openLink:openLink,memory:memory,key:"line.\(line.id)")

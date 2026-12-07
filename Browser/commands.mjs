@@ -41,8 +41,10 @@ async function nativeCommand(tool,args,signal) {
       try {
         const r = JSON.parse(await readFile(base+".reply","utf8"));
         if (r.error) throw Error(r.error);
-        if (r.image) return [{type:"image",mimeType:"image/jpeg",data:r.image}];
-        return [{type:"text",text:JSON.stringify(r.result)}];
+        const content = [];
+        if (r.image) content.push({type:"image",mimeType:"image/jpeg",data:r.image});
+        if (r.result !== undefined || !r.image) content.push({type:"text",text:JSON.stringify(r.result)});
+        return content;
       } catch(e) { if(e.code!=="ENOENT") throw e; }
       await delay(interval,undefined,{signal});
       interval = Math.min(240,interval*2);
@@ -52,6 +54,17 @@ async function nativeCommand(tool,args,signal) {
     await unlink(base+".request").catch(()=>{});
     await Promise.allSettled([".tmp",".reply"].map(s=>unlink(base+s)));
   }
+}
+
+export const canvasDescription = "Look at the PocketPi Live Canvas (.pocketpi/canvas/index.html in the working folder) the way the user sees it. Returns a screenshot plus the page title, visible text, console messages and JavaScript errors. Use it after creating or changing the canvas to check that it renders and works, and fix any problems before telling the user it is ready.";
+export const canvasSchema = {type:"object",properties:{
+  width:{type:"integer",minimum:320,maximum:1280,description:"Viewport width in points (default 390, a phone; 820 is a tablet)"},
+  appearance:{type:"string",enum:["light","dark"],description:"Color scheme to render (default light)"}
+},additionalProperties:false};
+export function canvasCommand(args,signal) {
+  const options = args && typeof args === "object" ? args : {};
+  if (options.appearance !== undefined && !canvasSchema.properties.appearance.enum.includes(options.appearance)) throw Error("Appearance must be light or dark");
+  return nativeCommand("canvas",options,signal);
 }
 
 export const deviceDescription = "Inspect the iOS device and work with text files in PocketPi or an authorized Files folder. List roots to get folder IDs. Update a file with the sha256 from read. Omit sha256 only when creating a new file.";

@@ -384,6 +384,7 @@ final class Notebook {
             }
         }
         browser.deviceFolders = { [weak self] in self?.folders ?? [] }
+        browser.canvasDirectory = { [weak self] in self?.canvasDirectory }
         do { try browser.start() } catch { problem = error.localizedDescription }
         rpc.folderList = { [weak self] rows, id in DispatchQueue.main.async {
             guard let self else { return }

@@ -36,6 +36,7 @@ jobs:
             work/resources/Ego-LICENSE.txt
             work/resources/Pi-LICENSE.txt
             work/resources/PiMemory-LICENSE.txt
+            work/resources/CanvasLib-*
             work/NativeTools/
           retention-days: 1
   ios:

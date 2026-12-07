@@ -1,0 +1,1 @@
+{"name":"pocketpi-canvas-libraries","version":"0.1.0","private":true,"description":"Offline libraries served to the PocketPi Live Canvas.","dependencies":{"chart.js":"4.6.3","marked":"18.4.0"}}

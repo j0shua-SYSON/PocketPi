@@ -42,6 +42,8 @@ const tools = new Map(), hooks = new Map(), commands = new Set();
 register({registerTool:tool=>tools.set(tool.name,tool), on:(event,fn)=>hooks.set(event,fn)});
 assert(tools.get("ios_device").parameters.properties.action.enum.includes("write"));
 assert.match(hooks.get("before_agent_start")({systemPrompt:"Pi"}).systemPrompt, /\.pocketpi\/canvas\/index\.html/);
+assert(tools.get("canvas").parameters.properties.appearance.enum.includes("dark"));
+assert.match(hooks.get("before_agent_start")({systemPrompt:"Pi"}).systemPrompt, /\/_pocketpi\/chart\.js/);
 memory({registerFlag(){}, registerCommand:name=>commands.add(name), on(){}});
 assert(commands.has("memory"));
 JS

@@ -132,7 +132,7 @@ struct PocketAbout:View {
                 Link("Report an issue",destination:URL(string:"https://github.com/j0shua-SYSON/PocketPi/issues")!)
             }
             Section("Acknowledgements") {
-                ForEach(["GPL-3.0","Ego-LICENSE","SwiftTerm-LICENSE","Pi-LICENSE","PiMemory-LICENSE"],id:\.self) { name in
+                ForEach(["GPL-3.0","Ego-LICENSE","SwiftTerm-LICENSE","Pi-LICENSE","PiMemory-LICENSE","CanvasLib-Chart-LICENSE","CanvasLib-Marked-LICENSE"],id:\.self) { name in
                     if let file = Bundle.main.url(forResource:name,withExtension:"txt") {
                         NavigationLink(name) { ScrollView { Text(verbatim:(try? String(contentsOf:file,encoding:.utf8)) ?? "").padding().textSelection(.enabled) } }
                     }

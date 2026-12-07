@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 import Observation
 
 @MainActor @Observable final class AppRoutes {
-    enum Action { case newChat, ask(String), conversation(String) }
+    enum Action { case newChat, ask(String), conversation(String), canvas }
     static let shared = AppRoutes()
     private(set) var pending:[Action] = []
     var pendingCount:Int { pending.count }
@@ -43,6 +43,11 @@ struct NewChatIntent:AppIntent {
     static var openAppWhenRun = true
     @MainActor func perform() async throws -> some IntentResult { AppRoutes.shared.append(.newChat); return .result() }
 }
+struct OpenCanvasIntent:AppIntent {
+    static var title:LocalizedStringResource = "Open Canvas"
+    static var openAppWhenRun = true
+    @MainActor func perform() async throws -> some IntentResult { AppRoutes.shared.append(.canvas); return .result() }
+}
 struct OpenChatIntent:AppIntent {
     static var title:LocalizedStringResource = "Open chat"
     static var openAppWhenRun = true
@@ -54,6 +59,7 @@ struct PocketShortcuts:AppShortcutsProvider {
         AppShortcut(intent:AskPiIntent(),phrases:["Ask \(.applicationName)"],shortTitle:"Ask Pi",systemImageName:"text.bubble")
         AppShortcut(intent:NewChatIntent(),phrases:["Start a new chat in \(.applicationName)"],shortTitle:"New chat",systemImageName:"square.and.pencil")
         AppShortcut(intent:OpenChatIntent(),phrases:["Open a chat in \(.applicationName)"],shortTitle:"Open chat",systemImageName:"bubble.left.and.text.bubble.right")
+        AppShortcut(intent:OpenCanvasIntent(),phrases:["Open the canvas in \(.applicationName)","Show my \(.applicationName) canvas"],shortTitle:"Open canvas",systemImageName:"rectangle.on.rectangle")
     }
 }
 

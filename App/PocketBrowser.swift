@@ -191,6 +191,8 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     var deviceFolders: () -> [MountedFolder] = { [] }
+    /// The working folder's `.pocketpi/canvas`, for Pi's canvas tool.
+    var canvasDirectory: () -> URL? = { nil }
 
     func start() throws {
         guard watch == nil else { return }
@@ -248,6 +250,8 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                     result = reply
                 case "ios_device":
                     result = ["result":try await DeviceBridge.run(args,folders:deviceFolders())]
+                case "canvas":
+                    result = try await CanvasInspector.inspect(directory:canvasDirectory(),args:args,deadline:Date(timeIntervalSince1970:deadline / 1000))
                 case "web_search":
                     let page = try await WebSearch.lookup(args["query"] as? String ?? "",limit:args["count"] as? Int ?? 5)
                     result = ["result":page.record]

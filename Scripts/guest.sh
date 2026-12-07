@@ -30,6 +30,14 @@ fi
 [[ $(git -C work/ego-lite rev-parse HEAD) == "$ego_revision" ]]
 "$bun" Browser/build.ts
 cp work/ego-lite/LICENSE work/resources/Ego-LICENSE.txt
+# Offline libraries for the Live Canvas, pinned by AppSupport/canvas-libraries/package-lock.json.
+mkdir -p work/canvas-libraries
+cp AppSupport/canvas-libraries/package*.json work/canvas-libraries/
+npm ci --prefix work/canvas-libraries --ignore-scripts --no-audit --no-fund
+cp work/canvas-libraries/node_modules/chart.js/dist/chart.umd.js work/resources/CanvasLib-chart.js
+cp work/canvas-libraries/node_modules/marked/lib/marked.umd.js work/resources/CanvasLib-marked.js
+cp work/canvas-libraries/node_modules/chart.js/LICENSE.md work/resources/CanvasLib-Chart-LICENSE.txt
+cp work/canvas-libraries/node_modules/marked/LICENSE work/resources/CanvasLib-Marked-LICENSE.txt
 mkdir -p work/browser-build work/guest/opt/pi/browser
 cp Browser/package*.json Browser/server.mjs Browser/commands.mjs work/browser-build/
 npm ci --prefix work/browser-build --ignore-scripts --no-audit --no-fund
