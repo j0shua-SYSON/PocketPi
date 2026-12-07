@@ -7,6 +7,9 @@ struct SessionSidebar: View {
     let newChat: () -> Void
     let settings: () -> Void
     let showsDestinations:Bool
+    /// Whether the iPhone drawer is showing. Closing it ends a search, so its keyboard and text don't linger, and
+    /// closes the reader opened from it.
+    var drawerOpen = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = ""
     /// Chats whose messages contain the search, with an excerpt.
@@ -17,7 +20,7 @@ struct SessionSidebar: View {
     @State private var reading:SavedSession?
     @State private var renaming = false
     @State private var proposedName = ""
-    /// iPhone shows the list in a side drawer: a compact header, Pinned and Recents, and floating buttons.
+    /// iPhone shows the list in a side drawer: a title, Pinned and Recents, and two floating buttons.
     private var drawer:Bool { !showsDestinations }
     @AppStorage("pinnedCollapsed") private var pinnedCollapsed = false
     @State private var showAllPinned = false
@@ -94,6 +97,11 @@ struct SessionSidebar: View {
     private func folderName(for cwd:String) -> String {
         cwd == "/workspace" ? "PocketPi" : book.folders.first { $0.point == cwd }?.name ?? (cwd as NSString).lastPathComponent
     }
+    private func isOpenChat(_ session:SavedSession) -> Bool {
+        destination == .chat && (book.openingSession?.id ?? book.sessionPath) == session.id
+    }
+
+    // MARK: Sidebar (iPad)
 
     @ViewBuilder private var destinationSection:some View {
         if showsDestinations {
@@ -113,49 +121,6 @@ struct SessionSidebar: View {
         }
     }
     private var recents:[SavedSession] { groups.flatMap(\.rows) }
-    @ViewBuilder private var drawerSections:some View {
-        if !pinned.isEmpty {
-            Section {
-                if !pinnedCollapsed {
-                    ForEach(showAllPinned ? pinned : Array(pinned.prefix(5))) { sessionRow($0) }
-                    if pinned.count > 5 {
-                        Button { withAnimation(.pocketLayout(reduceMotion)) { showAllPinned.toggle() }; taps += 1 } label: {
-                            HStack {
-                                Text(showAllPinned ? "Show Less" : "Show All \(pinned.count)")
-                                Spacer(minLength:0)
-                                Image(systemName:showAllPinned ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold))
-                            }
-                            .font(.subheadline).foregroundStyle(Color.secondary)
-                            .padding(.horizontal,12).frame(minHeight:40).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .listRowInsets(EdgeInsets(top:0,leading:8,bottom:0,trailing:8)).listRowSeparator(.hidden).listRowBackground(Color.clear)
-                    }
-                }
-            } header: {
-                Button { withAnimation(.pocketLayout(reduceMotion)) { pinnedCollapsed.toggle() }; taps += 1 } label: {
-                    HStack {
-                        Text("Pinned")
-                        Spacer(minLength:0)
-                        Image(systemName:pinnedCollapsed ? "chevron.down" : "chevron.up").font(.caption.weight(.semibold))
-                    }.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .modifier(DrawerSectionHeader())
-                .accessibilityLabel(pinnedCollapsed ? "Show Pinned Chats" : "Hide Pinned Chats")
-            }
-        }
-        if !recents.isEmpty {
-            Section { ForEach(recents) { sessionRow($0) } } header: { Text("Recents").modifier(DrawerSectionHeader()) }
-        }
-    }
-    @ViewBuilder private var sessionSections:some View {
-        if drawer && search.isEmpty {
-            drawerSections
-        } else {
-            classicSections
-        }
-    }
     @ViewBuilder private var classicSections:some View {
         if search.isEmpty && !pinned.isEmpty {
             Section("Pinned") {
@@ -178,6 +143,250 @@ struct SessionSidebar: View {
             }
         }
     }
+    private var sidebarList:some View {
+        List(selection:selection) {
+            destinationSection
+            classicSections
+        }
+        .listStyle(.sidebar)
+        .refreshable { book.refreshSessions() }
+        .searchable(text:$search,isPresented:$searching,prompt:"Search Chats")
+        .task(id:search) { await searchContents() }
+        // Like Mail's mailbox scope: search this folder or every folder.
+        .searchScopes($book.browseAllFolders,activation:.onSearchPresentation) {
+            Text(folderName).tag(false)
+            Text("All Folders").tag(true)
+        }
+    }
+    private func sessionRow(_ session:SavedSession) -> some View {
+        let selected = isOpenChat(session)
+        let pinned = book.pinnedSessions.contains(session.id)
+        return classicRowLabel(session,selected:selected,pinned:pinned)
+            .accessibilityAddTraits(.isButton)
+            .tag(session.id)
+            .listRowSeparator(.hidden)
+            // The visible date is already part of the row's label; the value only adds what isn't shown as text.
+            .accessibilityValue(pinned ? String(localized:"Pinned") : "")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .contextMenu { rowMenu(session,pinned:pinned) }
+            .swipeActions(edge:.trailing,allowsFullSwipe:false) {
+                // Not role:.destructive, which removes the row before the confirmation is answered.
+                Button("Delete",systemImage:"trash") { removing = session }.tint(.red)
+            }
+            .swipeActions(edge:.leading,allowsFullSwipe:true) {
+                Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }.tint(.orange)
+            }
+    }
+
+    // MARK: Drawer (iPhone)
+
+    /// A scroll view rather than a List: no separators, no sticky headers and no row swipes, so a sideways drag over
+    /// the drawer always closes it. Pin, rename, export and delete are in each row's context menu.
+    private var drawerList:some View {
+        ScrollView {
+            LazyVStack(alignment:.leading,spacing:0) {
+                if search.isEmpty { drawerSections } else { drawerResults }
+            }
+        }
+        .scrollDismissesKeyboard(.immediately)
+        .overlay { emptyList }
+        .refreshable { book.refreshSessions() }
+        .background(Color(uiColor:.systemBackground))
+        .drawerBar(edge:.top) { drawerHeader }
+        .drawerBar(edge:.bottom) { drawerButtons }
+        .haptic(.selection,trigger:taps)
+        .haptic(.impact(weight:.medium,intensity:0.8),trigger:book.pinnedSessions)
+        .task(id:search) { await searchContents() }
+        // A closed drawer also puts away the chat it was showing in the reader, so the chat it closed for is in view.
+        .onChange(of:drawerOpen) { if !drawerOpen { endSearch(); reading = nil } }
+    }
+
+    @ViewBuilder private var drawerSections:some View {
+        if !pinned.isEmpty {
+            Button { withAnimation(.pocketLayout(reduceMotion)) { pinnedCollapsed.toggle() }; taps += 1 } label: {
+                HStack(spacing:PocketSpacing.small) {
+                    Text("Pinned")
+                    Spacer(minLength:0)
+                    Image(systemName:pinnedCollapsed ? "chevron.down" : "chevron.up").font(.footnote.weight(.semibold))
+                }.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .modifier(DrawerSectionTitle(first:true))
+            .accessibilityLabel(pinnedCollapsed ? "Show Pinned Chats" : "Hide Pinned Chats")
+            .accessibilityAddTraits(.isHeader)
+            if !pinnedCollapsed {
+                ForEach(showAllPinned ? pinned : Array(pinned.prefix(5))) { drawerRow($0) }
+                if pinned.count > 5 { showAllPinnedRow }
+            }
+        }
+        if !recents.isEmpty {
+            Text("Recents")
+                .modifier(DrawerSectionTitle(first:pinned.isEmpty))
+                .accessibilityAddTraits(.isHeader)
+            ForEach(recents) { drawerRow($0) }
+        }
+    }
+
+    private var showAllPinnedRow:some View {
+        Button { withAnimation(.pocketLayout(reduceMotion)) { showAllPinned.toggle() }; taps += 1 } label: {
+            HStack(spacing:PocketSpacing.small) {
+                Text(showAllPinned ? "Show Less" : "Show All \(pinned.count)").lineLimit(1)
+                Spacer(minLength:0)
+                Image(systemName:showAllPinned ? "chevron.up" : "chevron.down").font(.footnote.weight(.semibold))
+            }
+            .font(.body).foregroundStyle(Color.secondary)
+            .padding(.horizontal,DrawerMetrics.rowPadding).padding(.vertical,DrawerMetrics.rowVertical)
+        }
+        .buttonStyle(DrawerRowStyle(selected:false))
+        .padding(.horizontal,DrawerMetrics.rowInset)
+    }
+
+    @ViewBuilder private var drawerResults:some View {
+        ForEach(matches) { drawerRow($0,detailed:true) }
+    }
+
+    /// One line of body text, 52 points apart at the default size; only the open chat is highlighted, and the only
+    /// trailing mark is a spinner on the chat Pi is working in.
+    private func drawerRow(_ session:SavedSession,detailed:Bool = false) -> some View {
+        let selected = isOpenChat(session)
+        let pinned = book.pinnedSessions.contains(session.id)
+        return Button { select(session) } label: {
+            Group {
+                if detailed {
+                    classicRowLabel(session,selected:selected,pinned:pinned)
+                        .padding(.vertical,PocketSpacing.control)
+                } else {
+                    HStack(spacing:PocketSpacing.small) {
+                        Text(session.name).font(.body).foregroundStyle(Color.primary).lineLimit(1).truncationMode(.tail)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                        if selected && book.busy { ProgressView().controlSize(.small).accessibilityLabel("Pi is working") }
+                    }
+                    .padding(.vertical,DrawerMetrics.rowVertical)
+                }
+            }
+            .padding(.horizontal,DrawerMetrics.rowPadding)
+        }
+        .buttonStyle(DrawerRowStyle(selected:selected))
+        .accessibilityValue(pinned ? String(localized:"Pinned") : "")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contentShape(.contextMenuPreview,RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous))
+        .contextMenu { rowMenu(session,pinned:pinned) }
+        .padding(.horizontal,DrawerMetrics.rowInset)
+    }
+
+    /// Aligned with the chat's top bar: the working folder's name, which switches folders, and two round buttons.
+    private var drawerHeader:some View {
+        VStack(alignment:.leading,spacing:PocketSpacing.control) {
+            HStack(spacing:PocketSpacing.control) {
+                folderMenu.layoutPriority(1)
+                Spacer(minLength:0)
+                drawerCircle("folder",label:"Folders",id:"drawer-folders") { destination = .folders }
+                drawerCircle(searching ? "xmark" : "magnifyingglass",label:searching ? "Close Search" : "Search Chats",id:"drawer-search",action:toggleSearch)
+            }
+            .padding(.leading,DrawerMetrics.titleInset).padding(.trailing,PocketSpacing.page)
+            if searching { searchControls }
+        }
+        .padding(.bottom,PocketSpacing.small)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .modifier(DrawerBarFade(edge:.top))
+    }
+
+    /// The title never leaves the drawer: it has first claim on the row's width, then shrinks a little, then truncates.
+    private var folderMenu:some View {
+        Menu {
+            Section("Working Folder") {
+                Button { chooseFolder(nil) } label: {
+                    Label("PocketPi Files",systemImage:book.currentFolder == nil ? "checkmark" : "internaldrive")
+                }
+                ForEach(book.folders) { folder in
+                    Button { chooseFolder(folder.id) } label: {
+                        Label(folder.name,systemImage:book.currentFolder == folder.id ? "checkmark" : folder.needsAccess ? "folder.badge.questionmark" : "folder")
+                    }
+                }
+            }
+            Button("Manage Folders…",systemImage:"folder.badge.gearshape") { destination = .folders }
+        } label: {
+            HStack(spacing:PocketSpacing.tight) {
+                Text(verbatim:folderName).font(.system(.title,design:.serif).weight(.semibold)).foregroundStyle(Color.primary)
+                    .lineLimit(1).truncationMode(.tail).minimumScaleFactor(0.8)
+                Image(systemName:"chevron.down").font(.footnote.weight(.bold)).foregroundStyle(Color.secondary)
+            }
+            .frame(minHeight:44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(String(localized:"Working folder, \(folderName)"))
+        .accessibilityIdentifier("drawer-folder")
+    }
+
+    private func drawerCircle(_ symbol:String,label:LocalizedStringKey,id:String,action:@escaping () -> Void) -> some View {
+        Button(action:action) {
+            Image(systemName:symbol).font(.body.weight(.medium)).foregroundStyle(Color.primary)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width:44,height:44).pocketFloatingCircle()
+        }
+        .buttonStyle(PocketPress())
+        .accessibilityLabel(Text(label))
+        .accessibilityIdentifier(id)
+        .accessibilityShowsLargeContentViewer()
+    }
+
+    private var searchControls:some View {
+        VStack(alignment:.leading,spacing:PocketSpacing.small) {
+            HStack(spacing:PocketSpacing.small) {
+                Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Search Chats",text:$search).focused($searchFocused).submitLabel(.search)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if !search.isEmpty {
+                    Button("Clear",systemImage:"xmark.circle.fill") { search = "" }.labelStyle(.iconOnly).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal,PocketSpacing.control).frame(minHeight:40)
+            .background(PocketFill.inset,in:Capsule())
+            Picker("Search In",selection:$book.browseAllFolders) {
+                Text(verbatim:folderName).tag(false)
+                Text("All Folders").tag(true)
+            }.pickerStyle(.segmented)
+        }
+        .padding(.horizontal,PocketSpacing.section)
+        .transition(reduceMotion ? .opacity : .move(edge:.top).combined(with:.opacity))
+    }
+
+    private func toggleSearch() {
+        withAnimation(.pocketLayout(reduceMotion)) { searching.toggle() }
+        if searching { searchFocused = true } else { searchFocused = false; search = "" }
+    }
+
+    private func endSearch() {
+        searchFocused = false
+        searching = false
+        search = ""
+    }
+
+    /// Settings and New Chat float over the end of the list, which fades out beneath them.
+    private var drawerButtons:some View {
+        HStack(alignment:.bottom) {
+            Button(action:settings) {
+                Image(systemName:"gearshape").font(.title3).foregroundStyle(Color.primary)
+                    .frame(width:52,height:52).pocketFloatingCircle()
+            }
+            .buttonStyle(PocketPress())
+            .accessibilityLabel("Settings").accessibilityIdentifier("settings-sidebar")
+            .accessibilityShowsLargeContentViewer()
+            Spacer(minLength:PocketSpacing.small)
+            Button(action:newChat) {
+                Image(systemName:"square.and.pencil").font(.title3.weight(.semibold)).foregroundStyle(Color(uiColor:.systemBackground))
+                    .frame(width:52,height:52).background(Color.primary,in:Circle())
+                    .opacity(book.canOpenNewChat ? 1 : 0.4)
+            }
+            .buttonStyle(PocketPress())
+            .disabled(!book.canOpenNewChat)
+            .accessibilityLabel("New Chat").accessibilityIdentifier("new-chat-toolbar")
+            .accessibilityShowsLargeContentViewer()
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .padding(.horizontal,DrawerMetrics.buttonInset).padding(.top,PocketSpacing.small).padding(.bottom,PocketSpacing.tight)
+        .modifier(DrawerBarFade(edge:.bottom))
+    }
+
     @ViewBuilder private var emptyList:some View {
         if !showsDestinations && matches.isEmpty {
             if book.listingSessions { ProgressView("Loading Chats…") }
@@ -193,126 +402,11 @@ struct SessionSidebar: View {
             }
         }
     }
-    private var sessionList:some View {
-        let selected:Binding<String?>? = showsDestinations ? selection : nil
-        let list = List(selection:selected) {
-            destinationSection
-            sessionSections
-        }.modifier(ChatListAppearance(sidebar:showsDestinations))
-        .overlay { emptyList }
-        .onChange(of:book.sessions,initial:true) { _,_ in regroup() }
-        .onChange(of:book.pinnedSessions) { _,_ in regroup() }
-        .onChange(of:searching) { if !searching && book.browseAllFolders { book.browseAllFolders = false } }
-        .refreshable { book.refreshSessions() }
-        return Group {
-            if drawer {
-                list
-                    .scrollContentBackground(.hidden)
-                    .background(Color(uiColor:.systemBackground))
-                    .safeAreaInset(edge:.top,spacing:0) { drawerHeader }
-                    .safeAreaInset(edge:.bottom,spacing:0) { drawerButtons }
-                    .haptic(.selection,trigger:taps)
-                    .haptic(.impact(weight:.medium,intensity:0.8),trigger:book.pinnedSessions)
-                    .task(id:search) { await searchContents() }
-            } else {
-                list
-                    .searchable(text:$search,isPresented:$searching,prompt:"Search Chats")
-                    .task(id:search) { await searchContents() }
-                    // Like Mail's mailbox scope: search this folder or every folder.
-                    .searchScopes($book.browseAllFolders,activation:.onSearchPresentation) {
-                        Text(folderName).tag(false)
-                        Text("All Folders").tag(true)
-                    }
-            }
-        }
-    }
 
-    // MARK: Drawer (iPhone)
+    // MARK: Shared
 
-    private var drawerHeader:some View {
-        VStack(alignment:.leading,spacing:PocketSpacing.small) {
-            HStack(spacing:PocketSpacing.tight) {
-                Menu {
-                    Section("Working Folder") {
-                        Button { chooseFolder(nil) } label: {
-                            Label("PocketPi Files",systemImage:book.currentFolder == nil ? "checkmark" : "internaldrive")
-                        }
-                        ForEach(book.folders) { folder in
-                            Button { chooseFolder(folder.id) } label: {
-                                Label(folder.name,systemImage:book.currentFolder == folder.id ? "checkmark" : folder.needsAccess ? "folder.badge.questionmark" : "folder")
-                            }
-                        }
-                    }
-                    Button("Manage Folders…",systemImage:"folder.badge.gearshape") { destination = .folders }
-                } label: {
-                    HStack(spacing:6) {
-                        Text(verbatim:folderName).font(.title2.weight(.bold)).foregroundStyle(Color.primary).lineLimit(1)
-                        Image(systemName:"chevron.down").font(.footnote.weight(.bold)).foregroundStyle(Color.secondary)
-                    }
-                    .frame(minHeight:44).contentShape(Rectangle())
-                }
-                .accessibilityLabel(String(localized:"Working folder, \(folderName)"))
-                .accessibilityIdentifier("drawer-folder")
-                Spacer(minLength:PocketSpacing.small)
-                Button {
-                    withAnimation(.pocketLayout(reduceMotion)) { searching.toggle() }
-                    if searching { searchFocused = true } else { search = "" }
-                } label: {
-                    Image(systemName:searching ? "xmark" : "magnifyingglass").font(.body.weight(.semibold))
-                        .contentTransition(.symbolEffect(.replace)).pocketIconTarget()
-                }
-                .buttonStyle(PocketPress())
-                .accessibilityLabel(searching ? "Close Search" : "Search Chats")
-                .accessibilityIdentifier("drawer-search")
-            }
-            if searching {
-                VStack(alignment:.leading,spacing:PocketSpacing.small) {
-                    HStack(spacing:PocketSpacing.small) {
-                        Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-                        TextField("Search Chats",text:$search).focused($searchFocused).submitLabel(.search)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        if !search.isEmpty {
-                            Button("Clear",systemImage:"xmark.circle.fill") { search = "" }.labelStyle(.iconOnly).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal,12).frame(minHeight:40)
-                    .background(PocketFill.inset,in:Capsule())
-                    Picker("Search In",selection:$book.browseAllFolders) {
-                        Text(verbatim:folderName).tag(false)
-                        Text("All Folders").tag(true)
-                    }.pickerStyle(.segmented)
-                }
-                .transition(.move(edge:.top).combined(with:.opacity))
-            }
-        }
-        .padding(.horizontal,PocketSpacing.section).padding(.top,PocketSpacing.small).padding(.bottom,PocketSpacing.tight)
-        .background(Color(uiColor:.systemBackground))
-    }
-
-    private var drawerButtons:some View {
-        HStack(alignment:.bottom) {
-            Button(action:settings) {
-                Image(systemName:"gearshape").font(.title3).foregroundStyle(Color.primary)
-                    .frame(width:48,height:48).pocketFloatingCircle()
-            }
-            .buttonStyle(PocketPress())
-            .accessibilityLabel("Settings").accessibilityIdentifier("settings-sidebar")
-            Spacer()
-            Button(action:newChat) {
-                Image(systemName:"square.and.pencil").font(.title3.weight(.semibold)).foregroundStyle(Color(uiColor:.systemBackground))
-                    .frame(width:52,height:52).background(Color.primary,in:Circle())
-                    .shadow(color:.black.opacity(0.18),radius:8,y:3)
-            }
-            .buttonStyle(PocketPress())
-            .disabled(!book.canOpenNewChat)
-            .accessibilityLabel("New Chat").accessibilityIdentifier("new-chat-toolbar")
-        }
-        .padding(.horizontal,PocketSpacing.section).padding(.top,PocketSpacing.small).padding(.bottom,PocketSpacing.small)
-        .background(alignment:.bottom) {
-            // Rows fade out under the buttons instead of ending at a hard edge.
-            LinearGradient(colors:[Color(uiColor:.systemBackground).opacity(0),Color(uiColor:.systemBackground)],startPoint:.top,endPoint:.bottom)
-                .padding(.top,-24).ignoresSafeArea(edges:.bottom).allowsHitTesting(false)
-        }
+    @ViewBuilder private var sessionList:some View {
+        if drawer { drawerList } else { sidebarList }
     }
 
     private func chooseFolder(_ id:UUID?) {
@@ -327,6 +421,9 @@ struct SessionSidebar: View {
     }
     private var chatListActions:some View {
         sessionList
+        .onChange(of:book.sessions,initial:true) { _,_ in regroup() }
+        .onChange(of:book.pinnedSessions) { _,_ in regroup() }
+        .onChange(of:searching) { if !searching && book.browseAllFolders { book.browseAllFolders = false } }
         .sheet(item:$reading) { item in SessionReader(session:item,file:book.sessionFile(item.id),stopTask:book.busy ? { book.stop() } : nil) }
         .confirmationDialog("Delete this chat?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),titleVisibility:.visible,presenting:removing) { item in
             Button("Delete Chat",role:.destructive) { book.removeSession(item) }
@@ -339,11 +436,6 @@ struct SessionSidebar: View {
     private var settingsButton:some View {
         Button("Settings",systemImage:"gearshape",action:settings)
             .accessibilityIdentifier("settings-sidebar")
-    }
-    private var newChatButton:some View {
-        Button("New Chat",systemImage:"square.and.pencil",action:newChat)
-            .disabled(!book.canOpenNewChat)
-            .accessibilityIdentifier("new-chat-toolbar")
     }
     @ToolbarContentBuilder private var listToolbar:some ToolbarContent {
         // iPad: New Chat lives in the detail toolbar, which is visible whether or not the sidebar is.
@@ -364,21 +456,6 @@ struct SessionSidebar: View {
     private func rowDate(_ date:Date) -> String {
         Calendar.autoupdatingCurrent.isDateInToday(date) ? date.formatted(date:.omitted,time:.shortened) : date.formatted(.dateTime.month(.abbreviated).day())
     }
-    @ViewBuilder private func rowLabel(_ session:SavedSession,selected:Bool,pinned:Bool) -> some View {
-        if drawer && search.isEmpty {
-            // Drawer rows are just the title; the open chat is highlighted.
-            HStack(spacing:PocketSpacing.small) {
-                Text(session.name).font(.body).foregroundStyle(Color.primary).lineLimit(1)
-                Spacer(minLength:0)
-                if selected && book.busy { ProgressView().controlSize(.small).accessibilityLabel("Pi is working") }
-            }
-            .padding(.horizontal,12).frame(minHeight:44)
-            .background(selected ? PocketFill.selected : Color.clear,in:RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous))
-            .contentShape(Rectangle())
-        } else {
-            classicRowLabel(session,selected:selected,pinned:pinned)
-        }
-    }
     private func classicRowLabel(_ session:SavedSession,selected:Bool,pinned:Bool) -> some View {
         HStack(spacing:PocketSpacing.small) {
             VStack(alignment:.leading,spacing:2) {
@@ -394,58 +471,96 @@ struct SessionSidebar: View {
         }.contentShape(Rectangle())
     }
 
-    @ViewBuilder private func rowContainer(_ session:SavedSession,selected:Bool,pinned:Bool) -> some View {
-        if showsDestinations {
-            rowLabel(session,selected:selected,pinned:pinned).accessibilityAddTraits(.isButton)
-        } else {
-            Button { select(session) } label: { rowLabel(session,selected:selected,pinned:pinned) }
+    @ViewBuilder private func rowMenu(_ session:SavedSession,pinned:Bool) -> some View {
+        Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
+        Button("Rename…",systemImage:"pencil") { renameTarget = session; proposedName = session.name; renaming = true }
+        if let file = book.sessionFile(session.id) {
+            ShareLink(item:ChatExport(title:session.name,file:file),preview:SharePreview(session.name)) { Label("Export as Markdown…",systemImage:"doc.richtext") }
+            ShareLink(item:file) { Label("Export Session File…",systemImage:"square.and.arrow.up") }
+            let folder = book.folders.first { $0.point == session.cwd }
+            ShareLink(item:ContinueExport(title:session.name,session:file,project:folder?.resolvedURL,
+                                          folderName:folder?.name ?? String(localized:"PocketPi Files"),cwd:session.cwd),
+                      preview:SharePreview(session.name)) { Label("Continue on a Computer…",systemImage:"laptopcomputer") }
         }
-    }
-
-    private func sessionRow(_ session:SavedSession) -> some View {
-        let selected = destination == .chat && (book.openingSession?.id ?? book.sessionPath) == session.id
-        let pinned = book.pinnedSessions.contains(session.id)
-        return rowContainer(session,selected:selected,pinned:pinned)
-        .tag(session.id)
-        .listRowSeparator(.hidden)
-        .listRowInsets(drawer ? EdgeInsets(top:1,leading:8,bottom:1,trailing:8) : nil)
-        .listRowBackground(drawer ? Color.clear : nil)
-        // The visible date is already part of the row's label; the value only adds what isn't shown as text.
-        .accessibilityValue(pinned ? String(localized:"Pinned") : "")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .contextMenu {
-            Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
-            Button("Rename…",systemImage:"pencil") { renameTarget = session; proposedName = session.name; renaming = true }
-            if let file = book.sessionFile(session.id) {
-                ShareLink(item:ChatExport(title:session.name,file:file),preview:SharePreview(session.name)) { Label("Export as Markdown…",systemImage:"doc.richtext") }
-                ShareLink(item:file) { Label("Export Session File…",systemImage:"square.and.arrow.up") }
-                let folder = book.folders.first { $0.point == session.cwd }
-                ShareLink(item:ContinueExport(title:session.name,session:file,project:folder?.resolvedURL,
-                                              folderName:folder?.name ?? String(localized:"PocketPi Files"),cwd:session.cwd),
-                          preview:SharePreview(session.name)) { Label("Continue on a Computer…",systemImage:"laptopcomputer") }
-            }
-            Divider()
-            Button("Delete…",systemImage:"trash",role:.destructive) { removing = session }
-        }
-        .swipeActions(edge:.trailing,allowsFullSwipe:false) {
-            // Not role:.destructive, which removes the row before the confirmation is answered.
-            Button("Delete",systemImage:"trash") { removing = session }.tint(.red)
-        }
-        .swipeActions(edge:.leading,allowsFullSwipe:true) {
-            Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }.tint(.orange)
-        }
+        Divider()
+        Button("Delete…",systemImage:"trash",role:.destructive) { removing = session }
     }
 }
 
-/// Small grey section titles, like a sidebar's, in the drawer.
-private struct DrawerSectionHeader:ViewModifier {
+/// The drawer's measured layout on a 402-point iPhone: the title clears the screen's rounded corner, row text sits
+/// 26 points in, rows are 52 points apart at the default text size, and the floating buttons sit 28 points in.
+private enum DrawerMetrics {
+    static let titleInset:CGFloat = 30
+    /// From the drawer's edges to a row's highlight.
+    static let rowInset:CGFloat = PocketSpacing.control
+    /// From the highlight to the row's text.
+    static let rowPadding:CGFloat = 14
+    /// Above and below a one-line row: a 22-point body line plus 30 makes 52.
+    static let rowVertical:CGFloat = 15
+    static let buttonInset:CGFloat = 28
+}
+
+/// Pinned and Recents: small grey titles aligned with the rows' text.
+private struct DrawerSectionTitle:ViewModifier {
+    let first:Bool
     func body(content:Content) -> some View {
-        content.font(.footnote.weight(.semibold)).foregroundStyle(Color.secondary).textCase(nil)
-            .padding(.horizontal,4).padding(.top,PocketSpacing.small)
+        content.font(.footnote.weight(.semibold)).foregroundStyle(Color.secondary)
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .padding(.horizontal,DrawerMetrics.rowInset + DrawerMetrics.rowPadding)
+            .padding(.top,first ? PocketSpacing.page + PocketSpacing.small : PocketSpacing.page + PocketSpacing.page)
+            .padding(.bottom,PocketSpacing.section)
     }
 }
 
-private struct ChatListAppearance:ViewModifier {
-    let sidebar:Bool
-    func body(content:Content) -> some View { if sidebar { content.listStyle(.sidebar) } else { content.listStyle(.plain) } }
+/// No row background except a soft rounded highlight on the open chat, and while a row is pressed.
+private struct DrawerRowStyle:ButtonStyle {
+    let selected:Bool
+    func makeBody(configuration:Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous)
+        let strength:Double = selected ? 1 : (configuration.isPressed ? 0.7 : 0)
+        return configuration.label
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .background { shape.fill(PocketFill.selected).opacity(strength) }
+            .contentShape(shape)
+            .hoverEffect(.highlight)
+    }
+}
+
+/// Before iOS 26, the list fades under the header and the floating buttons; iOS 26 bars draw the system's soft edge.
+private struct DrawerBarFade:ViewModifier {
+    let edge:VerticalEdge
+    func body(content:Content) -> some View {
+        if #available(iOS 26,*) { content } else { faded(content) }
+    }
+    @ViewBuilder private func faded(_ content:Content) -> some View {
+        let solid = Color(uiColor:.systemBackground)
+        if edge == .top {
+            // Solid behind the title, then a short fade the rows scroll into.
+            content.background {
+                VStack(spacing:0) {
+                    solid
+                    LinearGradient(colors:[solid,solid.opacity(0)],startPoint:.top,endPoint:.bottom).frame(height:PocketSpacing.page)
+                }
+                .padding(.bottom,-PocketSpacing.page)
+                .ignoresSafeArea(edges:.top)
+                .allowsHitTesting(false)
+            }
+        } else {
+            // The buttons float: rows stay faintly visible between them and fade out toward the bottom.
+            content.background {
+                LinearGradient(colors:[solid.opacity(0),solid.opacity(0.9),solid],startPoint:.top,endPoint:.bottom)
+                    .padding(.top,-PocketSpacing.page)
+                    .ignoresSafeArea(edges:.bottom)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+private extension View {
+    /// A bar the list scrolls under: iOS 26 gives it the system's soft scroll edge.
+    @ViewBuilder func drawerBar<Bar:View>(edge:VerticalEdge,@ViewBuilder bar:() -> Bar) -> some View {
+        if #available(iOS 26,*) { safeAreaBar(edge:edge,spacing:0) { bar() } }
+        else { safeAreaInset(edge:edge,spacing:0) { bar() } }
+    }
 }

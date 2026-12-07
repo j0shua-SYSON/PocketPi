@@ -39,6 +39,33 @@ private struct PiMark: View {
     }
 }
 
+/// Find in Chat. It owns its focus: on iPhone the chat is hosted apart from the screen's state, and focus state
+/// only reaches fields in the same hosting controller.
+private struct FindInChatBar: View {
+    @Binding var query:String
+    let status:String?
+    let canStep:Bool
+    let step:(Int) -> Void
+    let done:() -> Void
+    @FocusState private var focused:Bool
+    var body: some View {
+        HStack(spacing:PocketSpacing.tight) {
+            HStack(spacing:6) {
+                Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Find in Chat",text:$query).focused($focused).submitLabel(.search).onSubmit { step(1) }
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                if let status {
+                    Text(verbatim:status).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                }
+            }.padding(.horizontal,10).frame(minHeight:36).background(PocketFill.inset,in:Capsule())
+            Button("Previous Match",systemImage:"chevron.up") { step(-1) }.labelStyle(.iconOnly).frame(width:40,height:44).disabled(!canStep)
+            Button("Next Match",systemImage:"chevron.down") { step(1) }.labelStyle(.iconOnly).frame(width:40,height:44).disabled(!canStep)
+            Button("Done",action:done).fontWeight(.semibold).frame(minHeight:44)
+        }.padding(.horizontal,12).padding(.vertical,2).background(.bar)
+         .onAppear { focused = true }
+    }
+}
+
 enum Destination: String, CaseIterable {
     case chat = "Chat", browser = "Browser", terminal = "Terminal", folders = "Folders", canvas = "Canvas"
     var title:LocalizedStringResource {
@@ -144,7 +171,8 @@ private struct ConversationView: View {
     @State private var expandedActivities = Set<Int>()
     @AppStorage("duringTurn") private var duringTurn = "steer"
     @State private var column: NavigationSplitViewColumn = .detail
-    @SceneStorage("chatOpen") private var compactChatOpen = true
+    /// iPhone: whether the chat is showing rather than the chat list. Launch always starts on the chat.
+    @State private var compactChatOpen = true
     @Namespace private var messageRotor
     @State private var commandPresentation:ComposerPresentation?
     @State private var focusAfterPicker:UUID?
@@ -176,10 +204,11 @@ private struct ConversationView: View {
     @State private var paletteAction:(() -> Void)?
     @State private var dictation = Dictation()
     @State private var dictationBase = ""
-    @FocusState private var findFocused:Bool
     @State private var completion = ComposerCompletion()
     @State private var composerFocus = ComposerFocus()
     @State private var retryReplacement:PendingPrompt?
+    /// The chat whose sketch is being attached for Attach and Build in Canvas.
+    @State private var sketchToBuild:UUID?
     private var preparingPhoto:Bool { imports.items.contains { $0.composer == book.composerID && $0.error == nil } || encoding == book.composerID }
     private var draft:String {
         get { drafts[book.composerID].text }
@@ -315,17 +344,40 @@ private struct ConversationView: View {
             case .camera: CameraInput(picked: receive).ignoresSafeArea()
             case .scanner: DocumentScanner(picked: receive) { error in attachmentIssue[request.id] = error.localizedDescription; photoRequest = nil }.ignoresSafeArea()
             case .sketch:
-                SketchPad(picked: receive) {
-                    if drafts[request.id].text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-                        drafts[request.id].text = String(localized:"Build this sketch as a working page in the Canvas.")
-                    }
-                }
+                SketchPad(picked: receive) { buildSketchInCanvas(request.id) }
             }
         }
+        // Attach and Build in Canvas sends once the sketch has been attached.
+        .onChange(of:attachingSketch) { (_:Bool,attaching:Bool) in if !attaching { sendBuiltSketch() } }
         .workspacePicker(isPresented:$showFile,kind:.attachment,root:book.folders.first { $0.id == book.currentFolder }?.resolvedURL ?? book.rpc.workspace.documents, onDismiss: restoreFocus) { document in
             guard let origin = fileDestination else { return }
             imports.add(document, composer: origin, folders: book.folders, drafts: drafts)
         }
+    }
+    /// Sketch > Attach and Build in Canvas: the instruction joins whatever is already written, on its own line.
+    private func buildSketchInCanvas(_ origin:UUID) {
+        let instruction = String(localized:"Build this sketch as a working page in the Canvas.")
+        let text = drafts[origin].text
+        if !text.contains(instruction) {
+            let empty = text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+            let separator = text.hasSuffix("\n") ? "" : "\n"
+            drafts[origin].text = empty ? instruction : text + separator + instruction
+        }
+        sketchToBuild = origin
+    }
+    private var attachingSketch:Bool {
+        guard let origin = sketchToBuild else { return false }
+        return imports.items.contains { $0.composer == origin && $0.error == nil }
+    }
+    /// Sends the sketch and its instruction if Pi can take them now; otherwise they wait in the composer.
+    private func sendBuiltSketch() {
+        guard let origin = sketchToBuild, !attachingSketch else { return }
+        sketchToBuild = nil
+        // Another chat was opened meanwhile: the request stays in its own chat's draft.
+        guard origin == book.composerID, destination == .chat else { return }
+        // Only with the sketch attached: if it failed or was removed, the instruction waits in the composer.
+        let attached:Bool = drafts[origin].attachments.contains(where:\.isPhoto)
+        if attached && canSend && !book.busy { sendDraft() } else { writing = true }
     }
     private func add(_ providers: [NSItemProvider], to origin: UUID) {
         for provider in providers { imports.add(provider, composer: origin, folders: book.folders, drafts: drafts) }
@@ -374,15 +426,40 @@ private struct ConversationView: View {
             } catch { book.noticeText = "Couldn’t finish importing the shared items. " + error.localizedDescription }
         }
     }
+    /// A route taken into the chat or Canvas closes the tool sheets over it (Source Control's Ask Pi to Commit, for
+    /// one), and the chat reader and file previews, so its result is in view. Sheets that may hold unsaved work
+    /// (Settings, providers, the camera) stay.
+    @discardableResult private func closeCoveringSheets() -> Bool {
+        var covered:Bool = toolSheet != nil || reviewingChanges != nil
+        covered = covered || showParallel || showSnippets || showChatInfo
+        covered = covered || showPalette || showModelSheet
+        covered = covered || commandPresentation != nil || modelPresentation != nil
+        covered = covered || externalReader != nil || previewFile != nil
+        toolSheet = nil; reviewingChanges = nil
+        showParallel = false; showSnippets = false; showChatInfo = false
+        showPalette = false; showModelSheet = false
+        commandPresentation = nil; modelPresentation = nil
+        externalReader = nil; previewFile = nil
+        return covered
+    }
+    /// A sheet can't appear while another is still closing, so the reader waits for it.
+    private func readAfterSheetsClose(_ row:SavedSession) {
+        Task {
+            try? await Task.sleep(for:.milliseconds(500))
+            externalReader = row
+        }
+    }
     private func handleSystemAction() {
         guard let first = AppRoutes.shared.pending.first else { return }
         if case .canvas = first {
             _ = AppRoutes.shared.take()
+            closeCoveringSheets()
             destination = .canvas; column = .detail
             return
         }
         if case let .draft(text) = first {
             _ = AppRoutes.shared.take()
+            closeCoveringSheets()
             destination = .chat; compactChatOpen = true; column = .detail
             draft = draft.isEmpty ? text : draft + (draft.hasSuffix("\n") ? "" : "\n") + text
             writing = true
@@ -393,18 +470,22 @@ private struct ConversationView: View {
         case .canvas, .draft: break
         case .newChat:
             guard book.canOpenNewChat else { return }
-            _ = AppRoutes.shared.take(); newChat()
+            _ = AppRoutes.shared.take(); closeCoveringSheets(); newChat()
         case let .ask(message):
             guard book.canStartSession || book.runtimeFailure != nil || book.canConfigure && book.configuredProviders.isEmpty else { return }
             _ = AppRoutes.shared.take()
+            closeCoveringSheets()
             if !book.submit(message) { draft += (draft.isEmpty ? "" : "\n") + message; writing = true }
         case let .conversation(id):
             guard book.workspaceReady else { return }
             _ = AppRoutes.shared.take()
+            let covered:Bool = closeCoveringSheets()
             guard let file = book.sessionFile(id) else { book.noticeText = "This chat is no longer on this device."; return }
             let row = book.sessions.first { $0.id == id } ?? SavedSession(id:id,name:file.deletingPathExtension().lastPathComponent,date:Date(),cwd:"")
             let cwd = book.folders.first { $0.id == book.currentFolder }?.point ?? "/workspace"
-            if row.cwd == cwd && book.canStartSession { book.openSession(row) } else { externalReader = row }
+            if row.cwd == cwd && book.canStartSession { book.openSession(row) }
+            else if covered { readAfterSheetsClose(row) }
+            else { externalReader = row }
         }
     }
     private func requestRewind(_ line:Line) {
@@ -694,12 +775,16 @@ private struct ConversationView: View {
                      .toolbar { if destination == .chat { chatActions } }
                 }.navigationSplitViewStyle(.balanced)
             } else {
-                // iPhone: the chat is the main screen and the chat list is a drawer that pushes everything aside.
-                SideDrawer(isOpen:Binding(get:{ !compactChatOpen },set:{ compactChatOpen = !$0 }),edgeSwipe:destination == .chat) {
-                    sidebar
+                // iPhone: the chat is the main screen and the chat list is a drawer under it. Each side is hosted
+                // on its own, so it gets the scene's commands too.
+                SideDrawer(isOpen:Binding(get:{ !compactChatOpen },set:{ compactChatOpen = !$0 }),swipeEnabled:destination == .chat,
+                           book:book,scenePhase:scenePhase) {
+                    sidebar.focusedSceneValue(\.pocketActions,sceneActions)
                 } content: {
-                    phoneTabs
+                    phoneTabs.focusedSceneValue(\.pocketActions,sceneActions)
                 }
+                // Each side lays out the status bar, home indicator and keyboard itself.
+                .ignoresSafeArea()
             }
         }
     }
@@ -781,7 +866,8 @@ private struct ConversationView: View {
         .large
     }
     private var sidebar: some View {
-        SessionSidebar(book:book,destination:Binding(get:{ destination },set:{ destination = $0; column = .detail }),open:openChat,newChat:newChat,settings:{ showSettings = true },showsDestinations:usesSplitNavigation)
+        SessionSidebar(book:book,destination:Binding(get:{ destination },set:{ destination = $0; column = .detail }),open:openChat,newChat:newChat,settings:{ showSettings = true },
+                       showsDestinations:usesSplitNavigation,drawerOpen:!compactChatOpen)
     }
     @ViewBuilder private var chatContents:some View {
         // A folder that is only reconnecting at launch keeps the cached chat on screen; only a folder that needs
@@ -874,21 +960,10 @@ private struct ConversationView: View {
         messageList(viewport,proxy)
         .safeAreaInset(edge:.top) {
             if finding {
-                HStack(spacing:PocketSpacing.tight) {
-                    HStack(spacing:6) {
-                        Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                        TextField("Find in Chat",text:$transcriptQuery).focused($findFocused).submitLabel(.search).onSubmit { moveMatch(1) }
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        if !transcriptQuery.isEmpty {
-                            Text(matches.isEmpty ? String(localized:"No matches") : String(localized:"\(matchIndex+1) of \(matches.count)"))
-                                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                        }
-                    }.padding(.horizontal,10).frame(minHeight:36).background(PocketFill.inset,in:Capsule())
-                    Button("Previous Match",systemImage:"chevron.up") { moveMatch(-1) }.labelStyle(.iconOnly).frame(width:40,height:44).disabled(matches.count < 2)
-                    Button("Next Match",systemImage:"chevron.down") { moveMatch(1) }.labelStyle(.iconOnly).frame(width:40,height:44).disabled(matches.count < 2)
-                    Button("Done") { finding = false; transcriptQuery = "" }.fontWeight(.semibold).frame(minHeight:44)
-                }.padding(.horizontal,12).padding(.vertical,2).background(.bar)
-                 .onAppear { findFocused = true }
+                let found:[Int] = matches
+                FindInChatBar(query:$transcriptQuery,status:findStatus(found),canStep:found.count >= 2,step:{ (delta:Int) in moveMatch(delta) }) {
+                    finding = false; transcriptQuery = ""
+                }
             }
         }
         .onChange(of:transcriptQuery) { _,_ in matchIndex = 0; revealMatch(proxy) }
@@ -1018,7 +1093,7 @@ private struct ConversationView: View {
             case .message(let index):
             let line = lines[index]
             TranscriptLine(line:line,working:index == active,expanded:activityExpansion(line.id),onSelection:{ followsTail = false },
-                           continueReply:index == lines.count - 1 && !book.busy ? { book.submit("Continue") } : nil,
+                           continueReply:index == lines.count - 1 && canContinue ? { continueResponse() } : nil,
                            branch:line.kind == .user && book.canStartSession && line.entryID != nil ? { book.branch(from:line) } : nil,
                            rewind:line.kind == .user && book.canStartSession && line.entryID != nil ? { requestRewind(line) } : nil,
                            regenerate:regeneration(for:index),openFile:{ path in
@@ -1101,6 +1176,10 @@ private struct ConversationView: View {
             return row.text.localizedStandardContains(transcriptQuery) || row.steps.contains { $0.summary.localizedStandardContains(transcriptQuery) || $0.result?.localizedStandardContains(transcriptQuery) == true }
         }
     }
+    private func findStatus(_ found:[Int]) -> String? {
+        guard !transcriptQuery.isEmpty else { return nil }
+        return found.isEmpty ? String(localized:"No matches") : String(localized:"\(matchIndex+1) of \(found.count)")
+    }
     private func moveMatch(_ delta:Int) {
         guard !matches.isEmpty else { return }
         matchIndex = (matchIndex + delta + matches.count) % matches.count
@@ -1110,6 +1189,24 @@ private struct ConversationView: View {
         let match = matches[matchIndex]; windowCount = max(windowCount,book.lines.count-match)
         followsTail = false
         DispatchQueue.main.async { proxy.scrollTo("message." + String(match),anchor:.center) }
+    }
+    /// Continue and Continue Response appear only when Pi can take the message straight away.
+    private var canContinue:Bool {
+        guard book.ready, book.model != nil, book.history.error == nil else { return false }
+        return !book.changingSession && !book.busy && !book.stopping
+    }
+    private func continueResponse() {
+        if book.submit("Continue") { followsTail = true; return }
+        // Pi stopped being ready after the button appeared: leave the word in the composer to send later.
+        if !draft.hasSuffix("Continue") {
+            let separator = draft.isEmpty || draft.hasSuffix("\n") ? "" : "\n"
+            draft += separator + "Continue"
+        }
+        // The spending limit explains itself; anything else gets this notice, replacing an older one.
+        if !SpendingGuard.shared.blocksNewTasks {
+            book.noticeText = String(localized:"Pi can’t continue right now. “Continue” is in your message, ready to send.")
+        }
+        writing = true
     }
     private func regeneration(for index:Int) -> (() -> Void)? {
         guard book.canStartSession,book.lines[index].reply != nil || book.lines[index].kind == .failure,

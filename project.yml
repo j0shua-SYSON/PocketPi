@@ -70,6 +70,8 @@ targets:
           NSAllowsLocalNetworking: true
           NSAllowsArbitraryLoadsInWebContent: true
         LSSupportsOpeningDocumentsInPlace: true
+        # Lets custom animations and drags (the chat list drawer) run at 120 Hz on ProMotion iPhones.
+        CADisableMinimumFrameDurationOnPhone: true
     sources:
       - App
       - Shared

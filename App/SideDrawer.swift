@@ -1,150 +1,738 @@
 import SwiftUI
 import UIKit
 
-/// A drawer that sits under the content on the leading side. Opening it pushes the content aside, leaving a
-/// dimmed strip to tap or drag closed. It follows the finger, and a swipe from the leading edge opens it.
-struct SideDrawer<Drawer: View, Content: View>: View {
-    @Binding var isOpen: Bool
-    /// Whether a swipe from the leading screen edge may open the drawer (off where the edge belongs to the page).
-    var edgeSwipe = true
-    @ViewBuilder var drawer: () -> Drawer
-    @ViewBuilder var content: () -> Content
-    @State private var drag: CGFloat = 0
-    /// While a finger moves the drawer it follows exactly; the spring only plays on release or a button press.
-    @State private var dragging = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.layoutDirection) private var direction
+/// iPhone's chat list: a drawer under the chat. The chat is a card that slides aside, leaving a 48-point strip to tap
+/// or swipe closed. UIKit runs the motion, so a drag never re-renders SwiftUI, and releases and button presses
+/// animate on the render server, where a chat opening underneath can't make the spring stutter.
+struct SideDrawer<Drawer:View,Content:View>: UIViewControllerRepresentable {
+    @Binding var isOpen:Bool
+    /// Whether a sideways swipe over the content may open the drawer (off on pages that own horizontal swipes).
+    var swipeEnabled:Bool
+    /// Child hosting controllers don't inherit this view's environment, so what the hosted views read is passed on.
+    let book:Notebook
+    let scenePhase:ScenePhase
+    let drawer:Drawer
+    let content:Content
 
-    private var spring: Animation {
-        reduceMotion ? .easeOut(duration:0.18) : .interpolatingSpring(mass:1,stiffness:260,damping:30)
+    init(isOpen:Binding<Bool>,swipeEnabled:Bool,book:Notebook,scenePhase:ScenePhase,
+         @ViewBuilder drawer:() -> Drawer,@ViewBuilder content:() -> Content) {
+        self._isOpen = isOpen
+        self.swipeEnabled = swipeEnabled
+        self.book = book
+        self.scenePhase = scenePhase
+        self.drawer = drawer()
+        self.content = content()
     }
 
-    var body: some View {
-        GeometryReader { proxy in
-            let width = Self.drawerWidth(for:proxy.size.width)
-            let offset = min(max((isOpen ? width : 0) + drag,0),width)
-            let progress = width > 0 ? offset / width : 0
-            // Offsets aren't mirrored for right-to-left layouts, so flip them here.
-            let sign:CGFloat = direction == .rightToLeft ? -1 : 1
-            let insets = proxy.safeAreaInsets
-            // Only the drawer's own movement animates, so a chat opening underneath doesn't animate with it.
-            let motion:Animation? = dragging ? nil : spring
-            ZStack(alignment:.leading) {
-                drawer()
-                    // The container fills the screen; the drawer keeps clear of the status bar, home indicator and keyboard.
-                    .safeAreaPadding(EdgeInsets(top:insets.top,leading:sign > 0 ? insets.leading : 0,bottom:insets.bottom,trailing:sign > 0 ? 0 : insets.trailing))
-                    .frame(width:width,height:proxy.size.height)
-                    .animation(motion) { view in
-                        // A little parallax: the list drifts into place as the content slides away.
-                        view.offset(x:reduceMotion ? 0 : sign * (offset - width) * 0.18)
-                            .opacity(reduceMotion ? (progress > 0 ? 1 : 0) : 0.4 + 0.6 * progress)
-                    }
-                    .accessibilityHidden(!isOpen)
-                    .accessibilityAction(.escape) { setOpen(false) }
-                content()
-                    .frame(width:proxy.size.width,height:proxy.size.height)
-                    .accessibilityHidden(isOpen)
-                    .overlay {
-                        // The visible strip of content: dimmed, and tapping or dragging it closes the drawer.
-                        Color.black
-                            .animation(motion) { $0.opacity(0.32 * progress) }
-                            .ignoresSafeArea()
-                            .contentShape(Rectangle())
-                            .allowsHitTesting(isOpen)
-                            .onTapGesture { setOpen(false) }
-                            .gesture(closeDrag(width:width,sign:sign))
-                            .accessibilityHidden(true)
-                    }
-                    .animation(motion) { view in
-                        view.clipShape(RoundedRectangle(cornerRadius:progress > 0 ? 18 * min(1,progress * 3) : 0,style:.continuous))
-                            // No blur at all while closed, so scrolling and streaming output pay nothing for it.
-                            .shadow(color:.black.opacity(0.28 * progress),radius:progress > 0 ? 18 : 0,x:progress > 0 ? -4 : 0)
-                            .offset(x:sign * offset)
-                    }
-                    .modifier(EdgeOpenGesture(enabled:edgeSwipe && !isOpen,width:width,changed:{ translation in
-                        dragging = true
-                        drag = max(0,sign * translation)
-                    },ended:{ translation,velocity in
-                        finish(open:sign * (translation + velocity * 0.15) > width * 0.4)
-                    }))
-            }
-        }
-        // Tab and navigation containers inside lay out their own bars, safe areas and keyboard.
-        .ignoresSafeArea()
-        .haptic(.impact(weight:.light,intensity:0.6),trigger:isOpen)
+    func makeUIViewController(context:Context) -> DrawerController {
+        DrawerController(drawer:hosted(drawer),content:hosted(content),open:isOpen)
     }
 
-    /// About 85% of a phone's width, capped so the strip of content stays generous on larger screens.
-    static func drawerWidth(for total:CGFloat) -> CGFloat { min(total * 0.85,380) }
-
-    private func closeDrag(width:CGFloat,sign:CGFloat) -> some Gesture {
-        DragGesture(minimumDistance:8,coordinateSpace:.global)
-            .onChanged { value in
-                dragging = true
-                drag = min(0,sign * value.translation.width)
-            }
-            .onEnded { value in
-                let moved = sign * value.translation.width, predicted = sign * value.predictedEndTranslation.width
-                finish(open:!(moved < -width * 0.3 || predicted < -width * 0.5))
-            }
+    func updateUIViewController(_ controller:DrawerController,context:Context) {
+        let binding:Binding<Bool> = $isOpen
+        controller.report = { (open:Bool) in binding.wrappedValue = open }
+        controller.drawerHost.rootView = hosted(drawer)
+        controller.contentHost.rootView = hosted(content)
+        controller.swipeEnabled = swipeEnabled
+        controller.request(open:isOpen)
     }
 
-    private func finish(open:Bool) {
-        dragging = false
-        isOpen = open
-        drag = 0
-    }
-
-    private func setOpen(_ open:Bool) {
-        dragging = false
-        isOpen = open; drag = 0
+    private func hosted<V:View>(_ view:V) -> DrawerRoot {
+        DrawerRoot(content:AnyView(view),book:book,scenePhase:scenePhase)
     }
 }
 
-/// A swipe from the leading screen edge. UIKit's edge recognizer doesn't take taps or scrolling away from the
-/// content; on iOS 17 a narrow invisible strip stands in for it.
-private struct EdgeOpenGesture: ViewModifier {
-    let enabled: Bool
-    let width: CGFloat
-    let changed: (CGFloat) -> Void
-    let ended: (_ translation:CGFloat,_ velocity:CGFloat) -> Void
-    func body(content: Content) -> some View {
-        if #available(iOS 18, *) {
-            content.gesture(EdgePan(enabled:enabled,changed:changed,ended:ended))
-        } else {
-            content.overlay(alignment:.leading) {
-                if enabled {
-                    Color.clear.frame(width:14).contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance:6,coordinateSpace:.global)
-                            .onChanged { changed($0.translation.width) }
-                            .onEnded { ended($0.translation.width,($0.predictedEndTranslation.width - $0.translation.width) * 4) })
-                        .accessibilityHidden(true)
+/// The root of each side's hosting controller, carrying the environment its views read.
+struct DrawerRoot:View {
+    let content:AnyView
+    let book:Notebook
+    let scenePhase:ScenePhase
+    var body:some View {
+        content.environment(book).environment(\.scenePhase,scenePhase)
+    }
+}
+
+/// Holds the drawer and the chat card. One progress value, 0 (closed) to 1 (open), drives every visual: the card's
+/// slide, its dimming and hairline, and the drawer's scale and fade. SwiftUI's binding is written only when a gesture
+/// lets go; changes SwiftUI makes during a drag wait for the finger to lift.
+@MainActor final class DrawerController:UIViewController,UIGestureRecognizerDelegate {
+    let drawerHost:UIHostingController<DrawerRoot>
+    let contentHost:UIHostingController<DrawerRoot>
+    /// Writes SwiftUI's binding.
+    var report:((Bool) -> Void)?
+    var swipeEnabled = true { didSet { if swipeEnabled != oldValue { updatePan() } } }
+
+    private static let cornerRadius:CGFloat = 39
+    private static let samplesPerSecond:Double = 120
+
+    private let drawerWrap = UIView()
+    /// Fades the drawer in by uncovering it, which costs nothing, where fading the drawer itself would composite it offscreen.
+    private let veil = UIView()
+    private let card = UIView()
+    private let dim = UIView()
+    private let edge = DrawerEdge()
+    private let strip = DrawerStrip()
+    private let pan = UIPanGestureRecognizer()
+    private let feedback = UISelectionFeedbackGenerator()
+
+    private var progress:CGFloat
+    /// Where the drawer is going, or resting.
+    private var target:Bool
+    /// What SwiftUI's binding holds, so echoes of our own writes and unrelated updates are ignored.
+    private var reported:Bool
+    private var restingOpen:Bool
+    /// A change SwiftUI made mid-drag; it decides where the drawer goes once the finger lifts.
+    private var deferred:Bool?
+    private var pendingMove:Bool?
+    private var dragging = false
+    private var dragOrigin:CGFloat = 0
+    private var spring:DrawerSpring?
+    private var fading = false
+    /// Bumped whenever motion starts or stops, so the completion of an interrupted animation is ignored.
+    private var generation = 0
+    private var touchedView:UIView?
+    private var laidOut = CGSize.zero
+    /// Face ID iPhones have rounded screens: the card keeps one radius, invisible while closed. Elsewhere it grows with progress.
+    private var fixedCorners = true
+
+    init(drawer:DrawerRoot,content:DrawerRoot,open:Bool) {
+        drawerHost = UIHostingController(rootView:drawer)
+        contentHost = UIHostingController(rootView:content)
+        progress = open ? 1 : 0
+        target = open
+        reported = open
+        restingOpen = open
+        super.init(nibName:nil,bundle:nil)
+    }
+
+    required init?(coder:NSCoder) { return nil }
+
+    private var container:DrawerContainerView { view as! DrawerContainerView }
+    private var rtl:Bool { view.effectiveUserInterfaceLayoutDirection == .rightToLeft }
+    private var sign:CGFloat { rtl ? -1 : 1 }
+    private var travel:CGFloat { Self.drawerWidth(for:view.bounds.width) }
+
+    /// How far the chat slides, which is also the drawer's width: it leaves a 48-point strip of chat, and stops at 420
+    /// points so a landscape phone or Slide Over keeps a sensible list and most of the chat in view.
+    static func drawerWidth(for width:CGFloat) -> CGFloat { max(0,min(width - 48,420)) }
+
+    // MARK: Views
+
+    override func loadView() {
+        let container = DrawerContainerView()
+        container.escape = { [weak self] in self?.closeByUser() ?? false }
+        view = container
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        view.clipsToBounds = true
+        addChild(drawerHost)
+        addChild(contentHost)
+        drawerHost.view.backgroundColor = .systemBackground
+        contentHost.view.backgroundColor = .systemBackground
+        drawerWrap.addSubview(drawerHost.view)
+        card.addSubview(contentHost.view)
+        for cover in [veil,dim] {
+            cover.backgroundColor = .systemBackground
+            cover.isUserInteractionEnabled = false
+        }
+        card.addSubview(dim)
+        card.addSubview(edge)
+        card.layer.cornerCurve = .continuous
+        view.addSubview(drawerWrap)
+        view.addSubview(veil)
+        view.addSubview(card)
+        view.addSubview(strip)
+        drawerHost.didMove(toParent:self)
+        contentHost.didMove(toParent:self)
+        strip.addTarget(self,action:#selector(stripTapped),for:.touchUpInside)
+        pan.addTarget(self,action:#selector(panned(_:)))
+        pan.delegate = self
+        pan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(pan)
+        let traits:[UITrait] = [UITraitUserInterfaceStyle.self,UITraitAccessibilityContrast.self,UITraitDisplayScale.self]
+        _ = registerForTraitChanges(traits,action:#selector(traitsChanged))
+        styleEdge()
+        apply(progress)
+        rest(announce:false)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let size = view.bounds.size
+        let corners = traitCollection.userInterfaceIdiom == .phone && (view.window?.safeAreaInsets.bottom ?? 0) > 0
+        guard size != laidOut || corners != fixedCorners else { return }
+        laidOut = size
+        fixedCorners = corners
+        cancelDrag()
+        stopMotion()
+        layoutViews()
+        apply(target ? 1 : 0)
+        rest(announce:false)
+    }
+
+    override func viewWillTransition(to size:CGSize,with coordinator:UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to:size,with:coordinator)
+        cancelDrag()
+    }
+
+    override func viewDidDisappear(_ animated:Bool) {
+        super.viewDidDisappear(animated)
+        cancelDrag()
+    }
+
+    private func layoutViews() {
+        let bounds = view.bounds
+        let width = travel
+        let drawerFrame = CGRect(x:rtl ? bounds.width - width : 0,y:0,width:width,height:bounds.height)
+        // The moving views are positioned by bounds and centre: their layers carry transforms. Those are cleared
+        // while the views are placed, so the safe areas the two sides lay out with come from the resting geometry;
+        // the caller applies the progress again straight after, in the same transaction.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        card.layer.transform = CATransform3DIdentity
+        drawerWrap.layer.transform = CATransform3DIdentity
+        CATransaction.commit()
+        place(drawerWrap,drawerFrame)
+        drawerHost.view.frame = drawerWrap.bounds
+        veil.frame = drawerFrame
+        place(card,bounds)
+        contentHost.view.frame = card.bounds
+        dim.frame = card.bounds
+        let band = ceil(Self.cornerRadius * 1.6) + 2
+        edge.frame = CGRect(x:rtl ? bounds.width - band : 0,y:0,width:band,height:bounds.height)
+        strip.frame = CGRect(x:rtl ? 0 : width,y:0,width:max(0,bounds.width - width),height:bounds.height)
+        let corner = radius(at:progress)
+        card.layer.cornerRadius = corner
+        edge.shape.path = edgePath(radius:corner)
+    }
+
+    private func place(_ moving:UIView,_ frame:CGRect) {
+        moving.bounds = CGRect(origin:.zero,size:frame.size)
+        moving.center = CGPoint(x:frame.midX,y:frame.midY)
+    }
+
+    @objc private func traitsChanged() { styleEdge() }
+
+    private func styleEdge() {
+        edge.shape.lineWidth = 2 / max(1,traitCollection.displayScale)
+        edge.shape.strokeColor = UIColor.separator.resolvedColor(with:traitCollection).cgColor
+        edge.shape.path = edgePath(radius:radius(at:progress))
+    }
+
+    /// The hairline along the card's rounded leading edge, in the edge view's coordinates.
+    private func edgePath(radius:CGFloat) -> CGPath {
+        let inset = edge.shape.lineWidth / 2
+        let rect = card.bounds.insetBy(dx:inset,dy:inset).offsetBy(dx:-edge.frame.minX,dy:0)
+        return UIBezierPath(roundedRect:rect,cornerRadius:max(0,radius - inset)).cgPath
+    }
+
+    private func radius(at value:CGFloat) -> CGFloat { fixedCorners ? Self.cornerRadius : Self.cornerRadius * value }
+
+    // MARK: Appearance at a progress
+
+    private struct Appearance {
+        var card:CATransform3D
+        var drawer:CATransform3D
+        var dim:Float
+        var veil:Float
+        var edge:Float
+        var radius:CGFloat
+    }
+
+    private func appearance(at value:CGFloat) -> Appearance {
+        // The card slides; the drawer settles from 95% scale. Reduce Motion keeps the drawer still.
+        let scale:CGFloat = UIAccessibility.isReduceMotionEnabled ? 1 : 0.95 + 0.05 * value
+        let covered:CGFloat = 1 - value
+        return Appearance(card:CATransform3DMakeTranslation(sign * value * travel,0,0),
+                          drawer:CATransform3DMakeScale(scale,scale,1),
+                          dim:Float(0.65 * value),
+                          veil:Float(covered * covered),
+                          edge:Float(value),
+                          radius:radius(at:value))
+    }
+
+    private func apply(_ value:CGFloat) {
+        progress = value
+        let look = appearance(at:value)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        card.layer.transform = look.card
+        drawerWrap.layer.transform = look.drawer
+        dim.layer.opacity = look.dim
+        veil.layer.opacity = look.veil
+        edge.layer.opacity = look.edge
+        if !fixedCorners {
+            card.layer.cornerRadius = look.radius
+            edge.shape.path = edgePath(radius:look.radius)
+        }
+        CATransaction.commit()
+    }
+
+    // MARK: States
+
+    /// What a moving drawer needs: the list drawn, the chat clipped to its card, and taps held until it settles.
+    private func beginMotion() {
+        drawerWrap.isHidden = false
+        card.layer.masksToBounds = true
+        card.isUserInteractionEnabled = false
+        strip.isHidden = true
+        container.absorbsTouches = true
+        updatePan()
+    }
+
+    /// Settled: closed shows only the chat; open makes the drawer the screen, with the strip as one big Close button.
+    private func rest(announce:Bool) {
+        let open = target
+        container.absorbsTouches = false
+        drawerWrap.isHidden = !open
+        strip.isHidden = !open
+        card.isUserInteractionEnabled = !open
+        card.layer.masksToBounds = open
+        contentHost.view.accessibilityElementsHidden = open
+        let elements:[Any]? = open ? [drawerWrap,strip] : nil
+        view.accessibilityElements = elements
+        updatePan()
+        let changed = open != restingOpen
+        restingOpen = open
+        if changed {
+            setNeedsStatusBarAppearanceUpdate()
+            setNeedsUpdateOfHomeIndicatorAutoHidden()
+            setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+        }
+        if announce && changed && UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification:.screenChanged,argument:open ? drawerHost.view : nil)
+        }
+    }
+
+    private func updatePan() {
+        pan.isEnabled = swipeEnabled || target || spring != nil || fading || dragging
+    }
+
+    // MARK: Requests
+
+    /// SwiftUI's binding changed (a button, choosing a chat, a share arriving, another tab).
+    func request(open:Bool) {
+        guard open != reported else { return }
+        reported = open
+        if dragging { deferred = open; return }
+        pendingMove = open
+        // Start once SwiftUI has finished this update, so the change it carries (a newly chosen chat) is in place first.
+        DispatchQueue.main.async { [weak self] in self?.performPendingMove() }
+    }
+
+    private func performPendingMove() {
+        guard let open = pendingMove else { return }
+        pendingMove = nil
+        if dragging { deferred = open; return }
+        guard isViewLoaded else { target = open; progress = open ? 1 : 0; restingOpen = open; return }
+        guard view.window != nil, travel > 0 else {
+            stopMotion()
+            target = open
+            apply(open ? 1 : 0)
+            rest(announce:false)
+            return
+        }
+        let goal:CGFloat = open ? 1 : 0
+        if open == target && spring == nil && !fading && progress == goal { return }
+        // Put away the keyboard on the side being covered; the other side may be raising its own.
+        if open { contentHost.view.endEditing(true) } else { drawerHost.view.endEditing(true) }
+        contentHost.view.layoutIfNeeded()
+        drawerHost.view.layoutIfNeeded()
+        let speed = stopMotion()
+        settle(open:open,velocity:speed,byGesture:false)
+    }
+
+    /// The strip, Escape, or VoiceOver's escape gesture.
+    @discardableResult func closeByUser() -> Bool {
+        guard target else { return false }
+        pendingMove = nil
+        drawerHost.view.endEditing(true)
+        let speed = stopMotion()
+        settle(open:false,velocity:speed,byGesture:false)
+        if reported { reported = false; report?(false) }
+        return true
+    }
+
+    @objc private func stripTapped() { closeByUser() }
+    @objc private func escapePressed() { closeByUser() }
+
+    /// The side on screen decides the status bar and home indicator (the Canvas hides them in full screen).
+    private var shownSide:UIViewController { restingOpen ? drawerHost : contentHost }
+    override var childForStatusBarStyle:UIViewController? { shownSide }
+    override var childForStatusBarHidden:UIViewController? { shownSide }
+    override var childForHomeIndicatorAutoHidden:UIViewController? { shownSide }
+    override var childForScreenEdgesDeferringSystemGestures:UIViewController? { shownSide }
+
+    override var keyCommands:[UIKeyCommand]? {
+        guard target else { return super.keyCommands }
+        let close = UIKeyCommand(input:UIKeyCommand.inputEscape,modifierFlags:[],action:#selector(escapePressed))
+        close.wantsPriorityOverSystemBehavior = true
+        return [close]
+    }
+
+    // MARK: Motion
+
+    private func settle(open:Bool,velocity:CGFloat,byGesture:Bool) {
+        generation += 1
+        let token = generation
+        target = open
+        beginMotion()
+        let goal:CGFloat = open ? 1 : 0
+        guard view.window != nil, travel > 0 else {
+            apply(goal)
+            finish(token)
+            return
+        }
+        if UIAccessibility.isReduceMotionEnabled && !byGesture {
+            crossFade(to:goal,token:token)
+            return
+        }
+        var motion = DrawerSpring(from:progress,to:goal,velocity:velocity,byGesture:byGesture)
+        let count:Int = max(2,Int((motion.duration * Self.samplesPerSecond).rounded(.up)) + 1)
+        var times:[NSNumber] = []
+        var cards:[Any] = []
+        var drawers:[Any] = []
+        var dims:[Any] = []
+        var veils:[Any] = []
+        var edges:[Any] = []
+        var radii:[Any] = []
+        var paths:[Any] = []
+        for index in 0..<count {
+            let fraction:Double = Double(index) / Double(count - 1)
+            let look = appearance(at:motion.progress(at:fraction * motion.duration))
+            times.append(NSNumber(value:fraction))
+            cards.append(NSValue(caTransform3D:look.card))
+            drawers.append(NSValue(caTransform3D:look.drawer))
+            dims.append(NSNumber(value:look.dim))
+            veils.append(NSNumber(value:look.veil))
+            edges.append(NSNumber(value:look.edge))
+            if !fixedCorners {
+                radii.append(NSNumber(value:Double(look.radius)))
+                paths.append(edgePath(radius:look.radius))
+            }
+        }
+        motion.start = CACurrentMediaTime()
+        spring = motion
+        let duration = motion.duration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated { self?.finish(token) }
+        }
+        // The layers hold the end state; the keyframes, sampled from the spring, play on the render server.
+        apply(goal)
+        add(card.layer,"transform",cards,times,duration)
+        add(drawerWrap.layer,"transform",drawers,times,duration)
+        add(dim.layer,"opacity",dims,times,duration)
+        add(veil.layer,"opacity",veils,times,duration)
+        add(edge.layer,"opacity",edges,times,duration)
+        if !fixedCorners {
+            add(card.layer,"cornerRadius",radii,times,duration)
+            add(edge.layer,"path",paths,times,duration)
+        }
+        CATransaction.commit()
+    }
+
+    private func add(_ layer:CALayer,_ keyPath:String,_ values:[Any],_ times:[NSNumber],_ duration:CFTimeInterval) {
+        let animation = CAKeyframeAnimation(keyPath:keyPath)
+        animation.values = values
+        animation.keyTimes = times
+        animation.duration = duration
+        animation.calculationMode = .linear
+        animation.preferredFrameRateRange = CAFrameRateRange(minimum:60,maximum:120,preferred:120)
+        layer.add(animation,forKey:"drawer." + keyPath)
+    }
+
+    /// Reduce Motion: buttons and choosing a chat cross-fade instead of sliding.
+    private func crossFade(to goal:CGFloat,token:Int) {
+        fading = true
+        UIView.transition(with:view,duration:0.25,options:[.transitionCrossDissolve,.curveEaseInOut],animations:{ [weak self] in
+            MainActor.assumeIsolated { self?.apply(goal) }
+        },completion:{ [weak self] (_:Bool) in
+            MainActor.assumeIsolated { self?.finish(token) }
+        })
+    }
+
+    private func finish(_ token:Int) {
+        guard token == generation else { return }
+        let byGesture = spring?.byGesture ?? false
+        spring = nil
+        fading = false
+        let changed = target != restingOpen
+        rest(announce:true)
+        if byGesture && changed && Haptics.enabled { feedback.selectionChanged() }
+    }
+
+    /// Stops any motion where it is on screen and returns the speed it had, in progress per second.
+    @discardableResult private func stopMotion() -> CGFloat {
+        generation += 1
+        var speed:CGFloat = 0
+        if let motion = spring {
+            let elapsed = CACurrentMediaTime() - motion.start
+            var current = motion.progress(at:elapsed)
+            // What's on screen, unless the animation hasn't reached the screen yet.
+            if elapsed > 0.02, travel > 0, let shown = card.layer.presentation() {
+                current = min(1,max(0,abs(shown.transform.m41) / travel))
+            }
+            speed = motion.velocity(at:elapsed)
+            spring = nil
+            removeMotion()
+            apply(current)
+        }
+        if fading {
+            fading = false
+            view.layer.removeAllAnimations()
+        }
+        return speed
+    }
+
+    private func removeMotion() {
+        let layers:[CALayer] = [card.layer,drawerWrap.layer,dim.layer,veil.layer,edge.layer]
+        for layer in layers {
+            for keyPath in ["transform","opacity","cornerRadius","path"] { layer.removeAnimation(forKey:"drawer." + keyPath) }
+        }
+    }
+
+    // MARK: Dragging
+
+    @objc private func panned(_ recognizer:UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            beginDrag(recognizer)
+        case .changed:
+            guard dragging, travel > 0 else { return }
+            let moved = recognizer.translation(in:view).x * sign / travel
+            apply(min(1,max(0,dragOrigin + moved)))
+        case .ended:
+            guard dragging else { return }
+            let speed = recognizer.velocity(in:view).x * sign
+            endDrag(open:landsOpen(speed:speed),speed:speed)
+        case .cancelled,.failed:
+            guard dragging else { return }
+            endDrag(open:progress >= 0.5,speed:0)
+        default:
+            break
+        }
+    }
+
+    private func beginDrag(_ recognizer:UIPanGestureRecognizer) {
+        // Grabbing a moving drawer continues from where it is on screen.
+        stopMotion()
+        dragging = true
+        dragOrigin = progress
+        // Follow the finger from here, without first jumping by the distance it took to recognize the drag.
+        recognizer.setTranslation(.zero,in:view)
+        view.endEditing(true)
+        beginMotion()
+        if Haptics.enabled { feedback.prepare() }
+    }
+
+    /// A flick goes its way; otherwise where the drawer would coast to decides.
+    private func landsOpen(speed:CGFloat) -> Bool {
+        if abs(speed) >= 650 { return speed > 0 }
+        return progress + speed * 0.2 / max(travel,1) >= 0.5
+    }
+
+    private func endDrag(open:Bool,speed:CGFloat) {
+        dragging = false
+        let goal = deferred ?? open
+        deferred = nil
+        settle(open:goal,velocity:speed / max(travel,1),byGesture:true)
+        if goal != reported { reported = goal; report?(goal) }
+    }
+
+    /// A drag that can't finish normally (rotation, the view leaving the screen) settles where it's nearest.
+    private func cancelDrag() {
+        guard dragging else { return }
+        dragging = false
+        pan.isEnabled = false
+        updatePan()
+        let goal = deferred ?? (progress >= 0.5)
+        deferred = nil
+        stopMotion()
+        target = goal
+        apply(goal ? 1 : 0)
+        rest(announce:false)
+        guard goal != reported else { return }
+        reported = goal
+        // This can run inside SwiftUI's layout pass, which must not change state; write the binding just after it.
+        DispatchQueue.main.async { [weak self] in self?.report?(goal) }
+    }
+
+    // MARK: Gesture rules
+
+    func gestureRecognizer(_ recognizer:UIGestureRecognizer,shouldReceive touch:UITouch) -> Bool {
+        guard recognizer === pan else { return true }
+        guard let touched = touch.view else { return false }
+        if !target && spring == nil && !fading && !swipeEnabled { return false }
+        // Text being edited or selected keeps its own drags (caret, selection handles).
+        if editingText(at:touched) { return false }
+        touchedView = touched
+        return true
+    }
+
+    func gestureRecognizerShouldBegin(_ recognizer:UIGestureRecognizer) -> Bool {
+        guard recognizer === pan else { return true }
+        guard travel > 0 else { return false }
+        var motion = pan.velocity(in:view)
+        if motion == .zero { motion = pan.translation(in:view) }
+        // Mostly sideways only; anything steeper is a scroll.
+        guard abs(motion.x) > 1.2 * abs(motion.y) else { return false }
+        let opening = motion.x * sign > 0
+        let settled = spring == nil && !fading
+        // At rest, closed opens and open closes; a moving drawer can be caught either way.
+        if settled && opening == target { return false }
+        if settled && !target && !swipeEnabled { return false }
+        guard let touched = touchedView else { return true }
+        if scrollerTakes(touched) { return false }
+        if settled && !target && canGoBack(from:touched) { return false }
+        return true
+    }
+
+    /// Scroll views wait for the drawer's pan to fail, which it does on the first steep movement, so vertical scrolling
+    /// starts at once and a horizontal scroller at its leading end hands the swipe to the drawer.
+    func gestureRecognizer(_ recognizer:UIGestureRecognizer,shouldBeRequiredToFailBy other:UIGestureRecognizer) -> Bool {
+        guard recognizer === pan, let scroller = other.view as? UIScrollView, other === scroller.panGestureRecognizer else { return false }
+        return scroller.isDescendant(of:view)
+    }
+
+    private func editingText(at touched:UIView) -> Bool {
+        var node:UIView? = touched
+        while let current = node, current !== view {
+            if let text = current as? UITextView { return text.isFirstResponder || (text.isSelectable && text.selectedRange.length > 0) }
+            if let field = current as? UITextField { return field.isFirstResponder }
+            node = current.superview
+        }
+        return false
+    }
+
+    /// A horizontal scroller under the finger (attachments, suggestions) keeps the swipe while it can still scroll that way.
+    private func scrollerTakes(_ touched:UIView) -> Bool {
+        var node:UIView? = touched
+        while let current = node, current !== view {
+            if let scroller = current as? UIScrollView, scroller.isScrollEnabled {
+                let inset = scroller.adjustedContentInset
+                let lowest = -inset.left
+                let highest = scroller.contentSize.width + inset.right - scroller.bounds.width
+                if highest > lowest + 1 {
+                    // Measured in the scroller's own space, which may be flipped for right-to-left layouts.
+                    var finger = pan.velocity(in:scroller).x
+                    if finger == 0 { finger = pan.translation(in:scroller).x }
+                    let offset = scroller.contentOffset.x
+                    if finger > 0 && offset > lowest + 0.5 { return true }
+                    if finger < 0 && offset < highest - 0.5 { return true }
                 }
             }
+            node = current.superview
         }
+        return false
+    }
+
+    /// A pushed page swipes back instead of opening the drawer.
+    private func canGoBack(from touched:UIView) -> Bool {
+        var responder:UIResponder? = touched
+        while let current = responder, current !== self {
+            if let navigation = current as? UINavigationController, navigation.viewControllers.count > 1 { return true }
+            responder = current.next
+        }
+        return false
     }
 }
 
-@available(iOS 18, *)
-private struct EdgePan: UIGestureRecognizerRepresentable {
-    let enabled: Bool
-    let changed: (CGFloat) -> Void
-    let ended: (CGFloat,CGFloat) -> Void
-    func makeUIGestureRecognizer(context: Context) -> UIScreenEdgePanGestureRecognizer {
-        let recognizer = UIScreenEdgePanGestureRecognizer()
-        recognizer.edges = UIView.userInterfaceLayoutDirection(for:.unspecified) == .rightToLeft ? .right : .left
-        return recognizer
+/// A critically damped spring on the drawer's progress: no overshoot, a response of about 0.27 s (ω = 23 rad/s),
+/// settled in about a third of a second. Closing is the exact reverse of opening.
+private struct DrawerSpring {
+    static let omega:Double = 23
+    let to:CGFloat
+    let offset:Double
+    let speed:Double
+    let duration:Double
+    let byGesture:Bool
+    var start:CFTimeInterval = 0
+
+    init(from:CGFloat,to:CGFloat,velocity:CGFloat,byGesture:Bool) {
+        let offset = Double(from - to)
+        var speed = Double(velocity)
+        // Thrown at its target faster than ω × distance, a critically damped spring passes it; cap the throw instead.
+        if offset == 0 { speed = 0 } else if speed / offset < -DrawerSpring.omega { speed = -DrawerSpring.omega * offset }
+        self.to = to
+        self.offset = offset
+        self.speed = speed
+        self.byGesture = byGesture
+        self.duration = DrawerSpring.settleTime(offset:offset,speed:speed)
     }
-    func updateUIGestureRecognizer(_ recognizer: UIScreenEdgePanGestureRecognizer, context: Context) {
-        recognizer.isEnabled = enabled
+
+    static func position(offset:Double,speed:Double,at time:Double) -> Double {
+        (offset + (speed + omega * offset) * time) * exp(-omega * time)
     }
-    func handleUIGestureRecognizerAction(_ recognizer: UIScreenEdgePanGestureRecognizer, context: Context) {
-        let translation = recognizer.translation(in:recognizer.view).x
-        switch recognizer.state {
-        case .began, .changed: changed(translation)
-        case .ended: ended(translation,recognizer.velocity(in:recognizer.view).x)
-        case .cancelled, .failed: ended(0,0)
-        default: break
+
+    static func velocity(offset:Double,speed:Double,at time:Double) -> Double {
+        (speed - omega * (speed + omega * offset) * time) * exp(-omega * time)
+    }
+
+    static func settleTime(offset:Double,speed:Double) -> Double {
+        var time = 0.0
+        while time < 1 {
+            time += 1.0 / 240
+            let away = abs(position(offset:offset,speed:speed,at:time))
+            let moving = abs(velocity(offset:offset,speed:speed,at:time))
+            if away < 0.001 && moving < 0.01 { break }
         }
+        return time
     }
+
+    func progress(at time:Double) -> CGFloat {
+        guard time < duration else { return to }
+        let value = to + CGFloat(DrawerSpring.position(offset:offset,speed:speed,at:max(0,time)))
+        return min(1,max(0,value))
+    }
+
+    func velocity(at time:Double) -> CGFloat {
+        guard time >= 0, time < duration else { return 0 }
+        return CGFloat(DrawerSpring.velocity(offset:offset,speed:speed,at:time))
+    }
+}
+
+/// Holds taps while the drawer moves, so they don't land on what's sliding past; a drag can still catch it.
+private final class DrawerContainerView:UIView {
+    var absorbsTouches = false
+    var escape:(() -> Bool)?
+    override func hitTest(_ point:CGPoint,with event:UIEvent?) -> UIView? {
+        guard let hit = super.hitTest(point,with:event) else { return nil }
+        return absorbsTouches ? self : hit
+    }
+    override func accessibilityPerformEscape() -> Bool { escape?() ?? false }
+}
+
+/// The strip of chat beside the open drawer: one big Close button.
+private final class DrawerStrip:UIControl {
+    override init(frame:CGRect) {
+        super.init(frame:frame)
+        isAccessibilityElement = true
+        accessibilityLabel = String(localized:"Close Chats")
+        accessibilityHint = String(localized:"Shows the chat")
+        accessibilityTraits = .button
+        accessibilityIdentifier = "close-chats"
+    }
+    required init?(coder:NSCoder) { return nil }
+    override func accessibilityActivate() -> Bool {
+        sendActions(for:.touchUpInside)
+        return true
+    }
+}
+
+/// The hairline along the card's rounded leading edge, clipped to the band where it shows.
+private final class DrawerEdge:UIView {
+    override class var layerClass:AnyClass { CAShapeLayer.self }
+    var shape:CAShapeLayer { layer as! CAShapeLayer }
+    override init(frame:CGRect) {
+        super.init(frame:frame)
+        isUserInteractionEnabled = false
+        layer.masksToBounds = true
+        shape.fillColor = nil
+    }
+    required init?(coder:NSCoder) { return nil }
 }

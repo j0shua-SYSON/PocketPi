@@ -130,6 +130,14 @@ struct ChatDraftField:UIViewRepresentable {
                 view.resignFirstResponder()
             }
         }
+        /// Only a mostly downward drag starts the swipe; sideways drags belong to the chat list drawer and to scrollers.
+        func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+            var motion = pan.velocity(in:pan.view)
+            // A slow drag can begin with no measured speed; its direction so far decides instead.
+            if motion == .zero { motion = pan.translation(in:pan.view) }
+            return motion.y > abs(motion.x)
+        }
         /// Only alongside the text view's own scrolling: running with the loupe or selection handles would put the
         /// keyboard away mid-selection whenever a drag went downward.
         func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith other:UIGestureRecognizer) -> Bool {
