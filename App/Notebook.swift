@@ -50,6 +50,8 @@ struct Dialog: Identifiable {
     let prefill: String
     let placeholder: String
     let isFileApproval:Bool
+    /// What an approval request would do, from Pi's permission gate.
+    var approval: ApprovalDetail? = nil
 }
 
 @MainActor @Observable
@@ -371,6 +373,9 @@ final class Notebook {
         guard !started else { return }
         started = true
         WorkstationBackups.shared.workstationBusy = { [weak self] in self?.busy == true || self?.packageOperation != nil }
+        let sessionsFolder = rpc.workspace.state.appendingPathComponent("sessions")
+        Task { await SpendingGuard.shared.refresh(sessions:sessionsFolder) }
+        background.describeFinish = { [weak self] in self?.finishSummary() ?? (title:"PocketPi",body:String(localized:"Your chat is ready."),session:nil) }
         let restoredFolder = currentFolder
         if let path = UserDefaults.standard.string(forKey:"lastSession." + (restoredFolder?.uuidString ?? "workspace")), let file = sessionFile(path) {
             Task {
@@ -728,6 +733,34 @@ final class Notebook {
         dialog = nil; queuedDialogs.removeAll()
         for request in pending { rpc.send(["type":"extension_ui_response","id":request.id,"cancelled":true]) }
     }
+    /// Today's spending against the daily limit, after each reply.
+    private func checkSpending(_ cost:Double) {
+        let guardrail = SpendingGuard.shared
+        switch guardrail.add(cost) {
+        case .none: return
+        case .warn:
+            noticeText = guardrail.message
+        case .stop:
+            if busy && !stopping { stop() }
+            noticeText = guardrail.message + " " + String(localized:"Pi stopped.")
+        }
+        noticeIsError = true
+        background.notify(noticeText ?? guardrail.message)
+    }
+    /// The notification when a task ends in the background: the chat's title and the start of Pi's reply.
+    private func finishSummary() -> (title:String,body:String,session:String?) {
+        let title = activeTitle.isEmpty ? String(localized:"Pi finished") : activeTitle
+        let recent = lines.suffix(from:min(workStart,lines.count))
+        var body = String(localized:"Your chat is ready.")
+        if let failure = recent.last(where:{ $0.kind == .failure }), recent.last?.kind == .failure {
+            body = String(localized:"Pi stopped: ") + failure.text
+        } else if let reply = recent.last(where:{ $0.kind == .assistant }) {
+            body = NotificationRouter.preview(reply.text)
+        }
+        body = body.trimmingCharacters(in:.whitespacesAndNewlines)
+        if body.count > 220 { body = String(body.prefix(220)) + "…" }
+        return (title,body.isEmpty ? String(localized:"Your chat is ready.") : body,sessionPath)
+    }
     func stop() {
         guard busy, !stopping else { return }
         stopping = true
@@ -743,6 +776,11 @@ final class Notebook {
     func submit(_ draft: SavedDraft, photos: [Data], mode override: String?) -> Bool {
         guard history.error == nil, !changingSession, ready, !stopping, let model,
               photos.isEmpty || model.acceptsImages else { return false }
+        if SpendingGuard.shared.blocksNewTasks {
+            noticeText = SpendingGuard.shared.message + " " + String(localized:"Raise it in Settings → Usage to keep going.")
+            noticeIsError = true
+            return false
+        }
         let text = draft.wireText
         guard !text.isEmpty || !photos.isEmpty else { return false }
         let mode = override ?? (UserDefaults.standard.string(forKey: "duringTurn") == "followUp" ? "followUp" : "steer")
@@ -1064,6 +1102,10 @@ final class Notebook {
         case "message_end":
             stream.reset()
             if let m = item["message"] as? [String:Any] {
+                if m["role"] as? String == "assistant",
+                   let cost = (((m["usage"] as? [String:Any])?["cost"] as? [String:Any])?["total"] as? NSNumber)?.doubleValue {
+                    checkSpending(cost)
+                }
                 let user = m["role"] as? String == "user"
                 let caption = user ? Line.userText(m) : ""
                 var deliveryID:String?
@@ -1088,12 +1130,12 @@ final class Notebook {
             if ["select","input","confirm","editor"].contains(method) {
                 background.phase("Waiting for your response",symbol:"hand.raised")
                 background.notify("Pi is waiting for your response.")
-                let tag = "pocketpi.approval.v1\n"
                 let message = item["message"] as? String ?? ""
-                let approval = method == "confirm" && message.hasPrefix(tag)
+                let approval = method == "confirm" ? ApprovalDetail.parse(message) : nil
                 enqueue(Dialog(id:id, method:method, title:item["title"] as? String ?? item["extensionName"] as? String ?? String(localized:"Extension request"),
-                                message:approval ? String(message.dropFirst(tag.count)) : message, options:item["options"] as? [String] ?? [],
-                                prefill:item["prefill"] as? String ?? "", placeholder:item["placeholder"] as? String ?? "",isFileApproval:approval),timeout:item["timeout"] as? Double)
+                                message:approval?.target ?? message, options:item["options"] as? [String] ?? [],
+                                prefill:item["prefill"] as? String ?? "", placeholder:item["placeholder"] as? String ?? "",
+                                isFileApproval:approval != nil,approval:approval),timeout:item["timeout"] as? Double)
             } else if method == "notify" {
                 noticeText = item["message"] as? String
                 noticeIsError = item["notifyType"] as? String == "error"

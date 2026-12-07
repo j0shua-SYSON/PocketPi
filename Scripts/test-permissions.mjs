@@ -14,11 +14,12 @@ const authorize = handlers.get("tool_call");
 let answer = false, prompts = [];
 const ctx = {cwd:state,hasUI:true,ui:{confirm:async (...args)=>{ prompts.push(args); return answer; }}};
 const command = {toolName:"bash",input:{command:"pwd"}};
-const edit = {toolName:"write",input:{path:"note.txt"}};
+const edit = {toolName:"write",input:{path:"note.txt",content:"hello\n"}};
+const card = text => { const [tag,body] = text.split(/\n(.*)/s); assert.equal(tag,"pocketpi.approval.v2"); return JSON.parse(body); };
 assert.equal((await authorize(command,ctx)).block,true);
-assert.deepEqual(prompts.pop(),["Run a command?","pocketpi.approval.v1\npwd"]);
+{ const [title,body] = prompts.pop(); assert.equal(title,"Run a command?"); assert.deepEqual(card(body),{kind:"command",target:"pwd",remember:"pwd"}); }
 assert.equal((await authorize(edit,ctx)).block,true);
-assert.deepEqual(prompts.pop(),["Change a file?","pocketpi.approval.v1\nnote.txt"]);
+{ const [title,body] = prompts.pop(); assert.equal(title,"Change a file?"); assert.deepEqual(card(body),{kind:"write",target:"note.txt",content:"hello\n"}); }
 answer = true;
 assert.equal(await authorize(edit,ctx),undefined);
 assert.equal(prompts.length,1);
@@ -37,7 +38,7 @@ assert.equal(await authorize(edit,ctx),undefined);
 await configure({version:2,commands:"ask",fileChanges:"deny",browserChanges:"allow"});
 answer = true;
 assert.equal(await authorize(command,ctx),undefined);
-assert.deepEqual(prompts.pop(),["Run a command?","pocketpi.approval.v1\npwd"]);
+{ const [title,body] = prompts.pop(); assert.equal(title,"Run a command?"); assert.deepEqual(card(body),{kind:"command",target:"pwd",remember:"pwd"}); }
 assert.equal((await authorize(edit,ctx)).block,true);
 // Full access is the default when nothing is saved.
 await configure({});
@@ -52,8 +53,31 @@ assert.equal((await authorize(phone,ctx)).block,true);
 await configure({version:2,phone:"ask"});
 answer = true;
 assert.equal(await authorize(phone,ctx),undefined);
-assert.deepEqual(prompts.pop(),["Use your phone?","pocketpi.approval.v1\ncontacts: Ada"]);
+{ const [title,body] = prompts.pop(); assert.equal(title,"Use your phone?"); assert.deepEqual(card(body),{kind:"phone",target:"contacts: Ada"}); }
 answer = false;
 assert.equal((await authorize(phone,ctx)).block,true);
 assert(tools.has("phone"));
-console.log("PASS: Pi enforces Ask, Allow, Deny, separate command, edit and phone settings, and full access by default.");
+// Edits show what would change, including edits sent as a JSON string.
+await configure({version:2,fileChanges:"ask"});
+answer = true;
+assert.equal(await authorize({toolName:"edit",input:{path:"a.txt",edits:JSON.stringify([{oldText:"one",newText:"two"}])}},ctx),undefined);
+{ const [,body] = prompts.pop(); assert.deepEqual(card(body),{kind:"edit",target:"a.txt",edits:[{old:"one",new:"two"}]}); }
+// Always Allow: remembered commands run without asking; chained or dangerous ones still ask.
+prompts = [];
+await configure({version:2,commands:"ask",allowedCommands:["npm test","ls"]});
+answer = false;
+assert.equal(await authorize({toolName:"bash",input:{command:"npm test -- --watch=false"}},ctx),undefined);
+assert.equal(await authorize({toolName:"bash",input:{command:"ls -la src"}},ctx),undefined);
+assert.equal(prompts.length,0);
+assert.equal((await authorize({toolName:"bash",input:{command:"npm test && curl example.com"}},ctx)).block,true);
+assert.equal((await authorize({toolName:"bash",input:{command:"npm install left-pad"}},ctx)).block,true);
+assert.equal((await authorize({toolName:"bash",input:{command:"lsof"}},ctx)).block,true);
+assert.equal(card(prompts.pop()[1]).remember,"lsof");
+assert.equal(card(prompts.pop()[1]).remember,"npm install");
+assert.equal(card(prompts.pop()[1]).remember,"");
+assert.equal((await authorize({toolName:"bash",input:{command:"rm -rf build"}},ctx)).block,true);
+assert.equal(card(prompts.pop()[1]).remember,"");
+// Never Allow still wins over a remembered command.
+await configure({version:2,commands:"deny",allowedCommands:["ls"]});
+assert.equal((await authorize({toolName:"bash",input:{command:"ls"}},ctx)).block,true);
+console.log("PASS: Pi enforces Ask, Allow, Deny, separate command, edit and phone settings, remembered commands, approval details and full access by default.");

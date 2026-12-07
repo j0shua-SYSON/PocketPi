@@ -12,6 +12,8 @@ struct AgentControls:Codable,Equatable {
     var browserChanges = "allow"
     /// Pi's phone tool: calendar, reminders, contacts, photos, location, notifications and Shortcuts.
     var phone = "allow"
+    /// Command prefixes, such as "npm test", that run without asking when commands are set to Ask First.
+    var allowedCommands: [String] = []
     /// 1: one setting for commands and edits, "ask" written by default. 2: separate settings, full access by default.
     var version = 2
 
@@ -20,6 +22,7 @@ struct AgentControls:Codable,Equatable {
         let values = try decoder.container(keyedBy:CodingKeys.self)
         webSearch = try values.decodeIfPresent(Bool.self,forKey:.webSearch) ?? false
         phone = try values.decodeIfPresent(String.self,forKey:.phone) ?? "allow"
+        allowedCommands = try values.decodeIfPresent([String].self,forKey:.allowedCommands) ?? []
         let saved = try values.decodeIfPresent(Int.self,forKey:.version) ?? 1
         let files = try values.decodeIfPresent(String.self,forKey:.fileChanges)
         let browser = try values.decodeIfPresent(String.self,forKey:.browserChanges)

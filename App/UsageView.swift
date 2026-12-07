@@ -147,6 +147,7 @@ struct UsageView: View {
 
     var body: some View {
         List {
+            SpendingLimitSection()
             Section {
                 Picker("Period",selection:$period) { ForEach(Period.allCases) { Text(verbatim:$0.title).tag($0) } }
                     .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
@@ -263,5 +264,6 @@ struct UsageView: View {
         records = found
         selected = nil
         loaded = true
+        await SpendingGuard.shared.refresh(sessions:sessions)
     }
 }

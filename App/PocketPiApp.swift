@@ -1,10 +1,12 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct PocketPiApp: App {
     @UIApplicationDelegateAdaptor(PocketAppDelegate.self) private var delegate
     init() {
         _ = BackgroundActivity.shared
+        UNUserNotificationCenter.current().delegate = NotificationRouter.shared
         WorkstationBackups.shared.registerBackgroundDelivery()
         NightShift.shared.registerBackgroundTask()
         #if DEBUG && targetEnvironment(simulator)

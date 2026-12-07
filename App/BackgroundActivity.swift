@@ -23,13 +23,17 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
             UserDefaults.standard.set(notifications,forKey:"notifyWhenFinished")
         }
     }
-    func notify(_ message:String) {
+    func notify(_ message:String,title:String = "PocketPi",session:String? = nil) {
         guard !foreground, notifications else { return }
         let content = UNMutableNotificationContent()
-        content.title = "PocketPi"; content.body = message; content.sound = .default
+        content.title = title; content.body = message; content.sound = .default
+        // Tapping the notification opens this chat.
+        if let session { content.userInfo = ["session":session]; content.threadIdentifier = session }
         let request = UNNotificationRequest(identifier:"PocketPi.task",content:content,trigger:nil)
         UNUserNotificationCenter.current().add(request,withCompletionHandler:nil)
     }
+    /// The chat's title, a preview of Pi's reply and the chat to open, for the notification when a task ends.
+    var describeFinish: (() -> (title:String,body:String,session:String?))?
     func acknowledge() { expired = false; UserDefaults.standard.removeObject(forKey:"backgroundExpired") }
     var onExpire: (() -> Void)?
     var onInterruption: (() -> Void)?
@@ -127,7 +131,8 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
             continued = nil; BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:Self.identifier)
         }
         if let live { self.live = nil; Task { await live.end(nil,dismissalPolicy:.immediate) } }
-        notify("Your chat is ready.")
+        if let finish = describeFinish?() { notify(finish.body,title:finish.title,session:finish.session) }
+        else { notify("Your chat is ready.") }
     }
     func set(_ reason:String,active:Bool) {
         if active {

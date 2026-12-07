@@ -51,6 +51,7 @@ targets:
           - CFBundleURLSchemes: [pocketpi]
         NSLocationDefaultAccuracyReduced: true
         NSLocationWhenInUseUsageDescription: "Pi can use your location when you ask it to, and websites you visit in PocketPi can ask for it."
+        NSFaceIDUsageDescription: "PocketPi uses Face ID to unlock the app when you turn on Require Face ID in Settings."
         NSCalendarsFullAccessUsageDescription: "Pi can read and add events to your calendars when you ask it to."
         NSCalendarsUsageDescription: "Pi can read and add events to your calendars when you ask it to."
         NSRemindersFullAccessUsageDescription: "Pi can read, add and complete your reminders when you ask it to."

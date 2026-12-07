@@ -1,0 +1,61 @@
+import XCTest
+@testable import PocketPi
+
+/// Approval details, notification previews and remembered permissions.
+final class QualityOfLifeTests: XCTestCase {
+    func testApprovalParsesCommandsEditsAndTheOlderFormat() throws {
+        let command = try XCTUnwrap(ApprovalDetail.parse("pocketpi.approval.v2\n{\"kind\":\"command\",\"target\":\"npm test\",\"remember\":\"npm test\"}"))
+        XCTAssertEqual(command.kind, .command)
+        XCTAssertEqual(command.target, "npm test")
+        XCTAssertEqual(command.remember, "npm test")
+
+        let edit = try XCTUnwrap(ApprovalDetail.parse("pocketpi.approval.v2\n{\"kind\":\"edit\",\"target\":\"a.txt\",\"edits\":[{\"old\":\"one\",\"new\":\"two\"}]}"))
+        XCTAssertEqual(edit.kind, .edit)
+        XCTAssertEqual(edit.edits.count, 1)
+        XCTAssertEqual(edit.edits.first?.new, "two")
+
+        let older = try XCTUnwrap(ApprovalDetail.parse("pocketpi.approval.v1\nnote.txt"))
+        XCTAssertEqual(older.kind, .other)
+        XCTAssertEqual(older.target, "note.txt")
+
+        XCTAssertNil(ApprovalDetail.parse("Continue?"))
+        XCTAssertNil(ApprovalDetail.parse("pocketpi.approval.v2\nnot json"))
+    }
+
+    func testApprovalDiffPlacesEditsAtTheirLineInTheFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let file = folder.appendingPathComponent("notes.txt")
+        try Data("first\nsecond\nthird\nfourth\n".utf8).write(to:file)
+
+        let edit = ApprovalDetail(kind:.edit,target:"notes.txt",edits:[.init(old:"third",new:"THIRD")],content:nil,remember:"")
+        let result = ApprovalDetail.rows(edit,file:file)
+        XCTAssertEqual(result.added, 1)
+        XCTAssertEqual(result.removed, 1)
+        XCTAssertEqual(result.rows.first { $0.kind == .removed }?.old, 3)
+
+        let write = ApprovalDetail(kind:.write,target:"notes.txt",edits:[],content:"first\nsecond\nthird\nfourth\nfifth\n",remember:"")
+        let written = ApprovalDetail.rows(write,file:file)
+        XCTAssertEqual(written.added, 1)
+        XCTAssertEqual(written.removed, 0)
+
+        let created = ApprovalDetail.rows(write,file:folder.appendingPathComponent("missing.txt"))
+        XCTAssertEqual(created.removed, 0)
+        XCTAssertGreaterThanOrEqual(created.added, 5)
+    }
+
+    @MainActor func testNotificationPreviewIsPlainText() {
+        let text = "## Done\n\nI **fixed** the `parser` in [main.swift](App/main.swift).\n\n```swift\nlet x = 1\n```\n- Tests pass"
+        XCTAssertEqual(NotificationRouter.preview(text), "Done I fixed the parser in main.swift. [code] Tests pass")
+    }
+
+    func testAllowedCommandsSurviveDecoding() throws {
+        let data = Data("{\"version\":2,\"commands\":\"ask\",\"allowedCommands\":[\"npm test\"]}".utf8)
+        let controls = try JSONDecoder().decode(AgentControls.self,from:data)
+        XCTAssertEqual(controls.allowedCommands, ["npm test"])
+        XCTAssertEqual(controls.commands, "ask")
+        let older = try JSONDecoder().decode(AgentControls.self,from:Data("{\"version\":2}".utf8))
+        XCTAssertEqual(older.allowedCommands, [])
+    }
+}

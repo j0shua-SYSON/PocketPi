@@ -39,6 +39,16 @@ struct PermissionSettings: View {
             } header: { Text("Each Kind of Action") } footer: {
                 Text("Ask First shows each action for your approval before Pi runs it. Never Allow blocks it and tells Pi why. Reading and searching files is always allowed. Changes apply to the next action, without restarting Pi.")
             }
+            if !controls.allowedCommands.isEmpty {
+                Section {
+                    ForEach(controls.allowedCommands,id:\.self) { prefix in
+                        Label { Text(verbatim:prefix).font(.callout.monospaced()) } icon: { Image(systemName:"terminal") }
+                    }
+                    .onDelete { offsets in save { $0.allowedCommands.remove(atOffsets:offsets) } }
+                } header: { Text("Commands Pi Can Always Run") } footer: {
+                    Text("When commands are set to Ask First, Pi runs these without asking, including with extra arguments. Commands that chain or redirect with shell syntax still ask. Swipe to remove one.")
+                }
+            }
             Section {
                 NavigationLink { DeviceBridgeSettings() } label: { Label("Device Files and Photos",systemImage:"iphone") }
             } footer: { Text("Sites can also have their own browser setting, in the browser’s page menu on Pi’s Page.") }

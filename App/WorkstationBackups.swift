@@ -357,7 +357,9 @@ struct WorkstationLaunch: View {
                 // Usually instant; a spinner only appears if opening actually takes a moment, so launch doesn't flash.
                 DelayedProgress("Opening PocketPi…").frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(uiColor:.systemBackground))
             }
-        }.task(id:attempt) {
+        }
+        .modifier(AppLockCover())
+        .task(id:attempt) {
             guard notebook == nil else { return }
             do {
                 try await Task.detached { try WorkstationArchive(workspace:Workspace()).performPending() }.value

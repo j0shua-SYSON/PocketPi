@@ -164,6 +164,7 @@ private struct ConversationView: View {
     @State private var focusNextComposer = false
     @State private var showPalette = false
     @State private var showParallel = false
+    @State private var showSnippets = false
     @State private var rewindTarget: Line?
     @State private var rewindFiles: Int?
     private enum ToolSheet: String, Identifiable { case sourceControl, secrets, usage, nightShift, pocketServer; var id: String { rawValue } }
@@ -284,6 +285,7 @@ private struct ConversationView: View {
         }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
         .sheet(isPresented:$showParallel,onDismiss:restoreFocus) { ParallelView(book:book,prompt:draft) }
+        .sheet(isPresented:$showSnippets,onDismiss:restoreFocus) { SnippetsView(draft:draft) { insertSnippet($0) } }
         .sheet(item:$toolSheet) { sheet in
             NavigationStack {
                 Group {
@@ -471,6 +473,12 @@ private struct ConversationView: View {
         if let id, book.folders.first(where:{ $0.id == id })?.needsAccess == true { destination = .folders; column = .detail; return }
         book.rpc.editFolders { try $0.select(id) }
     }
+    /// Adds a snippet to the message being written and opens the composer.
+    private func insertSnippet(_ text:String) {
+        destination = .chat; compactChatOpen = true; column = .detail
+        draft = draft.isEmpty ? text : draft + (draft.hasSuffix("\n") ? "" : "\n") + text
+        writing = true
+    }
     private var paletteEntries:[PaletteEntry] {
         var items:[PaletteEntry] = []
         if book.canOpenNewChat {
@@ -495,6 +503,11 @@ private struct ConversationView: View {
         items.append(PaletteEntry(id:"providers",kind:.action,title:String(localized:"Manage Providers"),symbol:"key",keywords:"api key sign in account") { showProviders = true })
         items.append(PaletteEntry(id:"packages",kind:.action,title:String(localized:"Packages"),symbol:"shippingbox",keywords:"install extensions skills gallery") { showPackages = true })
         items.append(PaletteEntry(id:"source-control",kind:.action,title:String(localized:"Source Control"),symbol:"arrow.triangle.branch",keywords:"git commit push pull branch diff") { toolSheet = .sourceControl })
+        items.append(PaletteEntry(id:"snippets",kind:.action,title:String(localized:"Snippets"),symbol:"text.quote",keywords:"saved prompts templates reuse") { showSnippets = true })
+        for snippet in SnippetStore.shared.items {
+            items.append(PaletteEntry(id:"snippet-" + snippet.id.uuidString,kind:.command,title:snippet.title,detail:String(localized:"Snippet"),
+                                      symbol:"text.quote",keywords:String(snippet.text.prefix(200))) { insertSnippet(snippet.text) })
+        }
         items.append(PaletteEntry(id:"parallel",kind:.action,title:String(localized:"Try in Parallel"),symbol:"square.split.2x1",keywords:"compare models attempts best of worktree") { showParallel = true })
         items.append(PaletteEntry(id:"pocket-server",kind:.action,title:String(localized:"Pocket Server"),symbol:"wifi",keywords:"ssh network browser laptop share remote web") { toolSheet = .pocketServer })
         items.append(PaletteEntry(id:"night-shift",kind:.action,title:String(localized:"Night Shift"),symbol:"moon.zzz",keywords:"overnight queue tasks schedule background") { toolSheet = .nightShift })
@@ -935,15 +948,13 @@ private struct ConversationView: View {
                     .font(.footnote).foregroundStyle(.secondary).accessibilityElement(children:.combine).noticeBanner()
             }
             if book.packageOperation != nil { PackageProgress(book:book).noticeBanner() }
-            if let request = book.dialog,request.isFileApproval {
-                VStack(alignment:.leading,spacing:PocketSpacing.small) {
-                    Label(request.title,systemImage:"hand.raised").font(.headline)
-                    ScrollView { Text(verbatim:request.message).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }.frame(maxHeight:100)
-                    HStack {
-                        Button("Deny") { book.reply(request,["confirmed":false]) }.buttonStyle(.bordered)
-                        Button("Allow") { book.reply(request,["confirmed":true]) }.buttonStyle(.borderedProminent)
-                    }
-                }.noticeBanner()
+            if let request = book.dialog,request.isFileApproval,let detail = request.approval {
+                let cwd = book.folders.first { $0.id == book.currentFolder }?.point ?? "/workspace"
+                ApprovalCard(request:request,detail:detail,file:WorkspacePath.url(detail.target,folders:book.folders,cwd:cwd)) { allowed in
+                    book.reply(request,["confirmed":allowed])
+                }
+                .id(request.id)
+                .noticeBanner()
             }
             if let notice = book.noticeText {
                 HStack(alignment:.center,spacing:PocketSpacing.small) {
@@ -1333,6 +1344,7 @@ private struct ConversationView: View {
                 if webSearchEnabled { Button("Search the Web",systemImage:"globe") { rememberFocus(); searchPanel = true; commandPresentation = pickerStyle } }
                 else if !SearchConfiguration.chosen { Button("Set Up Web Search…",systemImage:"globe") { searchSetup = true } }
                 Button("Skills and Commands",systemImage:"command") { rememberFocus(); searchPanel = false; commandPresentation = pickerStyle }
+                Button("Snippets…",systemImage:"text.quote") { rememberFocus(); showSnippets = true }
                 Button("Try in Parallel…",systemImage:"square.split.2x1") { rememberFocus(); showParallel = true }
             }
         } label: {

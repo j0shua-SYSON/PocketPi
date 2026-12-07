@@ -14,6 +14,31 @@ export default function(pi) {
   pi.on("agent_end",async (_event,ctx) => {
     try { await changes.finish(ctx); } catch { ctx.ui.notify("Couldn’t finish recording this task’s file changes.","warning"); }
   });
+  // "Always Allow" remembers a command's program (and subcommand, such as "npm test"). Commands that chain or
+  // redirect with shell syntax always ask, so a remembered prefix can't smuggle in another program.
+  const shellSyntax = /[;&|`$<>(){}\n\\]/;
+  const neverRemembered = new Set(["rm","sudo","su","doas","dd","mkfs","sh","bash","ash","zsh","eval","exec","xargs","env","find","nohup","chmod","chown","mv","kill","pkill","killall"]);
+  function rememberable(command) {
+    const text = String(command ?? "").trim();
+    if (!text || shellSyntax.test(text)) return "";
+    const words = text.split(/\s+/);
+    if (neverRemembered.has(words[0])) return "";
+    return words.length > 1 && /^[a-z][a-z0-9:_.-]*$/i.test(words[1]) ? words[0]+" "+words[1] : words[0];
+  }
+  function alwaysAllowed(command,list) {
+    const text = String(command ?? "").trim();
+    if (!Array.isArray(list) || !text || shellSyntax.test(text)) return false;
+    return list.some(prefix => typeof prefix === "string" && prefix !== "" && (text === prefix || text.startsWith(prefix+" ")));
+  }
+  function editList(input) {
+    let edits = input?.edits;
+    if (typeof edits === "string") { try { edits = JSON.parse(edits); } catch { edits = []; } }
+    if (edits && !Array.isArray(edits)) edits = [edits];
+    if (!edits && typeof input?.oldText === "string") edits = [{oldText:input.oldText,newText:input.newText}];
+    return (edits ?? []).slice(0,20).map(edit => ({old:String(edit?.oldText ?? "").slice(0,20000),new:String(edit?.newText ?? "").slice(0,20000)}));
+  }
+  // What the approval card in PocketPi shows: the command, or the file with what would change.
+  function approval(kind,target,extra = {}) { return "pocketpi.approval.v2\n"+JSON.stringify({kind,target:String(target ?? ""),...extra}); }
   function preferences() {
     try { return JSON.parse(readFileSync(state+"/pocketpi-controls.json","utf8")); }
     catch { return {}; }
@@ -28,7 +53,7 @@ export default function(pi) {
       const access = options.phone ?? "allow";
       if (access === "deny" || (access !== "allow" && !ctx.hasUI)) return {block:true,reason:"Phone access is off in PocketPi settings."};
       const detail = [event.input?.action,event.input?.title ?? event.input?.name ?? event.input?.query].filter(Boolean).join(": ");
-      if (access !== "allow" && !(await ctx.ui.confirm("Use your phone?","pocketpi.approval.v1\n"+detail))) return {block:true,reason:"You declined this action."};
+      if (access !== "allow" && !(await ctx.ui.confirm("Use your phone?",approval("phone",detail)))) return {block:true,reason:"You declined this action."};
       return;
     }
     const writing = ["bash","write","edit"].includes(event.toolName);
@@ -39,7 +64,11 @@ export default function(pi) {
     if (policy === "deny" || (policy !== "allow" && !ctx.hasUI)) return {block:true,reason:"This action requires your permission in PocketPi."};
     const target = event.input.path || event.input.command || "";
     const name = event.toolName === "bash" ? "Run a command" : "Change a file";
-    const allowed = policy === "allow" || await ctx.ui.confirm(name+"?","pocketpi.approval.v1\n"+String(target));
+    const remembered = event.toolName === "bash" && alwaysAllowed(event.input.command,options.allowedCommands);
+    const detail = event.toolName === "bash" ? approval("command",target,{remember:rememberable(event.input.command)})
+      : event.toolName === "write" ? approval("write",target,{content:String(event.input.content ?? "").slice(0,40000)})
+      : approval("edit",target,{edits:editList(event.input)});
+    const allowed = policy === "allow" || (policy === "ask" && remembered) || await ctx.ui.confirm(name+"?",detail);
     if (!allowed) return {block:true,reason:"You declined this action."};
     try { await changes.before(event,ctx); }
     catch { return {block:true,reason:"The workspace checkpoint couldn’t be saved. Check storage and folder access before trying again."}; }

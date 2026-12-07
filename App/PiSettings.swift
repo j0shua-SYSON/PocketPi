@@ -55,6 +55,7 @@ struct PiSettingsView: View {
                     NavigationLink { BackgroundSettings(activity:book.background) } label: { Label("Background Activity",systemImage:"hourglass") }
                     NavigationLink { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty) } label: { Label("Web Search",systemImage:"globe") }
                 }
+                AppLockSettings()
                 Section {
                     Picker("Messages During a Task",selection:$duringTurn) {
                         Text("Add to the Task").tag("steer"); Text("Send After the Task").tag("followUp")
