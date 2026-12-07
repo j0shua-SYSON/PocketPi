@@ -98,7 +98,7 @@ struct ApprovalCard: View {
                     LazyVStack(alignment:.leading,spacing:0) { ForEach(rows) { DiffRow(row:$0) } }
                 }
                 .frame(maxHeight:loaded && rows.isEmpty ? 0 : 190)
-                .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:PocketCorner.thumbnail,style:.continuous))
+                .background(PocketBackground.raised,in:RoundedRectangle(cornerRadius:PocketCorner.thumbnail,style:.continuous))
                 .overlay { if !loaded { ProgressView() } }
             } else {
                 ScrollView {

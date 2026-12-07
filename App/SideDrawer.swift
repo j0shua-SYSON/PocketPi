@@ -154,18 +154,18 @@ private struct DrawerInsetContent:View {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = PocketBackground.ui
         view.clipsToBounds = true
         addChild(drawerHost)
         addChild(contentHost)
-        drawerHost.view.backgroundColor = .systemBackground
+        drawerHost.view.backgroundColor = PocketBackground.ui
         // Keyboard avoidance stays with UIKit; the rest of the drawer's safe area comes from `drawerInsets`.
         drawerHost.safeAreaRegions = .keyboard
-        contentHost.view.backgroundColor = .systemBackground
+        contentHost.view.backgroundColor = PocketBackground.ui
         drawerWrap.addSubview(drawerHost.view)
         card.addSubview(contentHost.view)
         for cover in [veil,dim] {
-            cover.backgroundColor = .systemBackground
+            cover.backgroundColor = PocketBackground.ui
             cover.isUserInteractionEnabled = false
         }
         card.addSubview(dim)
@@ -613,6 +613,9 @@ private struct DrawerInsetContent:View {
         if !target && spring == nil && !fading && !swipeEnabled { return false }
         // Text being edited or selected keeps its own drags (caret, selection handles).
         if editingText(at:touched) { return false }
+        // A list still moving from the last flick keeps the next touch, so fast repeated scrolling never waits for
+        // the drawer to decide, or turns into a drawer swipe.
+        if scrollerMoving(at:touched) { return false }
         touchedView = touched
         return true
     }
@@ -622,8 +625,11 @@ private struct DrawerInsetContent:View {
         guard travel > 0 else { return false }
         var motion = pan.velocity(in:view)
         if motion == .zero { motion = pan.translation(in:view) }
-        // Mostly sideways only; anything steeper is a scroll.
-        guard abs(motion.x) > 1.2 * abs(motion.y) else { return false }
+        // Mostly sideways only; anything steeper is a scroll. Over a list that scrolls vertically it must be flatter
+        // still, so a fast flick that starts with a sideways arc of the thumb stays a scroll.
+        var steepest:CGFloat = 1.2
+        if let touched = touchedView, overVerticalScroller(touched) { steepest = 1.6 }
+        guard abs(motion.x) > steepest * abs(motion.y) else { return false }
         let opening = motion.x * sign > 0
         let settled = spring == nil && !fading
         // At rest, closed opens and open closes; a moving drawer can be caught either way.
@@ -640,6 +646,27 @@ private struct DrawerInsetContent:View {
     func gestureRecognizer(_ recognizer:UIGestureRecognizer,shouldBeRequiredToFailBy other:UIGestureRecognizer) -> Bool {
         guard recognizer === pan, let scroller = other.view as? UIScrollView, other === scroller.panGestureRecognizer else { return false }
         return scroller.isDescendant(of:view)
+    }
+
+    private func scrollerMoving(at touched:UIView) -> Bool {
+        var node:UIView? = touched
+        while let current = node, current !== view {
+            if let scroller = current as? UIScrollView, scroller.isDecelerating || scroller.isDragging { return true }
+            node = current.superview
+        }
+        return false
+    }
+
+    private func overVerticalScroller(_ touched:UIView) -> Bool {
+        var node:UIView? = touched
+        while let current = node, current !== view {
+            if let scroller = current as? UIScrollView, scroller.isScrollEnabled {
+                let inset:UIEdgeInsets = scroller.adjustedContentInset
+                if scroller.contentSize.height + inset.top + inset.bottom > scroller.bounds.height + 1 { return true }
+            }
+            node = current.superview
+        }
+        return false
     }
 
     private func editingText(at touched:UIView) -> Bool {

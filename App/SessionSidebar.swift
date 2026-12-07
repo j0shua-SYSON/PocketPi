@@ -191,7 +191,7 @@ struct SessionSidebar: View {
         .scrollDismissesKeyboard(.immediately)
         .overlay { emptyList }
         .refreshable { book.refreshSessions() }
-        .background(Color(uiColor:.systemBackground))
+        .background(PocketBackground.color)
         .drawerBar(edge:.top) { drawerHeader }
         .drawerBar(edge:.bottom) { drawerButtons }
         .haptic(.selection,trigger:taps)
@@ -533,7 +533,7 @@ private struct DrawerBarFade:ViewModifier {
         if #available(iOS 26,*) { content } else { faded(content) }
     }
     @ViewBuilder private func faded(_ content:Content) -> some View {
-        let solid = Color(uiColor:.systemBackground)
+        let solid = PocketBackground.color
         if edge == .top {
             // Solid behind the title, then a short fade the rows scroll into.
             content.background {

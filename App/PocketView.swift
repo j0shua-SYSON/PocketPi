@@ -291,7 +291,7 @@ private struct ConversationView: View {
         book.pending.removeAll { $0.id == prompt.id }
         writing = true
     }
-    private var surface:Color { Color(uiColor:.secondarySystemBackground) }
+    private var surface:Color { PocketBackground.raised }
     private var controlSurface:Color { PocketFill.inset }
     private var inkAccent:Color { .accentColor }
     var body: some View {
@@ -946,7 +946,7 @@ private struct ConversationView: View {
             }
              // No stack-wide implicit animation: it cross-faded every finished reply against its streamed copy
              // and slid all visible rows whenever a line was added.
-             .scrollTargetLayout().frame(minHeight:max(0,viewport.size.height-20),alignment:.top).frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.top,20).frame(maxWidth:.infinity)
+             .scrollTargetLayout().frame(minHeight:max(0,viewport.size.height-20),alignment:.top).frame(maxWidth:min(readingWidth,800)).padding(.horizontal,PocketSpacing.section).padding(.top,20).frame(maxWidth:.infinity)
         }.scrollPosition(id:Binding(get:{ rowTracker.row },set:{ value in
             rowTracker.row = value
             if readingKey == chatKey,destination == .chat,let value,value.hasPrefix("message."),let row = Int(value.dropFirst(8)) { rowTracker.saved = row }
@@ -1058,7 +1058,7 @@ private struct ConversationView: View {
     private var chatCanvas:some View {
         // Animate only the notice banners; animating the whole canvas on `ready` or `lines` slid every row.
         ZStack { chatContents }.frame(maxWidth:.infinity,maxHeight:.infinity)
-        .background(Color(uiColor:.systemBackground))
+        .background(PocketBackground.color)
         .safeAreaInset(edge:.top,spacing:0) { chatNotices }
         // Failures are felt as well as seen: a crash, or a message that couldn't be sent.
         .haptic(.error,trigger:book.runtimeFailure != nil) { _,failed in failed }
@@ -1246,7 +1246,6 @@ private struct ConversationView: View {
                 .disabled(!book.canOpenNewChat)
                 .accessibilityIdentifier("new-chat-toolbar")
         }
-        if #available(iOS 26,*) { ToolbarSpacer(.fixed,placement:.topBarTrailing) }
         ToolbarItem(placement:.topBarTrailing) { actions.disabled(book.changingSession) }
     }
     private var actions: some View {
@@ -1424,6 +1423,13 @@ private struct ConversationView: View {
         return String(localized:"Ask Pi")
     }
     private var showsBlockingCaption:Bool { blockingReason != nil && hasContent }
+    /// At rest the composer is one row, as in Messages: Add, the field, and the mic (Stop while Pi works). It opens to
+    /// two rows, with the model, while you write, once there's something to send, or when the model needs attention.
+    private var compactComposer:Bool {
+        if writing || hasContent || dictation.isActive || typeSize.isAccessibilitySize { return false }
+        if book.model == nil || book.unavailableModel != nil { return false }
+        return !book.configuredProviders.isEmpty
+    }
     private var addMenu:some View {
         Menu {
             Section {
@@ -1560,24 +1566,36 @@ private struct ConversationView: View {
                 }
             }.padding(.horizontal,composerInset)
             let editorID = book.composerID
-            ChatDraftField(text:Binding(get:{ drafts[editorID].text },set:{ drafts[editorID].text = $0 }),focused:$writing,identity:editorID,
-                           prompt:composerPrompt,input:composerFocus,canSend:canSend,maximumHeight:heightClass == .compact ? 96 : typeSize.isAccessibilitySize ? 160 : 192,receive:{ add($0, to: editorID) }, complete: acceptSuggestion, selectionChanged:{ if completion.caret != $0 { completion.caret = $0 } }, submit:{ sendDraft() })
-                .padding(.horizontal,composerInset).padding(.top,PocketSpacing.tight)
-            if typeSize.isAccessibilitySize { modelChip.padding(.leading,composerInset) }
+            let compact:Bool = compactComposer
+            // The field keeps one place in this row in both layouts, so it never loses focus when the layout changes.
             HStack(spacing:PocketSpacing.small) {
-                addMenu
-                if !typeSize.isAccessibilitySize { modelChip }
-                Spacer(minLength:0)
-                // The mic stands in for Send until there's something to send, as in Messages.
-                if dictation.isActive || (!hasContent && !book.busy) { micButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
-                if book.busy { stopButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
-                if hasContent { sendButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
+                if compact { addMenu.transition(.opacity) }
+                ChatDraftField(text:Binding(get:{ drafts[editorID].text },set:{ drafts[editorID].text = $0 }),focused:$writing,identity:editorID,
+                               prompt:composerPrompt,input:composerFocus,canSend:canSend,maximumHeight:heightClass == .compact ? 96 : typeSize.isAccessibilitySize ? 160 : 192,receive:{ add($0, to: editorID) }, complete: acceptSuggestion, selectionChanged:{ if completion.caret != $0 { completion.caret = $0 } }, submit:{ sendDraft() })
+                    .padding(.horizontal,compact ? 0 : composerInset).padding(.top,compact ? 0 : PocketSpacing.tight)
+                if compact {
+                    Group { if book.busy { stopButton } else { micButton } }.transition(.opacity)
+                }
             }
-            .animation(.pocketLayout(reduceMotion),value:hasContent)
-            .animation(.pocketLayout(reduceMotion),value:dictation.isActive)
-            // A downward swipe on the controls puts the keyboard away; the text view handles its own area.
-            .dismissKeyboardOnDownwardSwipe(while:writing) { writing = false }
+            if !compact {
+                if typeSize.isAccessibilitySize { modelChip.padding(.leading,composerInset) }
+                HStack(spacing:PocketSpacing.small) {
+                    addMenu
+                    if !typeSize.isAccessibilitySize { modelChip }
+                    Spacer(minLength:0)
+                    // The mic stands in for Send until there's something to send, as in Messages.
+                    if dictation.isActive || (!hasContent && !book.busy) { micButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
+                    if book.busy { stopButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
+                    if hasContent { sendButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
+                }
+                .animation(.pocketLayout(reduceMotion),value:hasContent)
+                .animation(.pocketLayout(reduceMotion),value:dictation.isActive)
+                // A downward swipe on the controls puts the keyboard away; the text view handles its own area.
+                .dismissKeyboardOnDownwardSwipe(while:writing) { writing = false }
+                .transition(.opacity)
+            }
         }.padding(.horizontal,PocketSpacing.control).padding(.vertical,PocketSpacing.small)
+        .animation(.pocketLayout(reduceMotion),value:compactComposer)
         .pocketSurface(background:surface)
         .overlay { composerOutline }
         .contentShape(RoundedRectangle(cornerRadius:PocketCorner.panel,style:.continuous))
@@ -1595,7 +1613,7 @@ private struct ConversationView: View {
         .haptic(.selection,trigger:book.model?.id) { old,new in old != nil && new != nil }
         .haptic(.impact(flexibility:.soft,intensity:0.7),trigger:book.busy) { old,new in old && !new && book.runtimeFailure == nil }
         .haptic(.impact, trigger: book.stopping) { _,new in new }
-        .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.bottom,8)
+        .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,PocketSpacing.section).padding(.bottom,PocketSpacing.small)
         .animation(.pocketLayout(reduceMotion),value:attachments.count)
         .animation(.pocketLayout(reduceMotion),value:book.busy)
         .animation(.pocketLayout(reduceMotion),value:showsBlockingCaption)
@@ -1611,13 +1629,8 @@ private struct ConversationView: View {
 
 private extension View {
     @ViewBuilder func chatComposerBar<Bar:View>(@ViewBuilder bar:() -> Bar) -> some View {
-        if #available(iOS 26,*) { safeAreaBar(edge:.bottom,spacing:0) { bar() } }
-        else { safeAreaInset(edge:.bottom,spacing:0) { bar().background {
-            VStack(spacing:0) {
-                LinearGradient(colors:[.clear,Color(uiColor:.systemBackground)],startPoint:.top,endPoint:.bottom).frame(height:12)
-                Color(uiColor:.systemBackground)
-            }.padding(.top,-12).ignoresSafeArea(edges:.bottom)
-        } } }
+        if #available(iOS 26,*) { safeAreaBar(edge:.bottom,spacing:0) { bar().background { ComposerFade() } } }
+        else { safeAreaInset(edge:.bottom,spacing:0) { bar().background { ComposerFade() } } }
     }
     @ViewBuilder func chatScroll(followsTail:Binding<Bool>,distant:Binding<Bool>,dragged:@escaping () -> Void) -> some View {
         if #available(iOS 18.0, *) {
@@ -1643,6 +1656,22 @@ private extension View {
 }
 
 private enum ComposerPresentation:Equatable { case popover, sheet }
+
+/// Messages fade out just above the composer and stay hidden below it, under the tab bar, instead of showing through
+/// the gaps at full strength.
+private struct ComposerFade:View {
+    var body:some View {
+        VStack(spacing:0) {
+            LinearGradient(colors:[PocketBackground.color.opacity(0),PocketBackground.color],startPoint:.top,endPoint:.bottom)
+                .frame(height:PocketSpacing.page + PocketSpacing.small)
+            PocketBackground.color
+        }
+        .padding(.top,-PocketSpacing.small)
+        .ignoresSafeArea(.container,edges:.bottom)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
 
 private struct ComposerPicker<Panel:View>:ViewModifier {
     @Binding var presentation:ComposerPresentation?

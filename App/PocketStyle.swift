@@ -10,6 +10,18 @@ enum PocketCorner {
 enum PocketFill {
     static let inset = Color(uiColor:.tertiarySystemFill), selected = Color(uiColor:.secondarySystemFill)
 }
+/// The chat's and the drawer's background: white in light mode, and in dark mode iOS's raised grey rather than pure
+/// black, so glass controls and bubbles sit softly on it instead of standing out as grey slabs.
+enum PocketBackground {
+    static let ui = UIColor { (traits:UITraitCollection) -> UIColor in
+        traits.userInterfaceStyle == .dark ? .secondarySystemBackground : .systemBackground
+    }
+    static let color = Color(uiColor:ui)
+    /// A panel one step above the background.
+    static let raised = Color(uiColor:UIColor { (traits:UITraitCollection) -> UIColor in
+        traits.userInterfaceStyle == .dark ? .tertiarySystemBackground : .secondarySystemBackground
+    })
+}
 struct PocketRow:View {
     let title:String
     let detail:String
