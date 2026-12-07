@@ -57,7 +57,8 @@ struct SideDrawer<Drawer: View, Content: View>: View {
                     }
                     .animation(motion) { view in
                         view.clipShape(RoundedRectangle(cornerRadius:progress > 0 ? 18 * min(1,progress * 3) : 0,style:.continuous))
-                            .shadow(color:.black.opacity(0.28 * progress),radius:18,x:-4)
+                            // No blur at all while closed, so scrolling and streaming output pay nothing for it.
+                            .shadow(color:.black.opacity(0.28 * progress),radius:progress > 0 ? 18 : 0,x:progress > 0 ? -4 : 0)
                             .offset(x:sign * offset)
                     }
                     .modifier(EdgeOpenGesture(enabled:edgeSwipe && !isOpen,width:width,changed:{ translation in

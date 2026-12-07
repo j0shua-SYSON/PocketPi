@@ -12,6 +12,8 @@ struct TerminalScreen: View {
     let failure:Notebook.RuntimeFailure?
     let retry:() -> Void
     let openLink:(URL) -> Void
+    /// In landscape the tab bar hides to give the terminal room; this leads back to the chat instead.
+    var showChat:(() -> Void)? = nil
     @State private var query = ""
     @State private var searching = false
     @State private var matchFound = true
@@ -27,7 +29,12 @@ struct TerminalScreen: View {
     @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
-        VStack(spacing:0) {
+        TerminalSurface(session:session,acceptsInput:visible && session.phase == .running,reduceMotion:reduceMotion,textSize:textSize,pointSize:fontSize,optionMeta:optionMeta,openLink:{ url in
+            if ["http","https"].contains(url.scheme?.lowercased() ?? "") { openLink(url) } else { externalLink = url }
+        })
+        .padding(.horizontal,8)
+        // Find floats over the output: a row above it resized the grid and cleared the match it had just found.
+        .overlay(alignment:.top) {
             if searching {
                 // Same find bar as Chat: a focused field, inline result, and full-size targets.
                 HStack(spacing:PocketSpacing.tight) {
@@ -35,7 +42,7 @@ struct TerminalScreen: View {
                         Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                         TextField("Find in Terminal",text:$query).focused($findFocused).submitLabel(.search)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .onSubmit { matchFound = session.display.findNext(query) }
+                            .onSubmit { matchFound = session.display.findNext(query); findFocused = true }
                         if !matchFound && !query.isEmpty { Text("No matches").font(.footnote).foregroundStyle(.secondary).fixedSize() }
                     }.padding(.horizontal,10).frame(minHeight:36).background(PocketFill.inset,in:Capsule())
                     Button("Previous Match",systemImage:"chevron.up") { matchFound = session.display.findPrevious(query) }
@@ -46,11 +53,8 @@ struct TerminalScreen: View {
                 }.padding(.horizontal,12).padding(.vertical,2).background(.bar)
                  .onAppear { findFocused = true }
                  .onChange(of:query) { matchFound = true }
+                 .transition(.move(edge:.top).combined(with:.opacity))
             }
-            TerminalSurface(session:session,acceptsInput:visible && session.phase == .running,reduceMotion:reduceMotion,textSize:textSize,pointSize:fontSize,optionMeta:optionMeta,openLink:{ url in
-                if ["http","https"].contains(url.scheme?.lowercased() ?? "") { openLink(url) } else { externalLink = url }
-            })
-                .padding(.horizontal,8)
         }
         // An overlay, not a row: inserting a row resized the terminal grid under the user's output.
         .overlay(alignment:.top) {
@@ -77,16 +81,33 @@ struct TerminalScreen: View {
         .navigationTitle(folderName.isEmpty ? "Terminal" : "Terminal · " + folderName)
         .toolbar(visible && heightClass == .compact ? .hidden : .automatic,for:.tabBar)
         .toolbar {
+            if visible && heightClass == .compact, let showChat {
+                ToolbarItem(placement:.topBarLeading) { Button("Chat",systemImage:"bubble.left",action:showChat) }
+            }
+            if visible && session.phase == .running {
+                // The system Paste button reads the clipboard without asking for permission every time.
+                ToolbarItem(placement:.primaryAction) {
+                    PasteButton(payloadType:String.self) { strings in
+                        let text = strings.joined(separator:"\n")
+                        Task { @MainActor in session.display.pasteText(text) }
+                    }
+                    .labelStyle(.iconOnly).buttonBorderShape(.capsule)
+                }
+            }
             if visible {
                 ToolbarItem(placement:.primaryAction) {
                     Menu {
                         Section {
-                            Button("Paste",systemImage:"doc.on.clipboard") { session.display.paste(nil) }.disabled(session.phase != .running)
                             Button("Copy Output",systemImage:"doc.on.doc") {
                                 UIPasteboard.general.string = session.display.terminalContentSnapshot(region:.all)?.rows.map(\.text).joined(separator:"\n")
                             }
                             Button("Find in Terminal",systemImage:"magnifyingglass") { searching = true }.keyboardShortcut("f")
-                            Button("Clear Output",systemImage:"eraser") { session.display.resetToInitialState() }.keyboardShortcut("k")
+                            Button("Clear Output",systemImage:"eraser") {
+                                // Clear the history and let the shell redraw its prompt, rather than resetting the
+                                // terminal under a running program. A full-screen program keeps its screen.
+                                session.display.clearScrollback()
+                                if !session.programRunning { session.send([0x0c][...]) }
+                            }.keyboardShortcut("k")
                         }
                         Section {
                             Button("Larger Text",systemImage:"textformat.size.larger") { fontSize = min(26,fontSize+1) }.keyboardShortcut("+").disabled(fontSize >= 26)
@@ -209,6 +230,14 @@ final class PocketTerminalDisplay:TerminalView, TerminalViewDelegate {
     }
     func requestOpenLink(source:TerminalView,request:TerminalLinkRequest) {
         if let url = URL(string:request.link), url.scheme != nil { openLink?(url) }
+        // SwiftTerm treats file paths in the output as links; a tap on one should still bring up the keyboard.
+        else if acceptsInput && !isFirstResponder { _ = becomeFirstResponder() }
+    }
+    /// Ctrl only modifies letters and a few symbols; any other key releases it instead of being swallowed.
+    override func insertText(_ text:String) {
+        if controlModifier, let first = text.first, text.count == 1,
+           !(first.isASCII && first.isLetter), !"\\4_/7]5[3^6 @2?8".contains(first) { controlModifier = false }
+        super.insertText(text)
     }
     required init?(coder:NSCoder) { return nil }
     override var accessibilityValue:String? {
@@ -250,12 +279,19 @@ final class PocketTerminalDisplay:TerminalView, TerminalViewDelegate {
     func iTermContent(source:TerminalView,content:ArraySlice<UInt8>) {}
 }
 
+/// Lets a drag that starts on a key scroll the row instead of typing the key.
+private final class KeyScroller:UIScrollView {
+    override func touchesShouldCancel(in view:UIView) -> Bool { true }
+}
+
 final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible:Bool { true }
     private let feedback = UISelectionFeedbackGenerator()
     private weak var display:PocketTerminalDisplay?
     private let control = UIButton(type:.system)
+    private let alt = UIButton(type:.system)
     private var repeating:Timer?
+    private var repeated = false
     func endRepeat() { repeating?.invalidate(); repeating = nil }
     override var intrinsicContentSize:CGSize { CGSize(width:UIView.noIntrinsicMetric,height:traitCollection.verticalSizeClass == .compact ? 42 : max(48,min(64,UIFontMetrics.default.scaledValue(for:48)))) }
     init(display:PocketTerminalDisplay) {
@@ -263,7 +299,7 @@ final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
         super.init(frame:CGRect(x:0,y:0,width:360,height:50),inputViewStyle:.keyboard)
         autoresizingMask = [.flexibleWidth]
         addInteraction(UILargeContentViewerInteraction())
-        let scroll = UIScrollView()
+        let scroll = KeyScroller()
         scroll.delaysContentTouches = false
         scroll.showsHorizontalScrollIndicator = false
         scroll.alwaysBounceHorizontal = false
@@ -272,7 +308,7 @@ final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
         row.spacing = 3
         row.alignment = .center
         for name in ["Esc","Tab","Ctrl","←","↑","↓","→","/","|","-","~","_","\\","Alt","Home","End","PgUp","PgDn"] {
-            let button = name == "Ctrl" ? control : UIButton(type:.system)
+            let button = name == "Ctrl" ? control : name == "Alt" ? alt : UIButton(type:.system)
             var config = UIButton.Configuration.gray()
             config.title = name
             config.baseForegroundColor = .label
@@ -280,7 +316,7 @@ final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
             config.cornerStyle = .medium
             config.contentInsets = NSDirectionalEdgeInsets(top:3,leading:6,bottom:3,trailing:6)
             button.configuration = config
-            let labels = ["Esc":"Escape","Tab":"Tab","Ctrl":"Control","←":"Left arrow","↑":"Up arrow","↓":"Down arrow","→":"Right arrow","/":"Slash","|":"Pipe","-":"Hyphen","~":"Tilde","_":"Underscore","\\":"Backslash"]
+            let labels = ["Esc":"Escape","Tab":"Tab","Ctrl":"Control","Alt":"Option","←":"Left arrow","↑":"Up arrow","↓":"Down arrow","→":"Right arrow","/":"Slash","|":"Pipe","-":"Hyphen","~":"Tilde","_":"Underscore","\\":"Backslash"]
             button.accessibilityLabel = labels[name]
             button.accessibilityIdentifier = "terminal-key-" + (labels[name] ?? name)
             row.addArrangedSubview(button)
@@ -293,13 +329,19 @@ final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
                 button.addAction(UIAction { [weak self] _ in
                     guard let self else { return }
                     self.endRepeat()
-                    self.press(name)
-                    let timer = Timer(timeInterval:0.1,repeats:true) { [weak self] _ in self?.press(name) }
+                    self.repeated = false
+                    let timer = Timer(timeInterval:0.1,repeats:true) { [weak self] _ in self?.repeated = true; self?.press(name) }
                     timer.fireDate = Date().addingTimeInterval(0.45)
                     RunLoop.main.add(timer,forMode:.common)
                     self.repeating = timer
                 },for:.touchDown)
-                button.addAction(UIAction { [weak self] _ in self?.endRepeat() },for:[.touchUpInside,.touchUpOutside,.touchCancel,.touchDragExit])
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self else { return }
+                    let held = self.repeated
+                    self.endRepeat()
+                    if !held { self.press(name) }
+                },for:.touchUpInside)
+                button.addAction(UIAction { [weak self] _ in self?.endRepeat() },for:[.touchUpOutside,.touchCancel,.touchDragExit])
             } else { button.addAction(UIAction { [weak self] _ in self?.press(name) },for:.touchUpInside) }
         }
         let hide = UIButton(type:.system)
@@ -323,6 +365,11 @@ final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
             row.heightAnchor.constraint(equalTo:scroll.frameLayoutGuide.heightAnchor)
         ])
         NotificationCenter.default.addObserver(self,selector:#selector(updateControl),name:.terminalViewControlModifierReset,object:display)
+        NotificationCenter.default.addObserver(self,selector:#selector(updateAlt),name:.terminalViewMetaModifierReset,object:display)
+    }
+    @objc private func updateAlt() {
+        alt.isSelected = display?.metaModifier == true
+        alt.accessibilityValue = alt.isSelected ? "On" : "Off"
     }
     required init?(coder:NSCoder) { return nil }
     @objc private func updateControl() {
@@ -340,9 +387,13 @@ final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
             }
             if name == "Esc" || name == "Tab" { display.controlModifier = false }
         }
+        // Keys that aren't text end a pending Alt, as they do on a hardware keyboard.
+        if display.metaModifier && ["Esc","Tab","Home","End","PgUp","PgDn","←","↑","↓","→"].contains(name) {
+            display.metaModifier = false; updateAlt()
+        }
         switch name {
         case "Ctrl": display.controlModifier.toggle(); feedback.selectionChanged(); updateControl()
-        case "Alt": display.metaModifier.toggle()
+        case "Alt": display.metaModifier.toggle(); feedback.selectionChanged(); updateAlt()
         case "Home","End","PgUp","PgDn":
             let sequence = ["Home":"\u{1b}[H","End":"\u{1b}[F","PgUp":"\u{1b}[5~","PgDn":"\u{1b}[6~"]
             if let bytes = sequence[name]?.utf8 { display.send(data:Array(bytes)[...]) }

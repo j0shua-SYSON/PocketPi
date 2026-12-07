@@ -25,6 +25,8 @@ final class WindowTerminals:ObservableObject {
 final class PocketTerminalSession: ObservableObject {
     enum Phase: Equatable { case idle, starting, running, stopped(String) }
     @Published private(set) var phase = Phase.idle
+    /// A program other than the shell (vim, htop, pi, a build) is in the foreground.
+    @Published private(set) var programRunning = false
     lazy var display = PocketTerminalDisplay(session:self)
     private let rpc:RPC
     private let folder:UUID?
@@ -43,7 +45,12 @@ final class PocketTerminalSession: ObservableObject {
     }
     func start() {
         guard phase != .starting && phase != .running else { return }
-        if case .stopped = phase { display.softReset(); display.feed(text:"\r\n── New shell ──\r\n") }
+        if case .stopped = phase {
+            // DECSTR alone leaves a crashed program's alternate screen, mouse reporting, bracketed paste,
+            // focus events and keyboard protocol on, so the new shell would inherit them. Turn each off first.
+            display.feed(text:"\u{1b}[?1049l\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}[?1004l\u{1b}[?2004l\u{1b}[<99u\u{1b}[!p")
+            display.feed(text:"\r\n── New shell ──\r\n")
+        }
         phase = .starting
         rpc.startTerminal(in:folder,columns:columns,rows:rows) { result in
             switch result {
@@ -55,7 +62,10 @@ final class PocketTerminalSession: ObservableObject {
                 connection.resize(columns:self.columns,rows:self.rows)
                 let sender = self.display.feedSender
                 let reason = self.activityReason, background = self.background
-                connection.run(reader:reader,activity:{ background.set(reason,active:$0) },output:{ bytes in
+                connection.run(reader:reader,activity:{ [weak self] running in
+                    background.set(reason,active:running)
+                    self?.programRunning = running
+                },output:{ bytes in
                     sender.feed(byteArray:bytes[...])
                 },finished:{ [weak self] status in
                     self?.connection = nil

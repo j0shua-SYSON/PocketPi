@@ -751,7 +751,7 @@ private struct ConversationView: View {
         TerminalScreen(session:terminals.session(in:book.currentFolder,rpc:book.rpc,background:book.background),visible:destination == .terminal,
                        workspaceReady:book.workspaceReady,folderName:activeFolder,startupStatus:book.status,failure:book.runtimeFailure,retry:book.retryRuntime,openLink:{ url in
             do { try book.openSource(url); destination = .browser } catch { book.problem = error.localizedDescription }
-        })
+        },showChat:{ destination = .chat; compactChatOpen = true; column = .detail })
             .id(book.currentFolder)
     }
     private var initialModelDetent:PresentationDetent {
