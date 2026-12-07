@@ -122,25 +122,23 @@ struct SessionSidebar: View {
     }
     private var chatListActions:some View {
         sessionList
-        .sheet(item:$reading) { item in SessionReader(session:item,file:book.sessionFile(item.id),stopTask:book.busy ? book.stop : nil) }
+        .sheet(item:$reading) { item in SessionReader(session:item,file:book.sessionFile(item.id),stopTask:book.busy ? { book.stop() } : nil) }
         .confirmationDialog("Delete chat?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),titleVisibility:.visible,presenting:removing) { item in
             Button("Delete",role:.destructive) { book.removeSession(item) }
         } message: { item in Text("“" + item.name + "” and its draft will be deleted from this device.") }
-        .navigationTitle(showsDestinations ? "PocketPi" : "Chats")
+        .navigationTitle(Text(showsDestinations ? "PocketPi" : "Chats"))
         .toolbarTitleDisplayMode(showsDestinations ? .inlineLarge : .large)
-        .toolbar { folderFilter }
+        .navigationBarItems(trailing:folderFilter)
     }
 
-    private var folderFilter:some ToolbarContent {
-        ToolbarItem(placement:.primaryAction) {
-            Menu {
-                Picker("Chats",selection:$book.browseAllFolders) {
-                    Text("Working folder").tag(false)
-                    Text("All folders").tag(true)
-                }
-            } label: {
-                Label("Chat folders",systemImage:"line.3.horizontal.decrease")
+    private var folderFilter:some View {
+        Menu {
+            Picker("Chats",selection:$book.browseAllFolders) {
+                Text("Working folder").tag(false)
+                Text("All folders").tag(true)
             }
+        } label: {
+            Label("Chat folders",systemImage:"line.3.horizontal.decrease")
         }
     }
 
