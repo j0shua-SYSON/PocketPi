@@ -1,0 +1,76 @@
+import SwiftUI
+
+/// Settings → Permissions: how much Pi may do without asking.
+struct PermissionSettings: View {
+    @Binding var controls: AgentControls
+    @State private var problem: String?
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach([AgentControls.Level.full,.ask,.readOnly]) { level in
+                    Button { save { $0.apply(level) } } label: {
+                        HStack(alignment:.firstTextBaseline,spacing:PocketSpacing.control) {
+                            Image(systemName:symbol(level)).foregroundStyle(.tint).frame(width:28)
+                            VStack(alignment:.leading,spacing:2) {
+                                Text(verbatim:level.title).foregroundStyle(Color.primary)
+                                Text(verbatim:level.detail).font(.caption).foregroundStyle(Color.secondary)
+                            }
+                            Spacer(minLength:0)
+                            if controls.level == level {
+                                Image(systemName:"checkmark").fontWeight(.semibold).foregroundStyle(.tint).accessibilityHidden(true)
+                            }
+                        }
+                        .frame(minHeight:44).contentShape(Rectangle())
+                    }
+                    .accessibilityAddTraits(controls.level == level ? .isSelected : [])
+                    .accessibilityIdentifier("permission-level-" + level.rawValue)
+                }
+            } header: { Text("Pi’s Access") } footer: {
+                Text(controls.level == .custom
+                     ? "You’ve chosen each kind of action separately below."
+                     : "Whatever you choose, PocketPi records the files Pi changes, so you can review and revert them from the chat.")
+            }
+            Section {
+                policy("Shell Commands",symbol:"terminal",key:\.commands)
+                policy("File Changes",symbol:"doc.badge.gearshape",key:\.fileChanges)
+                policy("Browser Clicks and Form Input",symbol:"cursorarrow.click",key:\.browserChanges)
+            } header: { Text("Each Kind of Action") } footer: {
+                Text("Ask First shows each action for your approval before Pi runs it. Never Allow blocks it and tells Pi why. Reading and searching files is always allowed. Changes apply to the next action, without restarting Pi.")
+            }
+            Section {
+                NavigationLink { DeviceBridgeSettings() } label: { Label("Device Files and Photos",systemImage:"iphone") }
+            } footer: { Text("Sites can also have their own browser setting, in the browser’s page menu on Pi’s Page.") }
+        }
+        .navigationTitle("Permissions").navigationBarTitleDisplayMode(.inline)
+        .onAppear { controls = AgentControls.load() }
+        .alert("Couldn’t save permissions",isPresented:Binding(get:{ problem != nil },set:{ if !$0 { problem = nil } })) {
+            Button("OK",role:.cancel) {}
+        } message: { Text(verbatim:problem ?? "") }
+        .sensoryFeedback(.selection,trigger:controls)
+    }
+
+    private func symbol(_ level:AgentControls.Level) -> String {
+        switch level {
+        case .full: "lock.open"
+        case .ask: "hand.raised"
+        case .readOnly: "eye"
+        case .custom: "slider.horizontal.3"
+        }
+    }
+
+    private func policy(_ title:LocalizedStringKey,symbol:String,key:WritableKeyPath<AgentControls,String>) -> some View {
+        Picker(selection:Binding(get:{ controls[keyPath:key] },set:{ value in save { $0[keyPath:key] = value } })) {
+            Text("Always Allow").tag("allow")
+            Text("Ask First").tag("ask")
+            Text("Never Allow").tag("deny")
+        } label: { Label(title,systemImage:symbol) }
+    }
+
+    private func save(_ edit:(inout AgentControls) -> Void) {
+        do {
+            try AgentControls.update(edit)
+            controls = AgentControls.load()
+        } catch { problem = error.localizedDescription }
+    }
+}

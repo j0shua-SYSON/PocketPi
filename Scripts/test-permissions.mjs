@@ -30,4 +30,18 @@ await configure({fileChanges:"allow",webSearch:true});
 assert.equal(await authorize(command,ctx),undefined);
 assert.equal(await authorize({toolName:"read",input:{path:"note.txt"}},ctx),undefined);
 assert.equal(prompts.length,1);
-console.log("PASS: Pi enforces Ask, Allow, Deny and unavailable UI before running a tool.");
+// Commands have their own setting; edits keep theirs.
+await configure({version:2,commands:"deny",fileChanges:"allow",browserChanges:"allow"});
+assert.equal((await authorize(command,ctx)).block,true);
+assert.equal(await authorize(edit,ctx),undefined);
+await configure({version:2,commands:"ask",fileChanges:"deny",browserChanges:"allow"});
+answer = true;
+assert.equal(await authorize(command,ctx),undefined);
+assert.deepEqual(prompts.pop(),["Run a command?","pocketpi.approval.v1\npwd"]);
+assert.equal((await authorize(edit,ctx)).block,true);
+// Full access is the default when nothing is saved.
+await configure({});
+assert.equal(await authorize(command,{...ctx,hasUI:false}),undefined);
+assert.equal(await authorize(edit,{...ctx,hasUI:false}),undefined);
+assert.equal(prompts.length,1);
+console.log("PASS: Pi enforces Ask, Allow, Deny, separate command and edit settings, and full access by default.");

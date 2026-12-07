@@ -24,7 +24,8 @@ export default function(pi) {
     }
     const writing = ["bash","write","edit"].includes(event.toolName);
     if (!writing) return;
-    const policy = options.fileChanges;
+    // Commands and file changes are set separately in PocketPi; anything unset means full access.
+    const policy = (event.toolName === "bash" ? options.commands ?? options.fileChanges : options.fileChanges) ?? "allow";
 
     if (policy === "deny" || (policy !== "allow" && !ctx.hasUI)) return {block:true,reason:"This action requires your permission in PocketPi."};
     const target = event.input.path || event.input.command || "";

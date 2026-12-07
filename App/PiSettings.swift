@@ -44,13 +44,12 @@ struct PiSettingsView: View {
                     } label: { Label("Standing Instructions",systemImage:"text.badge.checkmark") }
                     NavigationLink { PackageGallery(book:book) } label: { Label("Packages",systemImage:"shippingbox") }
                     NavigationLink(value:ProviderRoute.providers) { Label("Providers",systemImage:"key") }
+                    NavigationLink { PermissionSettings(controls:$controls) } label: {
+                        LabeledContent { Text(verbatim:controls.level.title) } label: { Label("Permissions",systemImage:"hand.raised") }
+                    }.accessibilityIdentifier("permissions")
                     NavigationLink { BackgroundSettings(activity:book.background) } label: { Label("Background Activity",systemImage:"hourglass") }
                     NavigationLink { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty) } label: { Label("Web Search",systemImage:"globe") }
                 }
-                Section {
-                    permission("Commands and File Edits",key:\.fileChanges)
-                    permission("Browser Clicks and Form Input",key:\.browserChanges)
-                } header: { Text("Tool Permissions") } footer: { Text("Ask First shows each action for approval before Pi runs it.") }
                 Section {
                     Picker("Messages During a Task",selection:$duringTurn) {
                         Text("Add to the Task").tag("steer"); Text("Send After the Task").tag("followUp")
@@ -110,16 +109,6 @@ struct PiSettingsView: View {
              .sheet(isPresented:$welcome) { WelcomeSetup(book:book) { welcome = false } }
              .onAppear { if !loaded { load() } }
         }.onAppear { book.beginSettings() }.onDisappear { book.finishSettings(); book.applyProviderChanges() }
-    }
-    private func permission(_ title:String,key:WritableKeyPath<AgentControls,String>) -> some View {
-        Picker(title,selection:Binding(get:{ controls[keyPath:key] },set:{ value in
-            do { try AgentControls.update { $0[keyPath:key] = value }; controls[keyPath:key] = value }
-            catch { saveError = error.localizedDescription }
-        })) {
-            Text("Ask First").tag("ask")
-            Text("Always Allow").tag("allow")
-            Text("Never Allow").tag("deny")
-        }
     }
     private func load() {
         do {

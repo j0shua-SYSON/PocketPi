@@ -389,6 +389,8 @@ final class Notebook {
         drafts.onError = { [weak self] _ in self?.problem = "Your draft is still open, but could not be saved on this device. Check available storage." }
         refreshSessions()
         refreshProviders()
+        // Pi reads its permissions file directly, so bring an older one up to date before Pi starts.
+        AgentControls.migrate()
         for page in [browser,personalBrowser,privateBrowser] {
             page.downloadDirectory = { [weak self] in
                 self?.folders.first(where:{ $0.id == self?.currentFolder })?.resolvedURL ?? Workspace().documents
