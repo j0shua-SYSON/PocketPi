@@ -126,7 +126,7 @@ struct NewProjectView: View {
                                 }
                                 Spacer(minLength:0)
                                 if template == item { Image(systemName:"checkmark").fontWeight(.semibold).foregroundStyle(.tint) }
-                            }.frame(minHeight:44).contentShape(Rectangle())
+                            }.contentShape(Rectangle())
                         }
                         .accessibilityAddTraits(template == item ? .isSelected : [])
                     }

@@ -107,11 +107,13 @@ struct PiSettingsView: View {
                     Toggle(isOn:$haptics) { Label("Haptics",systemImage:"iphone.radiowaves.left.and.right") }
                     Button { welcome = true } label: { Label("Setup Guide",systemImage:"sparkles") }
                     NavigationLink { PocketAbout() } label: { Label("About PocketPi",systemImage:"info.circle") }
-                } header: { Text("General") } footer: { Text("Haptics are the taps and vibrations when you send, when Pi finishes, and for other actions.") }
-                if book.settingsNeedRestart {
-                    // A footer under the last group, not a loose row: Pi restarts to apply these.
-                    Section {} footer: {
-                        Label(book.busy ? "Pi restarts to apply these settings when the current task finishes." : "Pi restarts to apply these settings when you close Settings.",systemImage:"arrow.clockwise.circle")
+                } header: { Text("General") } footer: {
+                    // Pi restarts to apply some settings; the note sits under the last group, not in a section of its own.
+                    VStack(alignment:.leading,spacing:PocketSpacing.small) {
+                        Text("Haptics are the taps and vibrations when you send, when Pi finishes, and for other actions.")
+                        if book.settingsNeedRestart {
+                            Label(book.busy ? "Pi restarts to apply these settings when the current task finishes." : "Pi restarts to apply these settings when you close Settings.",systemImage:"arrow.clockwise.circle")
+                        }
                     }
                 }
             }.animation(.pocketLayout(reduceMotion),value:value("retry.enabled",true).wrappedValue)

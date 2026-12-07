@@ -123,7 +123,7 @@ struct LocalServerFinder: View {
                 Label(scanning ? "Searching Your Network…" : "Find on Network",systemImage:"antenna.radiowaves.left.and.right")
                 Spacer(minLength:0)
                 if scanning { ProgressView() }
-            }.frame(minHeight:44).contentShape(Rectangle())
+            }.contentShape(Rectangle())
         }
         .disabled(scanning)
         .accessibilityIdentifier("find-local-servers")
@@ -140,7 +140,7 @@ struct LocalServerFinder: View {
                     Group {
                         if let models = server.models { Text("^[\(models) model](inflect: true)") } else { Text("API key needed") }
                     }.font(.caption).foregroundStyle(Color.secondary)
-                }.frame(minHeight:44).contentShape(Rectangle())
+                }.contentShape(Rectangle())
             }
             .accessibilityHint("Uses this server’s address")
         }

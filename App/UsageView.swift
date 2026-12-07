@@ -159,13 +159,12 @@ struct UsageView: View {
                     .listRowBackground(Color.clear)
             } else {
                 Section { tiles.listRowInsets(EdgeInsets(top:8,leading:8,bottom:8,trailing:8)) }
-                Section { chart } header: { Text(period == .all ? "By Month" : "By Day") }
+                Section { chart } header: { Text(period == .all ? "By Month" : "By Day") } footer: {
+                    Text("Costs are Pi’s estimates from each model’s published prices. Subscriptions and local models show $0. Usage comes from the chats on this device.")
+                }
                 ranked(String(localized:"By Model"),groups { $0.model.isEmpty ? String(localized:"Unknown model") : $0.model })
                 ranked(String(localized:"By Project"),groups { projectName($0.project) })
                 ranked(String(localized:"By Provider"),groups { $0.provider.isEmpty ? String(localized:"Unknown") : book.providers.name($0.provider) })
-                Section {} footer: {
-                    Text("Costs are Pi’s estimates from each model’s published prices. Subscriptions and local models show $0. Usage comes from the chats on this device.")
-                }
             }
         }
         .navigationTitle("Usage").navigationBarTitleDisplayMode(.inline)

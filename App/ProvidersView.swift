@@ -74,7 +74,7 @@ struct ModelsView: View {
                 } else if filtered.isEmpty && !query.isEmpty {
                     ContentUnavailableView.search(text:query)
                 }
-            }.refreshable { book.retryModelCatalog() }.navigationTitle("Models").navigationBarTitleDisplayMode(.inline)
+            }.listSectionSpacing(.compact).refreshable { book.retryModelCatalog() }.navigationTitle("Models").navigationBarTitleDisplayMode(.inline)
              .pickerSearch("Search models",text:$query)
              .onSubmit(of:.search) { if let match = searchMatches.indices.contains(searchSelection) ? searchMatches[searchSelection] : searchMatches.first, book.ready && !book.busy { book.select(match); dismiss() } }
              .onChange(of:query) { _,_ in searchSelection = 0 }
@@ -271,7 +271,7 @@ private struct ModelRowLabel:View {
             }.font(.caption).imageScale(.small).foregroundStyle(Color.secondary)
             if highlighted { Image(systemName:"return").font(.caption).foregroundStyle(Color.secondary).accessibilityHidden(true) }
             if selected { Image(systemName:"checkmark").fontWeight(.semibold).foregroundStyle(Color.accentColor).accessibilityHidden(true) }
-        }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+        }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
     }
 }
 

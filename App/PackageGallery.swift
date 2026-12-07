@@ -74,10 +74,9 @@ struct PackageGallery: View {
                 VStack(alignment:.leading,spacing:PocketSpacing.tight) {
                     PocketRow(title:item.id,detail:item.summary)
                     if book.installedPackages.contains(where:{ item.matches(source:$0) }) {
-                        Label { Text("Installed") } icon: { Image(systemName:"checkmark.circle.fill").foregroundStyle(.green) }
-                            .font(.caption).foregroundStyle(.secondary)
+                        StatusLabel(String(localized:"Installed"),status:.success).font(.caption)
                     }
-                }.padding(.vertical,3)
+                }
             }
             .opacity(stale ? 0.45 : 1)
             .accessibilityIdentifier("gallery-package-" + item.id)

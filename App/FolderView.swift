@@ -47,7 +47,7 @@ struct FolderView: View {
                 }
                 Button { creatingProject = true } label: {
                     Label { Text("New Project…").foregroundStyle(Color.primary) } icon: { Image(systemName:"plus.rectangle.on.folder") }
-                        .frame(minHeight:44).contentShape(Rectangle())
+                        .contentShape(Rectangle())
                 }
                 .disabled(!book.canChangeConfiguration || selectionPending != nil)
                 .accessibilityIdentifier("new-project")
@@ -182,7 +182,7 @@ struct FolderView: View {
                 if connecting { ProgressView().controlSize(.small) }
                 else if needsAccess { Text("Reconnect").font(.subheadline.weight(.medium)).foregroundStyle(.tint) }
                 else if selected { Image(systemName:"checkmark").fontWeight(.semibold).foregroundStyle(.tint).accessibilityHidden(true) }
-            }.frame(minHeight:44).contentShape(Rectangle())
+            }.contentShape(Rectangle())
         }
         .disabled(!book.canChangeConfiguration || connecting || selectionPending != nil)
         .accessibilityAddTraits(selected ? .isSelected : [])

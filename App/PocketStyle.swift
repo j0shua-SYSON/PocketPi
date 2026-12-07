@@ -17,7 +17,7 @@ struct PocketRow:View {
         VStack(alignment:.leading,spacing:PocketSpacing.tight) {
             Text(verbatim:title).font(.body).foregroundStyle(Color.primary)
             if !detail.isEmpty { Text(verbatim:detail).font(.subheadline).foregroundStyle(Color.secondary).adaptiveLines(2) }
-        }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+        }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
     }
 }
 private struct AdaptiveLines:ViewModifier {
@@ -107,6 +107,10 @@ struct IssueLabel:View {
 //   Start) at the top right (`.confirmationAction`), disabled until it can work, replaced by a spinner while
 //   it does.
 // • Every navigation title is inline.
+// • Rows in a List take their height from the List (44 points minimum plus its insets); never add a minimum
+//   height or vertical padding inside a row. Controls outside lists keep a 44-point hit target. Pickers and
+//   search lists with many short sections use `.listSectionSpacing(.compact)`; a footnote goes in the footer of
+//   the section it explains, never in an empty section of its own.
 // • Labels, buttons, toggles, pickers, section headers and titles use title case; confirmation and alert
 //   titles are sentence-case questions ("Delete this chat?"); footers and messages are full sentences.
 // • Swipe actions are buttons with a red tint, not `role: .destructive` (which removes the row before a

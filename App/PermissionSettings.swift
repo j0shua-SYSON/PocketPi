@@ -21,7 +21,7 @@ struct PermissionSettings: View {
                                 Image(systemName:"checkmark").fontWeight(.semibold).foregroundStyle(.tint).accessibilityHidden(true)
                             }
                         }
-                        .frame(minHeight:44).contentShape(Rectangle())
+                        .contentShape(Rectangle())
                     }
                     .accessibilityAddTraits(controls.level == level ? .isSelected : [])
                     .accessibilityIdentifier("permission-level-" + level.rawValue)

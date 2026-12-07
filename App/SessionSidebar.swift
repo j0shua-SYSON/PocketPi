@@ -391,7 +391,7 @@ struct SessionSidebar: View {
             }.multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
             if selected && book.busy { ProgressView().controlSize(.small).accessibilityLabel("Pi is working") }
             if pinned { Image(systemName:"pin.fill").font(.caption).foregroundStyle(Color.secondary).accessibilityHidden(true) }
-        }.padding(.vertical,2).frame(minHeight:44).contentShape(Rectangle())
+        }.contentShape(Rectangle())
     }
 
     @ViewBuilder private func rowContainer(_ session:SavedSession,selected:Bool,pinned:Bool) -> some View {

@@ -398,7 +398,7 @@ struct NightShiftView: View {
     }
 
     private func report(_ task:NightTask) -> some View {
-        VStack(alignment:.leading,spacing:6) {
+        VStack(alignment:.leading,spacing:PocketSpacing.small) {
             HStack(alignment:.firstTextBaseline) {
                 StatusIcon(task.state == .done ? .success : .warning)
                 Text(verbatim:task.title).font(.headline).lineLimit(2)
@@ -418,7 +418,6 @@ struct NightShiftView: View {
                 if task.state != .done { Button("Try Again") { shift.requeue(task.id) }.buttonStyle(.bordered) }
             }.font(.footnote)
         }
-        .padding(.vertical,4)
         .swipeActions { Button("Delete",systemImage:"trash") { shift.remove(task.id) }.tint(.red) }
     }
 }

@@ -84,7 +84,7 @@ struct SecretsView: View {
                 Text(verbatim:shown ? value : Self.masked(value)).font(.caption.monospaced()).foregroundStyle(Color.secondary)
                     .lineLimit(shown ? 4 : 1).privacySensitive()
             }
-            .frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+            .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityHint(shown ? "Hides the value" : "Shows the value")

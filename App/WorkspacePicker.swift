@@ -380,7 +380,7 @@ struct WorkspaceDirectory: View {
                     sourceLabel(String(localized:"Copy a Folder from Files…"),detail:String(localized:"If Open does nothing in Files, bring in a copy instead. Pi works on the copy in PocketPi Files."),symbol:"folder.badge.plus")
                 }.buttonStyle(.plain).accessibilityIdentifier("copy-from-files")
             }
-            if copying { DelayedProgress("Copying from Files…",inline:true).frame(minHeight:44) }
+            if copying { DelayedProgress("Copying from Files…",inline:true) }
             else {
                 HStack(spacing:PocketSpacing.small) {
                     sourceLabel(kind.selectsFolder ? String(localized:"Paste a Copied Folder") : String(localized:"Paste a Copied File"),
@@ -401,7 +401,7 @@ struct WorkspaceDirectory: View {
                 Text(verbatim:title).foregroundStyle(Color.primary)
                 Text(verbatim:detail).font(.caption).foregroundStyle(Color.secondary)
             }
-        }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+        }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
     }
     @ViewBuilder private var emptyState:some View {
         if error == nil {
@@ -460,7 +460,7 @@ struct WorkspaceDirectory: View {
                     Text(verbatim:detail).font(.caption).foregroundStyle(Color.secondary).lineLimit(1).truncationMode(.middle)
                 }
             }
-        }.frame(minHeight:44)
+        }
     }
     /// Search results and recents come from other folders, so they show where they live; others show size and date.
     private func detail(for entry:Entry,recent:Bool) -> String? {

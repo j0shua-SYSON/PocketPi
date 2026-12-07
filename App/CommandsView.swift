@@ -28,7 +28,7 @@ struct CommandsView: View {
                                         Text(verbatim:command.title).foregroundStyle(Color.primary)
                                         Text(verbatim:"/" + command.name).font(.caption.monospaced()).foregroundStyle(Color.secondary)
                                         if !command.detail.isEmpty { Text(verbatim:command.detail).font(.footnote).foregroundStyle(Color.secondary).adaptiveLines(2) }
-                                    }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                                    }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityIdentifier("pi-command-" + command.name)
                                  .listRowBackground(highlighted == command.id ? Color.accentColor.opacity(0.12) : nil)
                             }

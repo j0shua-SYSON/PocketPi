@@ -96,6 +96,7 @@ struct CommandPalette: View {
                     }
                 }
             }
+            .listSectionSpacing(.compact)
             .overlay {
                 if sections.isEmpty { ContentUnavailableView.search(text:query) }
             }
@@ -118,7 +119,7 @@ struct CommandPalette: View {
                 if entry.current { Image(systemName:"checkmark").foregroundStyle(.tint).accessibilityHidden(true) }
                 if highlighted { Image(systemName:"return").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true) }
             }
-            .frame(minHeight:44).contentShape(Rectangle())
+            .contentShape(Rectangle())
         }
         .listRowBackground(highlighted ? PocketFill.selected : nil)
         .accessibilityAddTraits(entry.current ? .isSelected : [])
