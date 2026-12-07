@@ -100,7 +100,13 @@ struct CanvasWebView: UIViewRepresentable {
         controller.removeAllUserScripts()
         controller.addUserScript(WKUserScript(source:script,injectionTime:.atDocumentStart,forMainFrameOnly:true))
         let token = c.token
-        let rules = #"[{"trigger":{"url-filter":"^(https?|wss?|ftp)://"},"action":{"type":"block"}}]"#
+        let rules = #"""
+        [
+          {"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}},
+          {"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}}
+        ]
+        """#
         let page = URLRequest(url:URL(string:"pocketpi-canvas://workspace/index.html")!,cachePolicy:.reloadIgnoringLocalCacheData)
         // The offline rules are compiled once per view; recompiling on every live reload delayed each update.
         if let list = c.ruleList {
