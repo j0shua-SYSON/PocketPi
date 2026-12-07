@@ -10,7 +10,7 @@ struct PocketView: View {
     @Environment(Notebook.self) var book
     var body: some View {
         ConversationView(book:book)
-        .task { book.start() }
+        .task { book.start(); NightShift.shared.attach(book) }
         .task {
             while !Task.isCancelled {
                 if !book.busy, book.packageOperation == nil, book.canConfigure || book.ready {
@@ -165,7 +165,7 @@ private struct ConversationView: View {
     @State private var showPalette = false
     @State private var rewindTarget: Line?
     @State private var rewindFiles: Int?
-    private enum ToolSheet: String, Identifiable { case sourceControl, secrets, usage; var id: String { rawValue } }
+    private enum ToolSheet: String, Identifiable { case sourceControl, secrets, usage, nightShift; var id: String { rawValue } }
     @State private var toolSheet: ToolSheet?
     // Haptic triggers: each change plays its feedback once.
     @State private var sentMessages = 0
@@ -289,6 +289,7 @@ private struct ConversationView: View {
                     case .sourceControl: SourceControlView(book:book)
                     case .secrets: SecretsView(book:book)
                     case .usage: UsageView(book:book)
+                    case .nightShift: NightShiftView(book:book,openSourceControl:{ toolSheet = .sourceControl })
                     }
                 }
                 .toolbar { ToolbarItem(placement:.cancellationAction) { SheetClose { toolSheet = nil } } }
@@ -491,6 +492,7 @@ private struct ConversationView: View {
         items.append(PaletteEntry(id:"providers",kind:.action,title:String(localized:"Manage Providers"),symbol:"key",keywords:"api key sign in account") { showProviders = true })
         items.append(PaletteEntry(id:"packages",kind:.action,title:String(localized:"Packages"),symbol:"shippingbox",keywords:"install extensions skills gallery") { showPackages = true })
         items.append(PaletteEntry(id:"source-control",kind:.action,title:String(localized:"Source Control"),symbol:"arrow.triangle.branch",keywords:"git commit push pull branch diff") { toolSheet = .sourceControl })
+        items.append(PaletteEntry(id:"night-shift",kind:.action,title:String(localized:"Night Shift"),symbol:"moon.zzz",keywords:"overnight queue tasks schedule background") { toolSheet = .nightShift })
         items.append(PaletteEntry(id:"usage",kind:.action,title:String(localized:"Usage and Cost"),symbol:"chart.bar",keywords:"tokens spend money billing") { toolSheet = .usage })
         items.append(PaletteEntry(id:"secrets",kind:.action,title:String(localized:"Secrets"),symbol:"key.horizontal",keywords:"environment variables token api key env") { toolSheet = .secrets })
         items.append(PaletteEntry(id:"settings",kind:.action,title:String(localized:"Settings"),symbol:"gearshape",keywords:"preferences options") { showSettings = true })
@@ -1157,6 +1159,7 @@ private struct ConversationView: View {
             Section {
                 Button("Change Working Folder",systemImage:"folder") { returnAfterFolderChange = true; destination = .folders }
                 Button("Models",systemImage:"cpu") { showModelSheet = true }
+                Button("Night Shift",systemImage:"moon.zzz") { toolSheet = .nightShift }
                 Button("Go To…",systemImage:"magnifyingglass") { showPalette = true }.accessibilityIdentifier("command-palette")
                 Button("Packages",systemImage:"shippingbox") { showPackages = true }
                     .accessibilityIdentifier("package-gallery")

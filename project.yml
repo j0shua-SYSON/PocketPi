@@ -45,7 +45,7 @@ targets:
             UIApplicationShortcutItemIconSymbolName: square.and.pencil
         UIFileSharingEnabled: true
         UIBackgroundModes: [processing]
-        BGTaskSchedulerPermittedIdentifiers: ["com.j0shua.PocketPi.turn","com.j0shua.PocketPi.backup"]
+        BGTaskSchedulerPermittedIdentifiers: ["com.j0shua.PocketPi.turn","com.j0shua.PocketPi.backup","com.j0shua.PocketPi.nightshift"]
         NSSupportsLiveActivities: true
         CFBundleURLTypes:
           - CFBundleURLSchemes: [pocketpi]

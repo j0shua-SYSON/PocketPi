@@ -1,0 +1,373 @@
+import SwiftUI
+import BackgroundTasks
+import UserNotifications
+
+/// A task queued for Night Shift, and what happened when it ran.
+struct NightTask: Codable, Identifiable, Equatable {
+    enum State: String, Codable { case queued, running, done, failed, stopped }
+    var id = UUID()
+    var prompt: String
+    var folder: UUID?
+    var folderName: String
+    var created = Date()
+    var state = State.queued
+    var started: Date?
+    var finished: Date?
+    var session: String?
+    var branch: String?
+    var baseBranch: String?
+    var filesChanged = 0
+    var summary = ""
+    var problem: String?
+    var title: String { String(prompt.split(whereSeparator:\.isNewline).first ?? "").trimmingCharacters(in:.whitespaces) }
+}
+
+/// Night Shift: tasks queued during the day run one after another while the phone charges at night, each in a
+/// new chat and, in a Git repository, on its own branch, so the morning starts with reviewable results.
+/// It needs PocketPi to be running (in the foreground, or in the background on a build that may stay running).
+@MainActor @Observable final class NightShift {
+    static let shared = NightShift()
+    static let taskID = "com.j0shua.PocketPi.nightshift"
+    private(set) var tasks: [NightTask] = []
+    private(set) var current: UUID?
+    private(set) var status: String?
+    var enabled: Bool { didSet { UserDefaults.standard.set(enabled,forKey:"nightShiftEnabled"); schedule() } }
+    /// Hours (0–23) the night window starts and ends.
+    var startHour: Int { didSet { UserDefaults.standard.set(startHour,forKey:"nightShiftStart") } }
+    var endHour: Int { didSet { UserDefaults.standard.set(endHour,forKey:"nightShiftEnd") } }
+    @ObservationIgnored private weak var book: Notebook?
+    @ObservationIgnored private var loop: Task<Void,Never>?
+    @ObservationIgnored private var runNow = false
+    @ObservationIgnored private var backgroundTask: BGTask?
+    @ObservationIgnored private var registered = false
+    private static var file: URL { Workspace().support.appendingPathComponent("NightShift.json") }
+
+    private init() {
+        enabled = UserDefaults.standard.bool(forKey:"nightShiftEnabled")
+        startHour = UserDefaults.standard.object(forKey:"nightShiftStart") as? Int ?? 23
+        endHour = UserDefaults.standard.object(forKey:"nightShiftEnd") as? Int ?? 6
+        tasks = (try? JSONDecoder().decode([NightTask].self,from:Data(contentsOf:Self.file))) ?? []
+        // A task that was running when PocketPi stopped didn't finish.
+        for index in tasks.indices where tasks[index].state == .running {
+            tasks[index].state = .stopped; tasks[index].problem = String(localized:"PocketPi stopped before this task finished.")
+        }
+    }
+
+    var queued: [NightTask] { tasks.filter { $0.state == .queued } }
+    var reports: [NightTask] { tasks.filter { $0.state != .queued }.sorted { ($0.finished ?? $0.created) > ($1.finished ?? $1.created) } }
+
+    // MARK: Queue
+
+    func add(_ prompt:String,folder:UUID?,folderName:String) {
+        let text = prompt.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        tasks.append(NightTask(prompt:text,folder:folder,folderName:folderName))
+        save(); schedule()
+    }
+    func remove(_ id:UUID) {
+        guard id != current else { return }
+        tasks.removeAll { $0.id == id }; save()
+    }
+    func moveQueued(from source:IndexSet,to destination:Int) {
+        var queue = queued
+        queue.move(fromOffsets:source,toOffset:destination)
+        tasks = queue + tasks.filter { $0.state != .queued }
+        save()
+    }
+    func requeue(_ id:UUID) {
+        guard let index = tasks.firstIndex(where:{ $0.id == id }) else { return }
+        tasks[index].state = .queued; tasks[index].problem = nil; tasks[index].started = nil; tasks[index].finished = nil
+        save(); schedule()
+    }
+    func clearReports() { tasks.removeAll { $0.state != .queued && $0.id != current }; save() }
+    private func save() {
+        guard let data = try? JSONEncoder().encode(tasks) else { return }
+        try? FileManager.default.createDirectory(at:Self.file.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try? data.write(to:Self.file,options:.atomic)
+    }
+
+    // MARK: When to run
+
+    /// Starts the queue now, whatever the time or battery.
+    func startNow() { runNow = true; tick() }
+
+    private var charging: Bool {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        return [.charging,.full].contains(UIDevice.current.batteryState)
+    }
+    private var inWindow: Bool {
+        let hour = Calendar.current.component(.hour,from:Date())
+        return startHour <= endHour ? (hour >= startHour && hour < endHour) : (hour >= startHour || hour < endHour)
+    }
+
+    func attach(_ book:Notebook) {
+        self.book = book
+        guard loop == nil else { return }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.tick()
+                try? await Task.sleep(for:.seconds(60))
+            }
+        }
+    }
+
+    private func tick() {
+        guard current == nil, let book, !queued.isEmpty else {
+            if queued.isEmpty { runNow = false; finishBackground(success:true) }
+            return
+        }
+        let due = runNow || (enabled && charging && inWindow) || backgroundTask != nil
+        guard due, book.workspaceReady, book.ready, book.canStartSession, book.dialog == nil else { return }
+        guard let next = queued.first else { return }
+        Task { await run(next.id) }
+    }
+
+    // MARK: Running a task
+
+    private func update(_ id:UUID,_ change:(inout NightTask) -> Void) {
+        guard let index = tasks.firstIndex(where:{ $0.id == id }) else { return }
+        change(&tasks[index]); save()
+    }
+
+    private func wait(timeout:TimeInterval,until condition:@escaping () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if condition() { return true }
+            try? await Task.sleep(for:.seconds(2))
+        }
+        return condition()
+    }
+
+    private func run(_ id:UUID) async {
+        guard let book, current == nil, let task = tasks.first(where:{ $0.id == id }) else { return }
+        current = id
+        defer { current = nil; status = nil; tick() }
+        update(id) { $0.state = .running; $0.started = Date(); $0.problem = nil }
+        func fail(_ message:String) { update(id) { $0.state = .failed; $0.finished = Date(); $0.problem = message } }
+
+        // The task's folder becomes the working folder; Pi restarts there.
+        if book.currentFolder != task.folder {
+            status = String(localized:"Opening \(task.folderName)…")
+            book.rpc.editFolders { try $0.select(task.folder) }
+            guard await wait(timeout:240,until:{ book.currentFolder == task.folder && book.ready && book.canStartSession }) else {
+                fail(String(localized:"\(task.folderName) couldn’t be opened. Reconnect it in Folders.")); return
+            }
+        }
+
+        // In a clean Git repository the work goes on its own branch.
+        let slug = String(task.title.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }.prefix(32)).trimmingCharacters(in:CharacterSet(charactersIn:"-"))
+        let stamp = Date().formatted(.iso8601.year().month().day())
+        let branch = "night/" + stamp + "-" + (slug.isEmpty ? "task" : slug) + "-" + String(id.uuidString.prefix(4)).lowercased()
+        var base: String?
+        if let check = try? await book.rpc.run("git rev-parse --is-inside-work-tree >/dev/null 2>&1 && test -z \"$(git status --porcelain)\" && git rev-parse --abbrev-ref HEAD",
+                                               in:task.folder,environment:["GIT_TERMINAL_PROMPT":"0"],timeout:30), check.succeeded {
+            let head = check.output.trimmingCharacters(in:.whitespacesAndNewlines)
+            if !head.isEmpty, head != "HEAD", (try? await book.rpc.run("git switch -c " + Shell.quote(branch),in:task.folder,timeout:30))?.succeeded == true {
+                base = head
+                update(id) { $0.branch = branch; $0.baseBranch = head }
+            }
+        }
+
+        // A new chat, the prompt, and Pi works until it settles.
+        status = String(localized:"Starting a new chat…")
+        if !book.currentChatIsEmpty { book.newSession() }
+        guard await wait(timeout:120,until:{ book.currentChatIsEmpty && book.canStartSession }) else {
+            fail(String(localized:"A new chat couldn’t be started.")); return
+        }
+        status = String(localized:"Pi is working on “\(task.title)”")
+        let prompt = task.prompt + "\n\n(This is a Night Shift task: the person is away, so work it through without asking questions, run the tests if there are any, and finish with a short summary of what you changed and anything they should check.)"
+        guard book.submit(prompt) else { fail(String(localized:"Pi couldn’t take the task.")); return }
+        _ = await wait(timeout:60,until:{ book.busy })
+        let settled = await wait(timeout:5400,until:{ !book.busy || book.dialog != nil })
+        if book.dialog != nil {
+            book.stop()
+            fail(String(localized:"Pi stopped to ask for approval. Night Shift needs Full Access in Settings > Permissions."))
+        } else if !settled {
+            book.stop()
+            _ = await wait(timeout:60,until:{ !book.busy })
+            fail(String(localized:"The task ran for more than 90 minutes, so Night Shift stopped it."))
+        }
+        let session = book.sessionPath
+        let reply = book.lines.last { $0.kind == .assistant }?.text ?? ""
+        let changes = FileChangeSet.load(session:session).reduce(0) { $0 + $1.files.count }
+
+        // Commit the branch and go back, so the next task starts from where the day ended.
+        if let base {
+            _ = try? await book.rpc.run("git add -A && (git diff --cached --quiet || git commit -q -m " + Shell.quote("Night Shift: " + String(task.title.prefix(60))) + ") ; git switch " + Shell.quote(base),
+                                        in:task.folder,environment:["GIT_TERMINAL_PROMPT":"0","GIT_AUTHOR_NAME":"Pi","GIT_AUTHOR_EMAIL":"pi@localhost"],timeout:120)
+        }
+        update(id) { item in
+            item.session = session
+            item.filesChanged = changes
+            item.summary = String(reply.prefix(1200))
+            if item.state == .running { item.state = .done; item.finished = Date() }
+        }
+        if queued.isEmpty { await announce() }
+    }
+
+    private func announce() async {
+        let finished = tasks.filter { $0.finished.map { Date().timeIntervalSince($0) < 86400 } == true }
+        guard !finished.isEmpty else { return }
+        let content = UNMutableNotificationContent()
+        content.title = String(localized:"Night Shift finished")
+        let done = finished.filter { $0.state == .done }.count
+        content.body = done == finished.count
+            ? String(localized:"\(done) tasks are ready to review.")
+            : String(localized:"\(done) of \(finished.count) tasks finished. Open PocketPi to review them.")
+        content.sound = .default
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:"night-shift",content:content,trigger:nil))
+    }
+
+    // MARK: Background
+
+    /// Registered at launch: when iOS wakes PocketPi on power at night, the queue continues.
+    func registerBackgroundTask() {
+        registered = BGTaskScheduler.shared.register(forTaskWithIdentifier:Self.taskID,using:.main) { [weak self] task in
+            MainActor.assumeIsolated {
+                guard let self, self.book != nil, !self.queued.isEmpty else {
+                    task.setTaskCompleted(success:false)
+                    if let self, !self.queued.isEmpty { Task { await self.remindToOpen() } }
+                    return
+                }
+                self.backgroundTask = task
+                task.expirationHandler = { [weak self] in
+                    Task { @MainActor in
+                        self?.book?.stop()
+                        self?.finishBackground(success:false)
+                    }
+                }
+                self.tick()
+            }
+        }
+        schedule()
+    }
+    private func finishBackground(success:Bool) {
+        guard let task = backgroundTask else { return }
+        backgroundTask = nil
+        task.expirationHandler = nil
+        task.setTaskCompleted(success:success)
+        schedule()
+    }
+    /// Asks iOS to wake PocketPi while it's charging, from the start of the next night window.
+    func schedule() {
+        guard registered else { return }
+        guard enabled, !queued.isEmpty else { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:Self.taskID); return }
+        let request = BGProcessingTaskRequest(identifier:Self.taskID)
+        request.requiresExternalPower = true
+        request.requiresNetworkConnectivity = true
+        let calendar = Calendar.current
+        let tonight = calendar.nextDate(after:Date(),matching:DateComponents(hour:startHour,minute:0),matchingPolicy:.nextTime) ?? Date()
+        request.earliestBeginDate = inWindow ? Date() : tonight
+        try? BGTaskScheduler.shared.submit(request)
+    }
+    private func remindToOpen() async {
+        let content = UNMutableNotificationContent()
+        content.title = String(localized:"Night Shift is waiting")
+        content.body = String(localized:"Open PocketPi while it charges to run your queued tasks.")
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:"night-shift-waiting",content:content,trigger:nil))
+    }
+}
+
+/// The Night Shift screen: the queue, when it runs, and the morning's reports.
+struct NightShiftView: View {
+    @Bindable var book: Notebook
+    var openSourceControl: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
+    @State private var shift = NightShift.shared
+    @State private var draft = ""
+    @FocusState private var writing: Bool
+    private var folderName: String { book.folders.first { $0.id == book.currentFolder }?.name ?? String(localized:"PocketPi Files") }
+
+    var body: some View {
+        List {
+            Section {
+                TextField("What should Pi do tonight?",text:$draft,axis:.vertical).lineLimit(2...8).focused($writing)
+                    .accessibilityIdentifier("night-task")
+                Button("Add to Night Shift",systemImage:"moon.zzz") {
+                    shift.add(draft,folder:book.currentFolder,folderName:folderName); draft = ""; writing = false
+                }.disabled(draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            } header: { Text("New Task") } footer: { Text("Runs in \(folderName), in a new chat. In a Git repository with no uncommitted changes, each task gets its own branch.") }
+
+            if !shift.queued.isEmpty {
+                Section("Queued") {
+                    ForEach(shift.queued) { task in
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(verbatim:task.title).lineLimit(2)
+                            Text(verbatim:task.folderName).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .onDelete { offsets in
+                        let ids = offsets.map { shift.queued[$0].id }
+                        for id in ids { shift.remove(id) }
+                    }
+                    .onMove { shift.moveQueued(from:$0,to:$1) }
+                    Button("Start Now",systemImage:"play.fill") { shift.startNow() }
+                        .disabled(shift.current != nil || !book.ready)
+                }
+            }
+
+            Section {
+                Toggle("Run at Night While Charging",isOn:$shift.enabled)
+                if shift.enabled {
+                    Picker("From",selection:$shift.startHour) { ForEach(0..<24,id:\.self) { Text(hour($0)).tag($0) } }
+                    Picker("Until",selection:$shift.endHour) { ForEach(0..<24,id:\.self) { Text(hour($0)).tag($0) } }
+                }
+            } footer: {
+                Text("PocketPi has to be running: leave it open on the charger, or allow it to keep running in the background (Settings > Background Activity). Pi works without asking, so Night Shift needs Full Access in Settings > Permissions.")
+            }
+            .onChange(of:shift.enabled) { _,on in if on { Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound]) } } }
+
+            if let running = shift.tasks.first(where:{ $0.id == shift.current }) {
+                Section("Running") {
+                    HStack(spacing:PocketSpacing.small) {
+                        ProgressView()
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(verbatim:running.title).lineLimit(2)
+                            if let status = shift.status { Text(verbatim:status).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+            }
+
+            if !shift.reports.filter({ $0.id != shift.current }).isEmpty {
+                Section {
+                    ForEach(shift.reports.filter { $0.id != shift.current }) { task in report(task) }
+                } header: {
+                    HStack { Text("Results"); Spacer(); Button("Clear") { shift.clearReports() }.font(.footnote) }
+                }
+            }
+        }
+        .navigationTitle("Night Shift").navigationBarTitleDisplayMode(.inline)
+        .toolbar { if !shift.queued.isEmpty { EditButton() } }
+    }
+
+    private func hour(_ value:Int) -> String {
+        Calendar.current.date(bySettingHour:value,minute:0,second:0,of:Date())?.formatted(date:.omitted,time:.shortened) ?? "\(value):00"
+    }
+
+    private func report(_ task:NightTask) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            HStack(alignment:.firstTextBaseline) {
+                Image(systemName:task.state == .done ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(task.state == .done ? Color.green : Color.orange)
+                Text(verbatim:task.title).font(.headline).lineLimit(2)
+            }
+            Text(verbatim:[task.folderName,task.finished?.formatted(date:.abbreviated,time:.shortened),
+                           task.filesChanged > 0 ? String(localized:"\(task.filesChanged) file changes") : nil,
+                           task.branch].compactMap { $0 }.joined(separator:" · "))
+                .font(.caption).foregroundStyle(.secondary)
+            if let problem = task.problem { Text(verbatim:problem).font(.footnote).foregroundStyle(.orange) }
+            if !task.summary.isEmpty { Text(verbatim:task.summary).font(.footnote).lineLimit(6) }
+            HStack {
+                if let session = task.session, task.folder == book.currentFolder,
+                   let row = book.sessions.first(where:{ $0.id == session }) {
+                    Button("Open Chat") { book.openSession(row); dismiss() }.buttonStyle(.bordered)
+                }
+                if task.branch != nil, let openSourceControl { Button("Review Branch") { openSourceControl() }.buttonStyle(.bordered) }
+                if task.state != .done { Button("Try Again") { shift.requeue(task.id) }.buttonStyle(.bordered) }
+            }.font(.footnote)
+        }
+        .padding(.vertical,4)
+        .swipeActions { Button("Delete",systemImage:"trash") { shift.remove(task.id) }.tint(.red) }
+    }
+}

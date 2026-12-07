@@ -6,6 +6,7 @@ struct PocketPiApp: App {
     init() {
         _ = BackgroundActivity.shared
         WorkstationBackups.shared.registerBackgroundDelivery()
+        NightShift.shared.registerBackgroundTask()
         #if DEBUG && targetEnvironment(simulator)
         FileHandle.standardError.write(Data("PocketPi entered SwiftUI\n".utf8))
         #endif
