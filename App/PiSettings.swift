@@ -7,6 +7,7 @@ struct PiSettingsView: View {
     @State private var loadError:String?
     @State private var saveError:String?
     @State private var confirmReset = false
+    @State private var welcome = false
     @State private var loaded = false
     @State private var controls = AgentControls()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -81,7 +82,11 @@ struct PiSettingsView: View {
                 } header: { Text("Images") } footer: { Text("Blocking images can prevent the model from seeing photos and tool results. Resizing in Pi also applies to images opened by tools.") }
                  .disabled(!loaded)
                 Section {
+                    NavigationLink("Memory and Persona") { MemorySettings(directory:book.rpc.workspace.state) }
+                    NavigationLink("Device Bridge") { DeviceBridgeSettings() }
+                    NavigationLink("Backup and Restore") { BackupSettings() }
                     NavigationLink("Storage") { StorageSettings(workspace:book.rpc.workspace,mayClearHistory:{ !book.busy && !book.changingSession }) }
+                    Button("Setup Guide") { welcome = true }
                     NavigationLink("About PocketPi") { PocketAbout() }
                 }
                 if book.settingsNeedRestart {
@@ -96,6 +101,7 @@ struct PiSettingsView: View {
              .alert("Couldn’t save settings",isPresented:Binding(get:{ saveError != nil },set:{ if !$0 { saveError = nil } })) {
                  Button("OK",role:.cancel) {}
              } message: { Text(saveError ?? "") }
+             .sheet(isPresented:$welcome) { WelcomeSetup(book:book) { welcome = false } }
              .onAppear { if !loaded { load() } }
         }.onAppear { book.beginSettings() }.onDisappear { book.finishSettings(); book.applyProviderChanges() }
     }

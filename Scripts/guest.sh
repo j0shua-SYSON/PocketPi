@@ -36,13 +36,33 @@ npm ci --prefix work/browser-build --ignore-scripts --no-audit --no-fund
 "$bun" build work/browser-build/server.mjs --target=bun --format=esm --outfile=work/guest/opt/pi/browser/server.mjs
 cp Browser/{pi,commands,checkpoints}.mjs work/guest/opt/pi/browser/
 cp AppSupport/login.mjs work/guest/opt/pi/browser/
+if [[ ! -d work/pi-memory/.git ]]; then
+  git init -q work/pi-memory
+  git -C work/pi-memory fetch -q --depth 1 https://github.com/josephkern/pi-memory.git "$memory_revision"
+  git -C work/pi-memory checkout -q --detach FETCH_HEAD
+fi
+[[ $(git -C work/pi-memory rev-parse HEAD) == "$memory_revision" ]]
+mkdir -p work/memory-build
+cp work/pi-memory/src/*.ts work/memory-build/
+python3 - <<'PY'
+from pathlib import Path
+p = Path("work/memory-build/storage.ts")
+source = p.read_text()
+old = 'return join(homedir(), ".pi", "agent", "memory");'
+assert source.count(old) == 1
+p.write_text(source.replace(old, 'return join(process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent"), "memory");'))
+PY
+"$bun" build work/memory-build/index.ts --target=node --format=esm --outfile=work/guest/opt/pi/browser/pi-memory.mjs
+cp Browser/memory.mjs work/guest/opt/pi/browser/
+cp work/pi-memory/LICENSE work/resources/PiMemory-LICENSE.txt
+node Scripts/test-memory.mjs
 node Scripts/test-checkpoints.mjs
 node Scripts/test-permissions.mjs
 node Scripts/test-login.mjs
 "$bun" Scripts/test-login.mjs
 "$bun" Scripts/test-packages.mjs
 mkdir -p work/NativeTools
-cp work/guest/opt/pi/browser/{pi,commands,checkpoints,server,login}.mjs work/NativeTools/
+cp work/guest/opt/pi/browser/{pi,commands,checkpoints,server,login,pi-memory,memory}.mjs work/NativeTools/
 node Scripts/test-browser.mjs "$bun"
 cp work/pi/LICENSE work/guest/opt/pi/Pi-LICENSE.txt
 cp work/pi/LICENSE work/resources/Pi-LICENSE.txt

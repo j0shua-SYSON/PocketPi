@@ -7,7 +7,7 @@ xcodebuild -quiet -project PocketPi.xcodeproj -scheme PocketPi -configuration Re
 mkdir -p work/package/Payload
 ditto work/device/Build/Products/Release-iphoneos/PocketPi.app work/package/Payload/PocketPi.app
 python3 - <<'PY'
-import os,plistlib
+import filecmp,os,plistlib
 from pathlib import Path
 app = Path("work/package/Payload/PocketPi.app")
 with (app / "Info.plist").open("rb") as stream:
@@ -25,7 +25,26 @@ for key in ["CFBundleIcons", "CFBundleIcons~ipad"]:
 assert (app / "Assets.car").stat().st_size > 0
 assert (app / "root.tar.gz").is_file()
 assert (app / "SwiftTerm-LICENSE.txt").is_file()
+assert (app / "PiMemory-LICENSE.txt").stat().st_size > 0
+# Upgraded installations receive the bundled extensions from this read-only mount.
+for name in ("pi.mjs", "commands.mjs", "checkpoints.mjs", "server.mjs", "login.mjs", "memory.mjs", "pi-memory.mjs"):
+    expected = Path("work/NativeTools") / name
+    bundled = app / "NativeTools" / name
+    assert bundled.is_file() and filecmp.cmp(expected, bundled, shallow=False), name
+executable = (app / info["CFBundleExecutable"]).read_bytes()
+assert b"-e /opt/pi/browser/memory.mjs" in executable
 PY
+PI_CODING_AGENT_DIR="$PWD/work/tmp/ipa-extension-check" node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import register from "./work/package/Payload/PocketPi.app/NativeTools/pi.mjs";
+import memory from "./work/package/Payload/PocketPi.app/NativeTools/memory.mjs";
+const tools = new Map(), hooks = new Map(), commands = new Set();
+register({registerTool:tool=>tools.set(tool.name,tool), on:(event,fn)=>hooks.set(event,fn)});
+assert(tools.get("ios_device").parameters.properties.action.enum.includes("write"));
+assert.match(hooks.get("before_agent_start")({systemPrompt:"Pi"}).systemPrompt, /\.pocketpi\/canvas\/index\.html/);
+memory({registerFlag(){}, registerCommand:name=>commands.add(name), on(){}});
+assert(commands.has("memory"));
+JS
 (cd work/package && /usr/bin/zip -qry ../PocketPi-unsigned.ipa Payload)
 unzip -tq work/PocketPi-unsigned.ipa
 unzip -Z1 work/PocketPi-unsigned.ipa | grep -Fx Payload/PocketPi.app/root.tar.gz

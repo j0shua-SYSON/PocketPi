@@ -30,6 +30,7 @@ try {
     assert.deepEqual(JSON.parse((await call).content[0].text),result);
   }
   await check("browser",{action:"snapshot"},{title:"WebKit fixture"});
+  await check("ios_device",{action:"roots"},{folders:[{id:"workspace",name:"PocketPi"}]});
   await check("web_search",{query:"Pi tools",count:2},{results:[{title:"Search fixture",url:"https://example.org/"}]});
   console.log("PASS: MCP initialized and completed separate browser and web search calls.");
 } finally { await client.close(); }

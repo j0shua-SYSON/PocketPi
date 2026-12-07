@@ -3,20 +3,23 @@ import WebKit
 
 struct InstructionsEditor:View {
     let directory:URL
+    var filename = "AGENTS.md"
+    var heading = "Instructions"
+    var hint = "Pi reads these instructions when it starts a chat in this workspace."
     @Environment(\.dismiss) private var dismiss
     @State private var original:String?
     @State private var text = ""
     @State private var issue:String?
-    private var file:URL { directory.appendingPathComponent("AGENTS.md") }
+    private var file:URL { directory.appendingPathComponent(filename) }
     var body:some View {
         Form {
             Section {
                 TextEditor(text:$text).font(.body.monospaced()).frame(minHeight:220)
                     .autocorrectionDisabled().textInputAutocapitalization(.never).accessibilityLabel("Instructions")
-            } footer: { Text("Pi reads these instructions when it starts a chat in this workspace.") }
+            } footer: { Text(hint) }
             if let issue { IssueLabel(issue) }
         }
-        .navigationTitle("Instructions")
+        .navigationTitle(heading)
         .task {
             do {
                 text = FileManager.default.fileExists(atPath:file.path) ? try String(contentsOf:file,encoding:.utf8) : ""
@@ -28,6 +31,8 @@ struct InstructionsEditor:View {
                 do {
                     let current = FileManager.default.fileExists(atPath:file.path) ? try String(contentsOf:file,encoding:.utf8) : ""
                     guard current == original else { throw PocketError(String(localized:"This file changed in another editor. Reopen it before saving.")) }
+                    if filename == "SOUL.md", text.utf8.count > 16384 { throw PocketError("Keep the persona under 16 KiB.") }
+                    try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
                     try Data(text.utf8).write(to:file,options:.atomic)
                     original = text
                     dismiss()
@@ -113,7 +118,7 @@ struct PocketAbout:View {
                 Link("Report an issue",destination:URL(string:"https://github.com/j0shua-SYSON/PocketPi/issues")!)
             }
             Section("Acknowledgements") {
-                ForEach(["GPL-3.0","Ego-LICENSE","SwiftTerm-LICENSE","Pi-LICENSE"],id:\.self) { name in
+                ForEach(["GPL-3.0","Ego-LICENSE","SwiftTerm-LICENSE","Pi-LICENSE","PiMemory-LICENSE"],id:\.self) { name in
                     if let file = Bundle.main.url(forResource:name,withExtension:"txt") {
                         NavigationLink(name) { ScrollView { Text(verbatim:(try? String(contentsOf:file,encoding:.utf8)) ?? "").padding().textSelection(.enabled) } }
                     }

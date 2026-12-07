@@ -55,6 +55,17 @@ struct Dialog: Identifiable {
 @MainActor @Observable
 final class Notebook {
     var lines = [Line]()
+    var canvasDirectory: URL? {
+        let root: URL?
+        if let currentFolder { root = folders.first { $0.id == currentFolder }?.resolvedURL }
+        else { root = rpc.workspace.documents }
+        return root?.appendingPathComponent(".pocketpi/canvas",isDirectory:true)
+    }
+    func sendCanvasEvent(_ event: CanvasEvent) -> Bool {
+        guard event.session == composerID, event.folder == currentFolder else { return false }
+        let text = event.isPrompt ? event.payload : "Canvas event " + event.name + "\n" + event.payload
+        return submit(text)
+    }
     private(set) var history = ConversationHistory()
     var transcriptIdentity = UUID()
     var models = [ModelChoice]()
@@ -144,7 +155,7 @@ final class Notebook {
         if busy && !oldValue { workStart = lines.count }
         background.set("turn",active:busy)
     } }
-    let background = BackgroundActivity()
+    let background = BackgroundActivity.shared
     let stream = ReplyStream()
     private var userEntryIDs:[String:[String]] = [:]
     private(set) var fileChanges: [FileChangeSet] = []
@@ -346,6 +357,7 @@ final class Notebook {
                 self?.folders.first(where:{ $0.id == self?.currentFolder })?.resolvedURL ?? Workspace().documents
             }
         }
+        browser.deviceFolders = { [weak self] in self?.folders ?? [] }
         do { try browser.start() } catch { problem = error.localizedDescription }
         rpc.folderList = { [weak self] rows, id in DispatchQueue.main.async {
             guard let self else { return }
@@ -958,7 +970,9 @@ final class Notebook {
                 else { pending[i].queue = nil }
             }
         case "tool_execution_start","tool_execution_update","tool_execution_end":
-            if type == "tool_execution_start" { background.progress("Using " + (item["toolName"] as? String ?? "a tool")) }
+            if type != "tool_execution_update", let id = item["toolCallId"] as? String {
+                background.tool(item["toolName"] as? String ?? "tool",id:id,args:item["args"] as? [String:Any] ?? [:],ended:type == "tool_execution_end",failed:item["isError"] as? Bool ?? false)
+            }
             if type == "tool_execution_start", let id = item["toolCallId"] as? String,let name = item["toolName"] as? String,
                !lines.suffix(4).contains(where:{ $0.steps.contains { $0.id == id } }) {
                 Line.appendStep(ToolCall(id:id,name:name,arguments:item["args"] as? [String:Any] ?? [:]),to:&lines)
@@ -970,16 +984,18 @@ final class Notebook {
                 lines[group].steps[step].progress = message.map { String($0.suffix(500)) }
                 if type == "tool_execution_end" { lines[group].steps[step].failed = item["isError"] as? Bool ?? false }
             }
-        case "compaction_start": turnStatus = "Summarizing earlier messages…"
+        case "compaction_start": turnStatus = "Summarizing earlier messages…"; background.phase("Summarizing the chat",symbol:"text.badge.minus")
         case "compaction_end": turnStatus = nil; send("get_entries")
         case "auto_retry_start","summarization_retry_scheduled":
             if lines.last?.kind == .failure { lines.removeLast() }
             let attempt = item["attempt"] as? Int ?? 1, max = item["maxAttempts"] as? Int ?? 1
+            background.phase("Retrying the connection",symbol:"arrow.clockwise",detail:"Attempt \(attempt) of \(max)")
             turnStatus = "Retrying, attempt \(attempt) of \(max)…"
         case "auto_retry_end": turnStatus = nil
         case "message_update":
             if let event = item["assistantMessageEvent"] as? [String:Any] {
-                if event["type"] as? String == "text_delta" { stream.append(event["delta"] as? String ?? "",index:event["contentIndex"] as? Int) }
+                if event["type"] as? String == "thinking_start" { background.phase("Thinking",symbol:"sparkles") }
+                if event["type"] as? String == "text_delta" { background.phase("Writing the reply",symbol:"text.cursor"); stream.append(event["delta"] as? String ?? "",index:event["contentIndex"] as? Int) }
                 if event["type"] as? String == "thinking_delta" { liveThinking += event["delta"] as? String ?? "" }
             }
         case "entry_appended":
@@ -1008,6 +1024,7 @@ final class Notebook {
         case "extension_ui_request":
             guard let id = item["id"] as? String, let method = item["method"] as? String else { return }
             if ["select","input","confirm","editor"].contains(method) {
+                background.phase("Waiting for your response",symbol:"hand.raised")
                 background.notify("Pi is waiting for your response.")
                 let tag = "pocketpi.approval.v1\n"
                 let message = item["message"] as? String ?? ""

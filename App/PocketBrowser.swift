@@ -192,6 +192,8 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         if editingLocation == nil { addressDraft = nil }
     }
 
+    var deviceFolders: () -> [MountedFolder] = { [] }
+
     func start() throws {
         guard watch == nil else { return }
         let files = FileManager.default
@@ -246,6 +248,8 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                     var reply = try await perform(args,deadline: Date(timeIntervalSince1970:deadline / 1000))
                     if let agentDialog { reply["dialog"] = agentDialog; self.agentDialog = nil }
                     result = reply
+                case "ios_device":
+                    result = ["result":try await DeviceBridge.run(args,folders:deviceFolders())]
                 case "web_search":
                     let page = try await WebSearch.lookup(args["query"] as? String ?? "",limit:args["count"] as? Int ?? 5)
                     result = ["result":page.record]

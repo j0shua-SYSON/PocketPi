@@ -53,3 +53,15 @@ async function nativeCommand(tool,args,signal) {
     await Promise.allSettled([".tmp",".reply"].map(s=>unlink(base+s)));
   }
 }
+
+export const deviceDescription = "Inspect the iOS device and work with text files in PocketPi or an authorized Files folder. List roots to get folder IDs. Update a file with the sha256 from read. Omit sha256 only when creating a new file.";
+export const deviceSchema = {type:"object",properties:{
+  action:{type:"string",enum:["info","roots","list","read","write"]},
+  root:{type:"string"},path:{type:"string",description:"Relative file or directory path"},
+  text:{type:"string",maxLength:65536},sha256:{type:"string",pattern:"^[0-9a-f]{64}$"},
+  after:{type:"string",description:"Cursor from a directory listing"}
+},required:["action"],additionalProperties:false};
+export function deviceCommand(args,signal) {
+  if(!deviceSchema.properties.action.enum.includes(args.action)) throw Error("Unknown iOS device action");
+  return nativeCommand("ios_device",args,signal);
+}

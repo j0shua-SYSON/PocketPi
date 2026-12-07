@@ -136,6 +136,15 @@ export async function startFixture() {
       }
     } else if (JSON.stringify(latest.content).includes("Model identity")) {
       answer = "Serving " + body.model;
+    } else if (JSON.stringify(latest.content).includes("Canvas event canvas-fixture")) {
+      const tools = history.slice(history.findLastIndex(m => m.role === "user")+1).filter(m=>m.role==="tool");
+      if(!tools.length) {
+        assert(JSON.stringify(latest.content).includes("count"));
+        call = {id:"canvas-update",name:"write",args:{path:".pocketpi/canvas/index.html",
+          content:"<!doctype html><meta name='viewport' content='width=device-width'><h1>Live dashboard updated</h1><button onclick='window.pocketpi.prompt(\"Canvas follow-up proof\")'>Ask a follow-up</button>"}};
+      } else { answer = "Updated the live dashboard."; }
+    } else if (JSON.stringify(latest.content).includes("Canvas follow-up proof")) {
+      answer = "Canvas callback reached Pi.";
     } else if (browserTask) {
       assert(body.tools.some(t => t.function.name === "browser"));
       const last = history.findLastIndex(m => m.role === "user");

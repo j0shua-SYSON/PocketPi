@@ -2,6 +2,10 @@
 #define POCKETPI_GUEST_H
 #include <stdint.h>
 void pp_refresh_dns(void);
+int pp_pack(const char *source, const char *output, char *message, int size);
+int pp_unpack(const char *source, const char *stage, char *message, int size);
+int pp_import_checked(const char *source, const char *root, char *message, int size);
+int pp_export(const char *root, const char *archive, char *message, int size);
 int pp_import(const char *archive, const char *destination, char *message, int size);
 int pp_extract_modules(const char *archive, const char *destination, char *message, int size);
 int pp_boot(const char *root, const char *workspace, const char *state, const char *tools, const char *modules, void (*activity_changed)(void));

@@ -264,7 +264,7 @@ struct SettingsProviderRoute:View {
     }
 }
 
-private struct ProviderManagement:View {
+struct ProviderManagement:View {
     var connected:(String) -> Void = { _ in }
     init(book:Notebook,connected:@escaping (String) -> Void = { _ in }) { self.book = book; self.connected = connected }
     @State private var startedEmpty = false
@@ -312,6 +312,16 @@ private struct ProvidersView: View {
                 Button("Import Provider File…",systemImage:"square.and.arrow.down") { importing = true }
                     .disabled(!book.canEditProviders)
             } footer: { Text("Choose a Pi models.json file.") }
+            let missing = (UserDefaults.standard.stringArray(forKey:"restoreProviderIDs") ?? []).filter { id in
+                !book.configuredProviders.contains(id) && book.providers.presets.contains { $0.id == id }
+            }
+            if !missing.isEmpty {
+                Section("Reconnect after restore") {
+                    ForEach(missing,id:\.self) { id in
+                        Button(book.providers.name(id)) { path.append(.preset(id)) }.disabled(!book.canEditProviders)
+                    }
+                }
+            }
             if !book.configuredProviders.isEmpty {
                 Section("Configured") {
                     ForEach(book.configuredProviders,id:\.self) { id in

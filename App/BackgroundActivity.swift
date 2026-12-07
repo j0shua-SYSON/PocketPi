@@ -7,6 +7,7 @@ import UIKit
 
 @MainActor
 final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDelegate {
+    static let shared = BackgroundActivity()
     static let supportsLocation = Bundle.main.object(forInfoDictionaryKey:"PocketPiSideloadBackgroundLocation") as? Bool == true
     @Published private(set) var locationMode = BackgroundLocationMode.saved(in:.standard)
     @Published private(set) var authorization:CLAuthorizationStatus = .notDetermined
@@ -39,6 +40,12 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
     private var live: Activity<TurnActivity>?
     private var steps = 0
     private var subtitle = "Pi is working"
+    private var completedTools = 0, failedTools = 0
+    private var detail: String?
+    private var symbol = "sparkles"
+    private var recent = [String]()
+    private var activeTools = [String:String]()
+    private var endedTools = Set<String>()
     override init() {
         super.init()
         if #available(iOS 26,*) {
@@ -56,30 +63,62 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
                     }
                 }
             }
-        } else {
-            Task { for item in Activity<TurnActivity>.activities { await item.end(nil,dismissalPolicy:.immediate) } }
+        }
+        let stale = Activity<TurnActivity>.activities
+        Task { for item in stale { await item.end(nil,dismissalPolicy:.immediate) } }
+        TurnControl.stop = { [weak self] id in
+            guard let self, self.reasons.contains("turn"), self.live?.attributes.identifier == id else { return }
+            self.onExpire?()
         }
     }
-    func progress(_ status:String) {
-        guard reasons.contains("turn") else { return }
-        steps += 1; subtitle = status
+    func phase(_ title:String, symbol icon:String, detail note:String? = nil) {
+        guard reasons.contains("turn"), subtitle != title || detail != note else { return }
+        subtitle = title; symbol = icon; detail = note
+        publish()
+    }
+    func tool(_ name:String, id:String, args:[String:Any], ended:Bool, failed:Bool) {
+        guard reasons.contains("turn"), !endedTools.contains(id) else { return }
+        let labels:[String:(String,String)] = ["read":("Reading a file","doc.text"),"edit":("Editing a file","pencil"),"write":("Writing a file","doc.badge.plus"),"bash":("Running a command","terminal"),"browser":("Using the browser","safari"),"web_search":("Searching the web","magnifyingglass"),"ios_device":("Accessing device files","iphone")]
+        let (label,icon) = labels[name] ?? ("Using " + String(name.prefix(40)),"wrench.and.screwdriver")
+        if ended {
+            endedTools.insert(id)
+            let title = activeTools.removeValue(forKey:id) ?? label
+            completedTools += 1; if failed { failedTools += 1 }
+            recent = Array(([title + (failed ? " · failed" : " · done")] + recent).prefix(2))
+            subtitle = activeTools.values.sorted().first ?? (failed ? "Reviewing a tool error" : "Reviewing results")
+            detail = nil; symbol = failed ? "exclamationmark.circle" : "checkmark.circle"
+        } else {
+            guard activeTools[id] == nil else { return }
+            activeTools[id] = label; steps += 1
+            subtitle = label; symbol = icon
+            detail = (args["path"] as? String).map { String(($0 as NSString).lastPathComponent.prefix(70)) }
+        }
+        publish()
+    }
+    private var content: TurnActivity.ContentState {
+        .init(status:subtitle,steps:steps,completed:completedTools,failed:failedTools,detail:detail,recent:recent,symbol:symbol)
+    }
+    private func publish() {
         if #available(iOS 26,*), let task = continued as? BGContinuedProcessingTask {
-            task.progress.totalUnitCount = Int64(steps+1); task.progress.completedUnitCount = Int64(steps)
-            task.updateTitle("PocketPi",subtitle:status)
-        } else if let live {
-            let state = TurnActivity.ContentState(status:status,steps:steps)
-            Task { await live.update(ActivityContent(state:state,staleDate:nil)) }
+            task.progress.totalUnitCount = Int64(max(steps+1,2)); task.progress.completedUnitCount = Int64(completedTools)
+            task.updateTitle("PocketPi",subtitle:subtitle + " · \(completedTools) actions finished")
+        }
+        if let live {
+            let state = content
+            Task { await live.update(ActivityContent(state:state,staleDate:Date().addingTimeInterval(180))) }
         }
     }
     private func beginTurn() {
-        steps = 0; subtitle = "Pi is working"
-        if #available(iOS 26,*) {
-            guard registered, foreground else { return }
+        steps = 0; completedTools = 0; failedTools = 0
+        recent = []; activeTools = [:]; endedTools = []
+        subtitle = "Starting Pi"; detail = nil; symbol = "sparkles"
+        if ActivityAuthorizationInfo().areActivitiesEnabled, foreground {
+            live = try? Activity.request(attributes:TurnActivity(started:Date(),identifier:UUID().uuidString),content:ActivityContent(state:content,staleDate:Date().addingTimeInterval(180)))
+        }
+        if #available(iOS 26,*), registered, foreground {
             let request = BGContinuedProcessingTaskRequest(identifier:Self.identifier,title:"PocketPi",subtitle:subtitle)
             request.strategy = .fail
             try? BGTaskScheduler.shared.submit(request)
-        } else if ActivityAuthorizationInfo().areActivitiesEnabled, foreground {
-            live = try? Activity.request(attributes:TurnActivity(started:Date()),content:ActivityContent(state:.init(status:subtitle,steps:0),staleDate:nil))
         }
     }
     private func endTurn() {

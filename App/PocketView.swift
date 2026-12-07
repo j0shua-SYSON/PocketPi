@@ -11,6 +11,14 @@ struct PocketView: View {
     var body: some View {
         ConversationView(book:book)
         .task { book.start() }
+        .task {
+            while !Task.isCancelled {
+                if !book.busy, book.packageOperation == nil, book.canConfigure || book.ready {
+                    await WorkstationBackups.shared.backup()
+                }
+                do { try await Task.sleep(for:.seconds(60)) } catch { return }
+            }
+        }
     }
 }
 
@@ -31,9 +39,9 @@ private struct PiMark: View {
 }
 
 enum Destination: String, CaseIterable {
-    case chat = "Chat", browser = "Browser", terminal = "Terminal", folders = "Folders"
+    case chat = "Chat", browser = "Browser", terminal = "Terminal", folders = "Folders", canvas = "Canvas"
     var title:LocalizedStringResource {
-        switch self { case .chat:"Chat"; case .browser:"Browser"; case .terminal:"Terminal"; case .folders:"Folders" }
+        switch self { case .chat:"Chat"; case .browser:"Browser"; case .terminal:"Terminal"; case .folders:"Folders"; case .canvas:"Canvas" }
     }
 
     var symbol: String {
@@ -42,6 +50,7 @@ enum Destination: String, CaseIterable {
         case .browser: return "globe"
         case .terminal: return "terminal"
         case .folders: return "folder"
+        case .canvas: return "rectangle.on.rectangle"
         }
     }
 }
@@ -447,6 +456,7 @@ private struct ConversationView: View {
                         if destination == .chat { conversation }
                         if destination == .browser { browserScreen }
                         if destination == .terminal { terminal }
+                        if destination == .canvas { canvas }
                         if destination == .folders { FolderView(book:book,terminals:terminals) }
                     }.navigationTitle(destination == .chat ? (book.activeTitle.isEmpty ? activeFolder : book.activeTitle) : String(localized:destination.title))
                      .navigationBarTitleDisplayMode(.inline)
@@ -467,8 +477,15 @@ private struct ConversationView: View {
                         .tabItem { Label("Terminal",systemImage:Destination.terminal.symbol) }.tag(Destination.terminal)
                     NavigationStack { FolderView(book:book,terminals:terminals) }
                         .tabItem { Label("Folders",systemImage:Destination.folders.symbol) }.tag(Destination.folders)
+                    NavigationStack { canvas }
+                        .tabItem { Label("Canvas",systemImage:Destination.canvas.symbol) }.tag(Destination.canvas)
                 }
             }
+        }
+    }
+    private var canvas: some View {
+        LiveCanvas(book:book,visible:destination == .canvas) {
+            destination = .chat; compactChatOpen = true; column = .detail
         }
     }
     private var browserScreen: some View {

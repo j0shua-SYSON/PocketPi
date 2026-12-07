@@ -83,6 +83,12 @@ PY
 echo '{"fixture":{"type":"api_key","key":"test-only"},"google":{"type":"api_key","key":"fixture-catalog-only"},"cloudflare-workers-ai":{"type":"api_key","key":"fixture-only","env":{"CLOUDFLARE_ACCOUNT_ID":"fixture-account"}}}' > "$state/auth.json"
 echo '{"defaultProvider":"fixture","defaultModel":"offline-test"}' > "$state/settings.json"
 cp Scripts/trace-start.mjs "$state/trace.mjs"
+mkdir -p "$data/Documents/.pocketpi/canvas"
+cat > "$data/Documents/.pocketpi/canvas/index.html" <<'HTML'
+<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>
+<h1>Canvas before update</h1><button onclick='window.pocketpi.emit("canvas-fixture",{count:2})'>Update dashboard</button>
+</body></html>
+HTML
 launch=$(xcrun simctl launch --stderr="$log" "$device" "$bundle")
 pid=$(echo "$launch" | awk '/: [0-9]+$/ {print $NF}' | tail -1)
 echo "Simulator $device launched $bundle as $pid"

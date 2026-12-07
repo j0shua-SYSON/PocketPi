@@ -1,0 +1,78 @@
+--- a/tools/fakefs.c
++++ b/tools/fakefs.c
+@@ -24,7 +24,8 @@
+     err_out->line = __LINE__; \
+     err_out->type = _type; \
+     err_out->code = _code; \
+-    err_out->message = strdup(_message); \
++    const char *detail = (_message); \
++    err_out->message = strdup(detail ? detail : "Filesystem archive error"); \
+     return false; \
+ } while (0)
+ #define ARCHIVE_ERR(archive) FILL_ERR(ERR_ARCHIVE, archive_errno(archive), archive_error_string(archive))
+@@ -45,6 +46,7 @@
+ // I hate this code
+ static bool path_normalize(const char *path, char *out) {
+ #define ends_path(c) (c == '\0' || c == '/')
++    if (!path || strlen(path) >= MAX_PATH - 1) return false;
+     // normalized format:
+     // ( '/' path-component ) *
+     while (path[0] != '\0') {
+@@ -170,7 +172,7 @@
+             case AE_IFBLK:
+             case AE_IFCHR:
+             case AE_IFSOCK:
+-                fd = openat(root_fd, fix_path(entry_path), O_WRONLY | O_CREAT | O_TRUNC, 0666);
++                fd = openat(root_fd, fix_path(entry_path), O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK, 0666);
+                 if (fd < 0) {
+                     if (errno == EISDIR) continue; // assuming it's case insensitivity
+                     POSIX_ERR();
+@@ -321,12 +323,12 @@
+         struct stat real_stat;
+         if (fstatat(root_fd, path, &real_stat, 0) < 0) {
+             if (errno == ENOENT) {
+-                printf("skipping %s\n", path);
+-                goto skip;
++                POSIX_ERR();
+             }
+             POSIX_ERR();
+         }
+         archive_entry_set_size(entry, real_stat.st_size);
++        if (S_ISREG(stat.mode)) archive_entry_set_nlink(entry, real_stat.st_nlink);
+ #if __APPLE__
+ #define TIMESPEC(x) st_##x##timespec
+ #elif __linux__
+@@ -351,12 +353,10 @@
+ 
+         struct archive_entry *sparse;
+         archive_entry_linkify(linkresolver, &entry, &sparse);
+-        if (entry != NULL)
+-            archive_write_header(archive, entry);
+-        if (sparse != NULL)
+-            archive_write_header(archive, sparse);
+-
+-        if (S_ISREG(stat.mode) && archive_entry_size(entry) != 0) {
++        if (entry && archive_write_header(archive, entry) != ARCHIVE_OK) ARCHIVE_ERR(archive);
++        if (sparse && archive_write_header(archive, sparse) != ARCHIVE_OK) ARCHIVE_ERR(archive);
++
++        if (entry && S_ISREG(stat.mode) && archive_entry_size(entry) != 0) {
+             char buf[8192];
+             ssize_t len;
+             while ((len = read(fd, buf, sizeof(buf))) > 0) {
+@@ -364,7 +364,7 @@
+                 if (written < 0)
+                     ARCHIVE_ERR(archive);
+                 if (written != len)
+-                    printf("uh oh\n");
++                    FILL_ERR(ERR_ARCHIVE, EIO, "Incomplete archive write");
+             }
+             if (len < 0)
+                 POSIX_ERR();
+@@ -372,7 +372,6 @@
+         if (fd != -1)
+             close(fd);
+ 
+-    skip:
+         paths_done++;
+         free(path);
+         archive_entry_free(entry);

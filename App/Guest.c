@@ -75,6 +75,14 @@ int pp_import(const char *archive, const char *destination, char *message, int s
     return -1;
 }
 
+int pp_export(const char *root, const char *archive, char *message, int size) {
+    struct fakefsify_error error = {0};
+    if (fakefs_export(root, archive, &error, (struct progress){0})) return 0;
+    snprintf(message, size, "%s", error.message ? error.message : "Linux export failed");
+    free(error.message);
+    return -1;
+}
+
 static void configure_dns(void) {
     struct __res_state resolver = {0};
     if (res_ninit(&resolver) != 0) return;
@@ -185,7 +193,7 @@ static int start_process(int input, int output, int error, const char *cwd, enum
     for (int i=0; i<3 && !err; i++) err = install_pipe(descriptors[i], i);
     static const char argv[] = "sh\0-c\0cd \"$1\" && shift && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs "
         "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
-        "-e /opt/pi/browser/pi.mjs --session-dir /state/sessions \"$@\"\0pocketpi\0";
+        "-e /opt/pi/browser/pi.mjs -e /opt/pi/browser/memory.mjs --session-dir /state/sessions \"$@\"\0pocketpi\0";
     static const char env[] = "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0HOME=/root\0"
         "PI_CODING_AGENT_DIR=/state\0PI_OFFLINE=1\0DO_NOT_TRACK=1\0TMPDIR=/tmp\0"
         "BUN_JSC_useJIT=0\0BUN_JSC_numberOfGCMarkers=1\0BUN_JSC_useConcurrentGC=0\0"
@@ -195,7 +203,7 @@ static int start_process(int input, int output, int error, const char *cwd, enum
     if (getenv("POCKETPI_TRACE_START")) {
         arguments = "sh\0-c\0cd \"$1\" && shift && exec /usr/local/bin/bun --preload /state/trace.mjs --preload /opt/pi/stdio.mjs "
             "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
-            "-e /opt/pi/browser/pi.mjs --session-dir /state/sessions \"$@\" "
+            "-e /opt/pi/browser/pi.mjs -e /opt/pi/browser/memory.mjs --session-dir /state/sessions \"$@\" "
             "2>/state/guest-stderr.log\0pocketpi\0";
     }
 #endif

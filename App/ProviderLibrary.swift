@@ -64,8 +64,8 @@ final class ProviderLibrary {
         if isCredential {
             // Pi refreshes OAuth tokens itself. Mirror its latest complete atomic write.
             let bytes = try JSONSerialization.data(withJSONObject:object,options:[.sortedKeys])
+            try protect(url)
             if try DeviceSecret.get(Self.credentialAccount) != bytes {
-                try protect(url)
                 try DeviceSecret.set(bytes,account:Self.credentialAccount)
             }
         }

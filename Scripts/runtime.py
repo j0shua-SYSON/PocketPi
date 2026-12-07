@@ -5,10 +5,11 @@ root = Path("work/runtime")
 if not root.exists():
     subprocess.run(["git", "clone", "--quiet", "--local", "work/linuxkit", str(root)], check=True)
 subprocess.run(["git", "-C", str(root), "submodule", "update", "--init", "--depth", "1", "deps/libarchive"], check=True)
-patch = str(Path("AppSupport/linuxkit-pty-limit.patch").resolve())
 apply = ["git", "-C", str(root), "apply"]
-if subprocess.run([*apply, "--reverse", "--check", patch], capture_output=True).returncode:
-    subprocess.run([*apply, patch], check=True)
+for name in ["linuxkit-pty-limit.patch", "linuxkit-archive.patch"]:
+    patch = str((Path("AppSupport") / name).resolve())
+    if subprocess.run([*apply, "--reverse", "--check", patch], capture_output=True).returncode:
+        subprocess.run([*apply, patch], check=True)
 vdso = Path("work/libvdso.so.elf").resolve()
 if vdso.read_bytes()[:4] != b"\x7fELF":
     raise ValueError("Missing guest VDSO")

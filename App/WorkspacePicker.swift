@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 import QuickLook
 
 enum WorkspaceSelectionKind {
-    case attachment, folder, models, browse, reconnect
+    case attachment, folder, models, browse, reconnect, archive
 
     var title: String {
         switch self {
@@ -12,6 +12,7 @@ enum WorkspaceSelectionKind {
         case .reconnect: "Reconnect Folder"
         case .browse: "Files"
         case .models: "Import Provider File"
+        case .archive: "Choose Backup Archive"
         }
     }
     var selectsFolder:Bool { self == .folder || self == .reconnect }
@@ -20,6 +21,7 @@ enum WorkspaceSelectionKind {
         case .attachment,.browse: .item
         case .folder,.reconnect: .folder
         case .models: .json
+        case .archive: .data
         }
     }
 }

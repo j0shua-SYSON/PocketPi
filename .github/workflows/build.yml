@@ -11,6 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 -B Scripts/test_signing.py
+      - run: python3 -B Scripts/test-transfer.py
       - run: bash Scripts/vdso.sh
       - uses: actions/setup-node@v6
         with:
@@ -27,6 +28,7 @@ jobs:
             work/resources/ProviderPresets.json
             work/resources/Ego-LICENSE.txt
             work/resources/Pi-LICENSE.txt
+            work/resources/PiMemory-LICENSE.txt
             work/NativeTools/
           retention-days: 1
   ios:

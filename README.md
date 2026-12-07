@@ -32,6 +32,14 @@ In sideloaded builds, **Settings → Background Activity → Background Location
 
 To bring content into a chat, choose **PocketPi** from another app’s Share menu. PocketPi adds the shared text, image or file to a draft when you next open it.
 
+## Your workstation
+
+- **Canvas** previews interactive HTML, CSS and JavaScript from the active folder’s `.pocketpi/canvas/index.html`. Ask Pi to build a dashboard or form. The canvas reloads when its files change. Inspect its source, open it full screen or send an interaction back to chat.
+- **Settings → Memory and Persona** lets you edit shared memory and `SOUL.md`. Pi uses the enabled files when you send a message. Project memory follows Pi’s project trust setting. [Bundled pi-memory extension](https://github.com/josephkern/pi-memory/tree/312627ffc5a47de690b3066276009e7d651f8729)
+- **Settings → Device Bridge** controls Pi’s native iOS device and file tool. Choose read-only or read/write access to PocketPi Files and folders you’ve connected.
+- **Settings → Backup and Restore** can save workstation snapshots to a folder you choose in iCloud Drive. Select a snapshot on another device to restore projects, chats, drafts, memory and configuration. A manual full-system `.tar.gz` also restores installed Linux software. Reconnect external folders and provider credentials on the destination. Project files and Linux home directories can contain secrets.
+- **Settings → Setup Guide** reopens the welcome screen, provider sign-in and customization.
+
 ## Build and source
 
 Terminal uses SwiftTerm’s native iOS view and an ios-linuxkit pseudo-terminal. PocketPi keeps one shell for each working folder. Switching tabs preserves your shell, command history and scrollback. [SwiftTerm 1.99.5](https://github.com/migueldeicaza/SwiftTerm/tree/ec2cb009ad72ff56ef7046c5977278ea674f4f85)
