@@ -58,19 +58,32 @@ struct CommandPalette: View {
         let items: [PaletteEntry]
         var id: Int { kind.rawValue }
     }
+    private struct Scored {
+        let entry: PaletteEntry
+        let score: Int
+    }
+    /// Better matches first; equal matches alphabetically.
+    private static func ordered(_ a:Scored,_ b:Scored) -> Bool {
+        if a.score != b.score { return a.score < b.score }
+        return a.entry.title.localizedStandardCompare(b.entry.title) == .orderedAscending
+    }
+    private func shelf(_ kind:PaletteEntry.Kind,_ text:String) -> Shelf? {
+        let group:[PaletteEntry] = entries.filter { $0.kind == kind }
+        if text.isEmpty {
+            let shown:[PaletteEntry] = Array(group.prefix(kind.initialLimit))
+            return shown.isEmpty ? nil : Shelf(kind:kind,items:shown)
+        }
+        var scored:[Scored] = []
+        for entry in group {
+            if let score = entry.rank(text) { scored.append(Scored(entry:entry,score:score)) }
+        }
+        scored.sort(by:Self.ordered)
+        let items:[PaletteEntry] = scored.prefix(20).map { $0.entry }
+        return items.isEmpty ? nil : Shelf(kind:kind,items:items)
+    }
     private var sections: [Shelf] {
         let text = query.trimmingCharacters(in:.whitespacesAndNewlines)
-        return PaletteEntry.Kind.allCases.compactMap { kind -> Shelf? in
-            let group = entries.filter { $0.kind == kind }
-            if text.isEmpty {
-                let shown = Array(group.prefix(kind.initialLimit))
-                return shown.isEmpty ? nil : Shelf(kind:kind,items:shown)
-            }
-            let ranked = group.compactMap { entry in entry.rank(text).map { (entry,$0) } }
-                .sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0.title.localizedStandardCompare($1.0.title) == .orderedAscending }
-                .prefix(20).map(\.0)
-            return ranked.isEmpty ? nil : Shelf(kind:kind,items:Array(ranked))
-        }
+        return PaletteEntry.Kind.allCases.compactMap { shelf($0,text) }
     }
     private var best: PaletteEntry? { sections.first?.items.first }
 
