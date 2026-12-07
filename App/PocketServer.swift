@@ -173,8 +173,7 @@ import Darwin
 
     private func respond(_ connection:NWConnection,status:String = "200 OK",type:String = "text/html; charset=utf-8",
                          body:Data,headers:[String:String] = [:]) {
-        var head = "HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\nContent-Length: " + String(body.count)
-            + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n"
+        var head = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n"
         for (name,value) in headers { head += name + ": " + value + "\r\n" }
         connection.send(content:Data((head + "\r\n").utf8) + body,completion:.contentProcessed { _ in connection.cancel() })
     }

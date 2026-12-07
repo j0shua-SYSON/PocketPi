@@ -163,6 +163,7 @@ private struct ConversationView: View {
     @State private var writing = false
     @State private var focusNextComposer = false
     @State private var showPalette = false
+    @State private var showParallel = false
     @State private var rewindTarget: Line?
     @State private var rewindFiles: Int?
     private enum ToolSheet: String, Identifiable { case sourceControl, secrets, usage, nightShift, pocketServer; var id: String { rawValue } }
@@ -282,6 +283,7 @@ private struct ConversationView: View {
             ProviderManagement(book:book) { _ in showProviders = false }
         }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
+        .sheet(isPresented:$showParallel,onDismiss:restoreFocus) { ParallelView(book:book,prompt:draft) }
         .sheet(item:$toolSheet) { sheet in
             NavigationStack {
                 Group {
@@ -493,6 +495,7 @@ private struct ConversationView: View {
         items.append(PaletteEntry(id:"providers",kind:.action,title:String(localized:"Manage Providers"),symbol:"key",keywords:"api key sign in account") { showProviders = true })
         items.append(PaletteEntry(id:"packages",kind:.action,title:String(localized:"Packages"),symbol:"shippingbox",keywords:"install extensions skills gallery") { showPackages = true })
         items.append(PaletteEntry(id:"source-control",kind:.action,title:String(localized:"Source Control"),symbol:"arrow.triangle.branch",keywords:"git commit push pull branch diff") { toolSheet = .sourceControl })
+        items.append(PaletteEntry(id:"parallel",kind:.action,title:String(localized:"Try in Parallel"),symbol:"square.split.2x1",keywords:"compare models attempts best of worktree") { showParallel = true })
         items.append(PaletteEntry(id:"pocket-server",kind:.action,title:String(localized:"Pocket Server"),symbol:"wifi",keywords:"ssh network browser laptop share remote web") { toolSheet = .pocketServer })
         items.append(PaletteEntry(id:"night-shift",kind:.action,title:String(localized:"Night Shift"),symbol:"moon.zzz",keywords:"overnight queue tasks schedule background") { toolSheet = .nightShift })
         items.append(PaletteEntry(id:"usage",kind:.action,title:String(localized:"Usage and Cost"),symbol:"chart.bar",keywords:"tokens spend money billing") { toolSheet = .usage })
@@ -1330,6 +1333,7 @@ private struct ConversationView: View {
                 if webSearchEnabled { Button("Search the Web",systemImage:"globe") { rememberFocus(); searchPanel = true; commandPresentation = pickerStyle } }
                 else if !SearchConfiguration.chosen { Button("Set Up Web Search…",systemImage:"globe") { searchSetup = true } }
                 Button("Skills and Commands",systemImage:"command") { rememberFocus(); searchPanel = false; commandPresentation = pickerStyle }
+                Button("Try in Parallel…",systemImage:"square.split.2x1") { rememberFocus(); showParallel = true }
             }
         } label: {
             Image(systemName:"plus").font(.body.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.accessibility2)
