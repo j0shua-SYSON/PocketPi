@@ -36,7 +36,8 @@ final class ProviderAccessibilityTests: XCTestCase {
         let enabled = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true"),object:add)
         XCTAssertEqual(XCTWaiter.wait(for:[enabled],timeout:160),.completed)
         add.tap()
-        let field = app.searchFields.firstMatch
+        // The Models sheet underneath has its own search field, so ask for this screen's by name.
+        let field = app.searchFields["Search providers"].firstMatch
         if !field.isHittable {
             let search = app.buttons["Search"].firstMatch
             if search.isHittable { search.tap() }

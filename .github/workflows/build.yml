@@ -50,7 +50,8 @@ jobs:
       group: pocketpi-${{ github.sha }}-${{ matrix.family }}
       cancel-in-progress: false
     runs-on: macos-15
-    timeout-minutes: 75
+    # Builds take about 40 minutes and the UI suite about 30; retried tests need headroom on slower runners.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
@@ -102,10 +103,12 @@ jobs:
           name: ${{ matrix.family }}-screenshots
           path: work/${{ matrix.family }}-screenshots/
           if-no-files-found: ignore
-      - if: failure()
+      # UI test failures don't fail the step, so collect diagnostics whenever there are any.
+      - if: always() && !cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.family }}-diagnostics
+          if-no-files-found: ignore
           path: |
             work/*.xcresult
             work/*-failure.png
