@@ -28,7 +28,7 @@ If **Open** stalls in Files, copy the folder in the Files app. In PocketPi, choo
 
 Open **Settings** from the chat menu or sidebar to adjust message queues, context summaries, retries, images and web search. **Manage Providers** lets you edit or remove connections and import a Pi `models.json` file. Imports keep older models available.
 
-**Background Activity** lets a running task request more time on iOS 26 and iPadOS 26. The system decides how long it can run. On earlier versions, location-assisted background activity is an optional sideload setting. You can also enable completion notifications and follow an active task from the Lock Screen.
+In sideloaded builds, **Settings → Background Activity → Background Location** defaults to **During Tasks**. Choose **Always, Including Idle** to keep requesting updates between tasks or **Off** to stop them. PocketPi discards the coordinates. Leaving location on uses battery, and the system can still suspend or terminate PocketPi. On iOS and iPadOS 26, active Pi tasks also request system-managed background time. Builds generated with `POCKETPI_DISTRIBUTION=store` use that system mechanism and omit background location.
 
 To bring content into a chat, choose **PocketPi** from another app’s Share menu. PocketPi adds the shared text, image or file to a draft when you next open it.
 

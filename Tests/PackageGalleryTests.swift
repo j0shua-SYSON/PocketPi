@@ -18,7 +18,7 @@ final class PackageGalleryTests: XCTestCase {
         let app = XCUIApplication()
         let name = "pocketpi-fixture-package"
         let source = "npm:" + name + "@1.2.3"
-        app.launch()
+        openChatScreen(app)
         openGallery(app)
         let search = app.searchFields.firstMatch
         if !search.isHittable, app.buttons["Search"].firstMatch.isHittable { app.buttons["Search"].firstMatch.tap() }

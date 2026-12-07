@@ -44,13 +44,13 @@ targets:
             UIApplicationShortcutItemTitle: New chat
             UIApplicationShortcutItemIconSymbolName: square.and.pencil
         UIFileSharingEnabled: true
-        UIBackgroundModes: [location, processing]
+        UIBackgroundModes: [processing]
         BGTaskSchedulerPermittedIdentifiers: ["com.j0shua.PocketPi.turn"]
         NSSupportsLiveActivities: true
         CFBundleURLTypes:
           - CFBundleURLSchemes: [pocketpi]
         NSLocationDefaultAccuracyReduced: true
-        NSLocationWhenInUseUsageDescription: "Websites may ask to use your location. On older systems, you can also enable location updates to keep active tasks running. PocketPi discards those updates."
+        NSLocationWhenInUseUsageDescription: "Websites you visit in PocketPi can ask to use your location."
         NSLocalNetworkUsageDescription: "PocketPi connects to websites and model servers you choose on your local network."
         NSCameraUsageDescription: "Take photos and scan pages to attach to a chat. Websites can also ask to use your camera."
         NSMicrophoneUsageDescription: "Websites you use in PocketPi can ask to record audio or join a call."
@@ -151,7 +151,7 @@ targets:
   PocketPiTests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [Tests, App/ProviderLibrary.swift, App/DeviceSecret.swift, App/PiSettingsFile.swift, App/PocketError.swift, App/ConversationHistory.swift, App/GalleryPackage.swift, App/FilesImport.swift]
+    sources: [Tests, App/BackgroundLocationMode.swift, App/ProviderLibrary.swift, App/DeviceSecret.swift, App/PiSettingsFile.swift, App/PocketError.swift, App/ConversationHistory.swift, App/GalleryPackage.swift, App/FilesImport.swift]
     dependencies:
       - target: PocketPi
     settings:

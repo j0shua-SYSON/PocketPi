@@ -63,53 +63,65 @@ struct SessionSidebar: View {
         search.isEmpty ? book.sessions : book.sessions.filter { $0.name.localizedStandardContains(search) }
     }
 
-    var body: some View {
-        List(selection:showsDestinations ? selection : nil) {
-            if showsDestinations {
-                Section {
-                    ForEach(Destination.allCases,id:\.self) { item in
-                        Button { destination = item } label: {
-                            HStack {
-                                Label(String(localized:item.title),systemImage:item.symbol)
-                                    .symbolRenderingMode(.monochrome).foregroundStyle(.primary)
-                                if item == .chat && book.busy { Spacer(); ProgressView().controlSize(.mini).accessibilityLabel("Pi is replying") }
-                            }
+    @ViewBuilder private var destinationSection:some View {
+        if showsDestinations {
+            Section {
+                ForEach(Destination.allCases,id:\.self) { item in
+                    Button { destination = item } label: {
+                        HStack {
+                            Label(String(localized:item.title),systemImage:item.symbol)
+                                .symbolRenderingMode(.monochrome).foregroundStyle(.primary)
+                            if item == .chat && book.busy { Spacer(); ProgressView().controlSize(.mini).accessibilityLabel("Pi is replying") }
                         }
-                        .tag("section." + item.rawValue)
-                        .accessibilityAddTraits(destination == item ? .isSelected : [])
                     }
-                }
-            }
-            if search.isEmpty && !pinned.isEmpty {
-                Section("Pinned") {
-                    ForEach(pinned) { sessionRow($0) }
-                }
-            }
-            if !search.isEmpty {
-                Section("Search results") { ForEach(matches) { sessionRow($0) } }
-            } else {
-                ForEach(groups.indices,id:\.self) { index in
-                    Section(String(localized:groups[index].0.title)) { ForEach(groups[index].1) { sessionRow($0) } }
-                }
-            }
-            if matches.isEmpty {
-                if book.listingSessions { ProgressView("Loading chats…") }
-                else if !search.isEmpty { ContentUnavailableView.search(text:search) }
-                else { ContentUnavailableView("No chats yet",systemImage:"bubble.left",description:Text("Start a chat or choose another folder.")) }
-            }
-            if (book.busy || !book.ready) && !showsDestinations {
-                Button(book.busy ? "Return to current task" : "Return to chat",systemImage:"bubble.left") {
-                    open(SavedSession(id:book.sessionPath ?? "",name:"Current chat",date:Date()))
+                    .tag("section." + item.rawValue)
+                    .accessibilityAddTraits(destination == item ? .isSelected : [])
                 }
             }
         }
-        .modifier(ChatListAppearance(sidebar:showsDestinations))
+    }
+    @ViewBuilder private var sessionSections:some View {
+        if search.isEmpty && !pinned.isEmpty {
+            Section("Pinned") {
+                ForEach(pinned) { sessionRow($0) }
+            }
+        }
+        if !search.isEmpty {
+            Section("Search results") { ForEach(matches) { sessionRow($0) } }
+        } else {
+            ForEach(groups.indices,id:\.self) { index in
+                Section(String(localized:groups[index].0.title)) { ForEach(groups[index].1) { sessionRow($0) } }
+            }
+        }
+    }
+    @ViewBuilder private var sessionStatus:some View {
+        if matches.isEmpty {
+            if book.listingSessions { ProgressView("Loading chats…") }
+            else if !search.isEmpty { ContentUnavailableView.search(text:search) }
+            else { ContentUnavailableView("No chats yet",systemImage:"bubble.left",description:Text("Start a chat or choose another folder.")) }
+        }
+        if (book.busy || !book.ready) && !showsDestinations {
+            Button(book.busy ? "Return to current task" : "Return to chat",systemImage:"bubble.left") {
+                open(SavedSession(id:book.sessionPath ?? "",name:"Current chat",date:Date()))
+            }
+        }
+    }
+    private var sessionList:some View {
+        let selected:Binding<String?>? = showsDestinations ? selection : nil
+        return List(selection:selected) {
+            destinationSection
+            sessionSections
+            sessionStatus
+        }.modifier(ChatListAppearance(sidebar:showsDestinations))
         .onChange(of:book.sessions,initial:true) { _,_ in regroup() }
         .onChange(of:book.pinnedSessions) { _,_ in regroup() }
         .searchable(text:$search,isPresented:$searching,prompt:"Search chats")
         .refreshable { book.refreshSessions() }
         .animation(.pocketLayout(reduceMotion),value:book.sessions.map(\.id))
         .animation(.pocketLayout(reduceMotion),value:book.pinnedSessions)
+    }
+    private var chatListActions:some View {
+        sessionList
         .sheet(item:$reading) { item in SessionReader(session:item,file:book.sessionFile(item.id),stopTask:book.busy ? book.stop : nil) }
         .confirmationDialog("Delete chat?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),titleVisibility:.visible,presenting:removing) { item in
             Button("Delete",role:.destructive) { book.removeSession(item) }
@@ -127,7 +139,9 @@ struct SessionSidebar: View {
 
             }
         }
-        .safeAreaInset(edge:.bottom,alignment:.trailing) {
+    }
+    var body:some View {
+        chatListActions.safeAreaInset(edge:.bottom,alignment:.trailing) {
             HStack {
                 Button("Settings",systemImage:"gearshape",action:settings).labelStyle(.iconOnly)
                     .sidebarAction(circular:true).accessibilityIdentifier("settings-sidebar")

@@ -11,14 +11,22 @@ cp work/swiftterm/Package.resolved PocketPi.xcodeproj/project.xcworkspace/xcshar
 python3 - <<'PY'
 import os,plistlib,re
 from pathlib import Path
+path = Path("work/AppInfo.plist")
+info = plistlib.loads(path.read_bytes())
+distribution = os.environ.get("POCKETPI_DISTRIBUTION","sideload")
+if distribution not in ("sideload","store"):
+    raise SystemExit("Set POCKETPI_DISTRIBUTION to sideload or store.")
+if distribution == "sideload":
+    info["UIBackgroundModes"] = list(dict.fromkeys(info.get("UIBackgroundModes",[]) + ["location"]))
+    info["PocketPiSideloadBackgroundLocation"] = True
+    info["NSLocationWhenInUseUsageDescription"] = ("Background Location helps PocketPi stay active during tasks or, if you choose Always, while idle. "
+                                                    "PocketPi discards those updates. Websites you visit can separately ask to use your location.")
 classification = os.environ.get("POCKETPI_EXPORT_CLASSIFICATION", "").strip().lower()
 if classification:
     if classification not in ("exempt", "non-exempt"):
         raise SystemExit("Set POCKETPI_EXPORT_CLASSIFICATION to exempt or non-exempt.")
-    path = Path("work/AppInfo.plist")
-    info = plistlib.loads(path.read_bytes())
     info["ITSAppUsesNonExemptEncryption"] = classification == "non-exempt"
-    path.write_bytes(plistlib.dumps(info,sort_keys=False))
+path.write_bytes(plistlib.dumps(info,sort_keys=False))
 project = Path("PocketPi.xcodeproj/project.pbxproj")
 text = project.read_text()
 ref = re.compile(r'(?m)^.*?/\* PocketPi\.icon \*/ = \{isa = PBXFileReference;[^\n]*$')

@@ -7,7 +7,8 @@ import UIKit
 
 @MainActor
 final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDelegate {
-    @Published private(set) var enabled = UserDefaults.standard.bool(forKey:"backgroundPiWithLocation")
+    static let supportsLocation = Bundle.main.object(forInfoDictionaryKey:"PocketPiSideloadBackgroundLocation") as? Bool == true
+    @Published private(set) var locationMode = BackgroundLocationMode.saved(in:.standard)
     @Published private(set) var authorization:CLAuthorizationStatus = .notDetermined
     @Published private(set) var expired = UserDefaults.standard.bool(forKey:"backgroundExpired")
     @Published var keepAwake = UserDefaults.standard.object(forKey:"keepScreenAwake") as? Bool ?? true {
@@ -115,13 +116,14 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
     }()
     private var running = false
     private var tracking = false
-    private var receivingUpdates = false
+    @Published private(set) var receivingUpdates = false
+    private var requestedLocationPermission = false
     private var grace = UIBackgroundTaskIdentifier.invalid
 
-    func configure(_ value:Bool) {
-        enabled = value
-        UserDefaults.standard.set(value,forKey:"backgroundPiWithLocation")
-        if value && location.authorizationStatus == .notDetermined { location.requestWhenInUseAuthorization() }
+    func configureLocation(_ mode:BackgroundLocationMode) {
+        guard Self.supportsLocation else { return }
+        locationMode = mode
+        UserDefaults.standard.set(mode.rawValue,forKey:"backgroundLocationMode")
         reconcile()
     }
     func sceneChanged(_ phase:ScenePhase) {
@@ -135,7 +137,7 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
     nonisolated func locationManager(_ manager:CLLocationManager,didUpdateLocations locations:[CLLocation]) {
         Task { @MainActor [weak self] in
             guard let self, self.tracking else { return }
-            self.receivingUpdates = true
+            if !self.receivingUpdates { self.receivingUpdates = true }
             self.endGrace()
         }
     }
@@ -144,19 +146,23 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
     }
     private func reconcile() {
         UIApplication.shared.isIdleTimerDisabled = keepAwake && running && foreground
-        var useLocation = enabled
-        if #available(iOS 26,*) { useLocation = false }
-        if useLocation {
-            authorization = location.authorizationStatus
-            if running && foreground && authorization == .notDetermined { location.requestWhenInUseAuthorization() }
-        }
-        let allowed = authorization == .authorizedAlways || authorization == .authorizedWhenInUse
-        if useLocation && allowed && running && !foreground {
-            if !tracking && UIApplication.shared.applicationState != .background {
-                location.allowsBackgroundLocationUpdates = true
-                location.startUpdatingLocation()
-                tracking = true
+        if Self.supportsLocation && locationMode != .off {
+            let status = location.authorizationStatus
+            if authorization != status { authorization = status }
+            // Preparing the bundled runtime on first launch must not trigger a permission prompt.
+            let userWork = reasons.contains { $0 != "install" }
+            let wanted = locationMode.wantsUpdates(working:userWork || (running && status != .notDetermined))
+            if wanted && foreground && status == .notDetermined && !requestedLocationPermission {
+                requestedLocationPermission = true
+                location.requestWhenInUseAuthorization()
             }
+            if wanted && (status == .authorizedWhenInUse || status == .authorizedAlways) {
+                if !tracking && UIApplication.shared.applicationState != .background {
+                    location.allowsBackgroundLocationUpdates = true
+                    location.startUpdatingLocation()
+                    tracking = true
+                }
+            } else { stopLocation() }
         } else { stopLocation() }
         if running && !foreground && continued == nil && !receivingUpdates && grace == .invalid && !expired {
             grace = UIApplication.shared.beginBackgroundTask(withName:"Pi work") { [weak self] in
@@ -165,7 +171,7 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
         } else if !running || foreground || continued != nil { endGrace() }
     }
     private func stopLocation() {
-        receivingUpdates = false
+        if receivingUpdates { receivingUpdates = false }
         if tracking { location.stopUpdatingLocation(); location.allowsBackgroundLocationUpdates = false; tracking = false }
     }
     private func endGrace() {
@@ -187,20 +193,28 @@ struct BackgroundSettings: View {
                 Section { Label("Background tasks",systemImage:"clock") } footer: {
                     Text("Your device manages active tasks when you leave PocketPi. You can follow or stop a task from the system activity.")
                 }
-            } else {
+            }
+            if BackgroundActivity.supportsLocation {
                 Section {
-                    Toggle("Keep running in background",isOn:Binding(get:{activity.enabled && activity.authorization != .denied && activity.authorization != .restricted},set:activity.configure))
-                    if activity.enabled {
+                    Picker("Background Location",selection:Binding(get:{ activity.locationMode },set:activity.configureLocation)) {
+                        ForEach(BackgroundLocationMode.allCases,id:\.self) { mode in Text(verbatim:mode.title).tag(mode) }
+                    }.pickerStyle(.menu).accessibilityIdentifier("background-location-mode")
+                    if activity.locationMode != .off {
                         switch activity.authorization {
                         case .denied:
-                            IssueLabel("Location access is off.")
+                            IssueLabel("Location access is off.",warning:true)
                             if let url = URL(string:UIApplication.openSettingsURLString) { Link("Open Settings",destination:url) }
-                        case .restricted: IssueLabel("Location access is restricted on this device.")
-                        case .notDetermined: Text("Waiting for location permission.")
-                        default: EmptyView()
+                        case .restricted: IssueLabel("Location access is restricted on this device.",warning:true)
+                        case .notDetermined: Text("PocketPi asks for location access when it starts using this option.")
+                        default:
+                            Label(activity.receivingUpdates ? "Receiving location updates" : "Waiting for activity or a location update",
+                                  systemImage:activity.receivingUpdates ? "location.fill" : "location")
+                                .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
-                } footer: { Text("This option uses location updates while a task, package installation, or terminal job runs in the background. PocketPi discards the coordinates and stops the updates when work finishes.") }
+                } footer: {
+                    Text("During Tasks uses location during Pi tasks, package changes, and terminal jobs. Always also requests updates while PocketPi is idle. Either option can use more battery. PocketPi discards the coordinates. Your device controls background runtime.")
+                }
             }
             if activity.expired { Text("Your device paused the last background task."); Button("Dismiss",action:activity.acknowledge) }
         }.navigationTitle("Background Activity").navigationBarTitleDisplayMode(.inline)

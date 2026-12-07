@@ -3,7 +3,7 @@ import XCTest
 final class ProviderAccessibilityTests: XCTestCase {
     private func openProviders() -> XCUIApplication {
         let app = XCUIApplication()
-        app.launch()
+        openChatScreen(app)
         let models = app.buttons["Choose model"].firstMatch
         XCTAssertTrue(models.waitForExistence(timeout:30))
         models.tap()

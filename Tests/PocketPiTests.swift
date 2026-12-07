@@ -1,14 +1,41 @@
 import XCTest
 
+extension XCTestCase {
+    func openChatScreen(_ app:XCUIApplication) {
+        app.launch()
+        let chooser = app.buttons["Choose model"].firstMatch
+        if chooser.waitForExistence(timeout:3), chooser.isHittable { return }
+        let chat = app.buttons["Chat"].firstMatch
+        if chat.exists && chat.isHittable { chat.tap() }
+        if chooser.waitForExistence(timeout:3), chooser.isHittable { return }
+        let start = app.buttons["new-chat-toolbar"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true AND hittable == true"),object:start)
+        XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:150),.completed,app.debugDescription)
+        start.tap()
+        XCTAssertTrue(chooser.waitForExistence(timeout:15),app.debugDescription)
+    }
+}
+
 final class PocketPiTests: XCTestCase {
     private func rendered(_ text:String,in app:XCUIApplication,id:String = "assistant-output") -> XCUIElement {
         app.descendants(matching:.any).matching(NSPredicate(format:"identifier == %@ AND (value CONTAINS %@ OR label CONTAINS %@)",id,text,text)).firstMatch
     }
-    private func launchChat(_ app:XCUIApplication) {
-        app.launch()
+    private func launchChat(_ app:XCUIApplication,fresh:Bool = false) {
+        openChatScreen(app)
         let pill = app.buttons["Choose model"].firstMatch
         let available = NSPredicate { _,_ in pill.exists && (pill.value as? String)?.contains(", ") == true }
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:available,object:nil)],timeout:170),.completed,app.debugDescription)
+        if fresh {
+            let start = app.buttons["new-chat-toolbar"].firstMatch
+            let ready = NSPredicate(format:"exists == true AND enabled == true AND hittable == true")
+            XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:start)],timeout:120),.completed,app.debugDescription)
+            start.tap()
+            let editor = app.textViews["composer"].firstMatch
+            let empty = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+                start.isEnabled && editor.exists && (editor.value as? String ?? "").isEmpty && !app.buttons["Send message"].isEnabled
+            },object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[empty],timeout:30),.completed,app.debugDescription)
+        }
     }
     private func openSettings(_ app:XCUIApplication) {
         let sidebar = app.buttons["settings-sidebar"].firstMatch
@@ -119,7 +146,7 @@ final class PocketPiTests: XCTestCase {
     func testPiProviderSelectionAndShellCommand() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        launchChat(app)
+        launchChat(app,fresh:true)
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
         if tablet { rotateChat(app,to:.portrait) }
         let picker = app.buttons["Choose model"].firstMatch
@@ -318,7 +345,7 @@ final class PocketPiTests: XCTestCase {
     func testProviderManagementAndSettings() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launch()
+        openChatScreen(app)
         let picker = app.buttons["Choose model"].firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout:20))
         picker.tap()
@@ -383,7 +410,7 @@ final class PocketPiTests: XCTestCase {
     func testRetryPiAfterWorkerExitKeepsDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        launchChat(app)
+        launchChat(app,fresh:true)
         let composer = app.textViews["composer"].firstMatch
         let send = app.buttons["Send message"].firstMatch
         composer.tap()
@@ -481,7 +508,7 @@ final class PocketPiTests: XCTestCase {
     func testSelectedPhotosReachPi() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        launchChat(app)
+        launchChat(app,fresh:true)
         let ready = NSPredicate(format:"enabled == true AND exists == true")
         let fresh = app.buttons["new-chat-toolbar"].firstMatch
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:fresh)],timeout:160),.completed,app.debugDescription)
@@ -519,7 +546,7 @@ final class PocketPiTests: XCTestCase {
     func testCancelAndConfirmNewChatPreservesTheDraft() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        launchChat(app)
+        launchChat(app,fresh:true)
         let composer = app.textViews["composer"].firstMatch
         let newChat = app.buttons["new-chat-toolbar"].firstMatch
         let enabled = NSPredicate(format:"exists == true AND enabled == true")
@@ -578,7 +605,7 @@ final class PocketPiTests: XCTestCase {
     func testLongDraftKeepsInlineFocusAndText() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        launchChat(app)
+        launchChat(app,fresh:true)
         let inline = app.textViews["composer"].firstMatch
         inline.tap()
         let short = "One\nTwo\nThree\nFour\nFive\nSix"
@@ -601,6 +628,30 @@ final class PocketPiTests: XCTestCase {
         XCTAssertEqual(inline.value as? String,expected + " https://example.org/search-proof")
     }
 
+    func testIdleBackgroundLocationRequiresOptInAndCanBeStopped() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        launchChat(app)
+        openSettings(app)
+        app.buttons["Background Activity"].firstMatch.tap()
+        let mode = app.buttons["background-location-mode"].firstMatch
+        XCTAssertTrue(mode.waitForExistence(timeout:10),app.debugDescription)
+        mode.tap()
+        app.buttons["Always, Including Idle"].firstMatch.tap()
+        let active = app.descendants(matching:.any).matching(NSPredicate(format:"label == 'Receiving location updates'")).firstMatch
+        XCTAssertTrue(active.waitForExistence(timeout:30),app.debugDescription)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(active.waitForExistence(timeout:10),app.debugDescription)
+        mode.tap()
+        app.buttons["Off"].firstMatch.tap()
+        let stopped = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:active)
+        XCTAssertEqual(XCTWaiter.wait(for:[stopped],timeout:10),.completed,app.debugDescription)
+        mode.tap()
+        app.buttons["During Tasks"].firstMatch.tap()
+        XCTAssertFalse(active.exists,app.debugDescription)
+    }
+
     func testTurnInBackground() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -613,12 +664,12 @@ final class PocketPiTests: XCTestCase {
         selectTestModel(in:app)
         openSettings(app)
         app.buttons["Background Activity"].firstMatch.tap()
+        let policy = app.buttons["background-location-mode"].firstMatch
+        XCTAssertTrue(policy.waitForExistence(timeout:8),app.debugDescription)
+        policy.tap()
+        app.buttons["During Tasks"].firstMatch.tap()
         if #available(iOS 26,*) {
             XCTAssertTrue(app.staticTexts.matching(NSPredicate(format:"label BEGINSWITH 'Your device manages active tasks'")).firstMatch.exists)
-        } else {
-            let toggle = app.switches["Keep running in background"].firstMatch
-            XCTAssertTrue(toggle.waitForExistence(timeout:8),app.debugDescription)
-            if toggle.value as? String != "1" { flip(toggle,in:app) }
         }
         app.navigationBars["Background Activity"].buttons.element(boundBy:0).tap()
         app.navigationBars["Settings"].buttons["close-sheet"].tap()
@@ -683,7 +734,7 @@ final class PocketPiTests: XCTestCase {
     func testWorkspaceAndSystemAttachmentsReferToOriginal() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
-        launchChat(app)
+        launchChat(app,fresh:true)
         for external in [false, true] {
             app.buttons["Add to Message"].firstMatch.tap()
             app.buttons["File"].firstMatch.tap()

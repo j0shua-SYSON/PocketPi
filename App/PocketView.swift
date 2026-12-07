@@ -46,6 +46,11 @@ enum Destination: String, CaseIterable {
     }
 }
 
+@MainActor @Observable private final class ComposerCompletion {
+    var caret = NSRange(location:0,length:0)
+    var files:[String] = []
+}
+
 private struct ConversationView: View {
     private struct PhotoRequest:Identifiable {
         let id:UUID
@@ -141,11 +146,7 @@ private struct ConversationView: View {
     @State private var attachmentIssue: [UUID: String] = [:]
     @ScaledMetric(relativeTo: .body) private var controlSize: CGFloat = 36
     @State private var writing = false
-    @Observable private final class CompletionState {
-        var caret = NSRange(location:0,length:0)
-        var files:[String] = []
-    }
-    @State private var completion = CompletionState()
+    @State private var completion = ComposerCompletion()
     @State private var composerFocus = ComposerFocus()
     @State private var retryReplacement:PendingPrompt?
     private var preparingPhoto:Bool { imports.items.contains { $0.composer == book.composerID && $0.error == nil } || encoding == book.composerID }
@@ -324,7 +325,7 @@ private struct ConversationView: View {
         rememberFocus()
         photoRequest = PhotoRequest(id: book.composerID, source: source)
     }
-    private var navigationWithState: some View {
+    private var chatNavigation:some View {
         navigation
         .alert("Rename Chat…",isPresented:$renameChat) {
             TextField("Chat title",text:$proposedTitle)
@@ -334,6 +335,9 @@ private struct ConversationView: View {
         .confirmationDialog("Delete this chat?",isPresented:$deleteChat,titleVisibility:.visible) {
             Button("Delete",role:.destructive) { if let row = book.sessions.first(where:{ $0.id == book.sessionPath }) { book.removeSession(row) } }
         }
+    }
+    private var routedNavigation:some View {
+        chatNavigation
         .focusedSceneValue(\.pocketActions,SceneActions(newChat:book.canStartSession ? newChat : nil,settings:{ showSettings = true },focus:{
             destination = .chat; compactChatOpen = true; column = .detail; writing = true
         },stop:book.busy ? book.stop : nil,tab:{ destination = $0; column = .detail }))
@@ -344,6 +348,9 @@ private struct ConversationView: View {
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String { AppRoutes.shared.append(.conversation(id)) }
         }
+    }
+    private var documentNavigation:some View {
+        routedNavigation
         .onChange(of:AppRoutes.shared.pending.count,initial:true) { _,_ in handleSystemAction() }
         .onChange(of:book.workspaceReady) { _,ready in if ready { handleSystemAction(); receiveShares() } }
         .onChange(of:book.canConfigure) { _,_ in handleSystemAction() }
@@ -353,6 +360,9 @@ private struct ConversationView: View {
             Button("Connect " + doc.url.lastPathComponent) { book.rpc.editFolders { folders in try withExtendedLifetime(doc) { try folders.add(doc.url) } }; destination = .folders }
             Button("Cancel",role:.cancel) {}
         }
+    }
+    private var sceneNavigation:some View {
+        documentNavigation
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in drafts.releaseCachedDrafts() }
         .onChange(of:scenePhase) { book.background.sceneChanged(scenePhase)
             if scenePhase != .active { drafts.flush(); saveReadingPosition(); book.browser.saveInteraction(); book.personalBrowser.saveInteraction() } else { book.rpc.retryFolders(); receiveShares() } }
@@ -361,6 +371,9 @@ private struct ConversationView: View {
             book.searchServiceChanged()
         }
         .onChange(of:destination) { if destination != .chat { writing = false } else { unreadReply = false } }
+    }
+    private var navigationWithState:some View {
+        sceneNavigation
         .onChange(of:book.busy) { was,busy in if was && !busy && destination != .chat { unreadReply = true } }
         .onChange(of:book.composerID) { writing = destination == .chat && (usesSplitNavigation || GCKeyboard.coalesced != nil || book.creatingSession) }
         .onChange(of:book.creatingSession) { was, creating in if was && !creating && destination == .chat { writing = true } }
@@ -430,167 +443,187 @@ private struct ConversationView: View {
             }
         },newChat:newChat,settings:{ showSettings = true },showsDestinations:usesSplitNavigation)
     }
-    private var conversation: some View {
-        ZStack {
-            if let folder = book.unavailableFolder {
-                ContentUnavailableView {
-                    Label(folder.name,systemImage:"folder.badge.questionmark")
-                } description: { Text(folder.accessIssue ?? "Connecting folder…") } actions: {
-                    Button("Open Folders") { destination = .folders }
-                    Button("Try Again") { book.rpc.retryFolders() }.disabled(folder.connecting)
-                    Button("Use PocketPi Instead") { book.rpc.editFolders { try $0.select(nil) } }
-                }
-            } else if book.creatingSession && book.lines.isEmpty {
-                DelayedProgress("Starting chat…")
-            } else if let session = book.openingSession,book.lines.isEmpty {
-                VStack(spacing:PocketSpacing.control) {
-                    ProgressView()
-                    Text(session.name).font(.headline).multilineTextAlignment(.center).adaptiveLines(2)
-                    Text("Opening chat…").font(.subheadline).foregroundStyle(.secondary)
-                }.padding().accessibilityElement(children:.combine)
-            } else if let error = book.history.error {
-                ContentUnavailableView {
-                    Label("Chat unavailable",systemImage:"text.bubble")
-                } description: { Text(error) } actions: {
-                    if book.history.isRetrying { DelayedProgress("Loading history…") }
-                    else { Button("Try Again") { book.retryHistory() }.disabled(!book.ready) }
-                }
-            } else if book.ready && book.history.awaitingStartup && book.lines.isEmpty && book.pending.isEmpty {
-                DelayedProgress("Loading chat…")
-            } else if book.lines.isEmpty && !book.stream.hasText && book.pending.isEmpty && !book.busy {
-                GeometryReader { geometry in ScrollView { VStack(spacing:PocketSpacing.section) {
-                    PiMark().frame(width:48,height:48)
-                    if book.ready && (book.model != nil || !book.configuredProviders.isEmpty) {
-                        Text("What would you like to build?").accessibilityAddTraits(.isHeader).font(.system(.title,design:.serif).weight(.semibold)).multilineTextAlignment(.center)
-                        if draft.isEmpty {
-                            Button("Explore This Folder") { draft = "Explain the structure of this project."; writing = true }.buttonStyle(.bordered)
-                        }
-                    } else if book.configuredProviders.isEmpty && book.runtimeFailure == nil {
-                        Text("Welcome to PocketPi").accessibilityAddTraits(.isHeader).font(.system(.title,design:.serif).weight(.semibold))
-                        Text("Run Pi on this device. Connect a model provider, then ask a question or open a folder to work on code.")
-                            .font(.body).foregroundStyle(.secondary)
-                        Button("Connect a Provider") { showModelSheet = true }.buttonStyle(.borderedProminent)
-                        if !book.workspaceReady { DelayedProgress(verbatim:book.status).controlSize(.small) }
-                    } else if book.runtimeFailure == nil {
-                        DelayedProgress(verbatim:book.status).font(.body)
-                    }
-                }.multilineTextAlignment(.center).padding().frame(maxWidth:420)
-                 .frame(maxWidth:.infinity,minHeight:geometry.size.height,alignment:.center)
-                 .contentShape(Rectangle()).onTapGesture { writing = false }
-                }.scrollBounceBehavior(.always).scrollDismissesKeyboard(.immediately) }
-            } else {
-                GeometryReader { viewport in ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment:.leading,spacing:PocketSpacing.small) {
-                            if book.lines.count > windowCount { Button("Load Earlier Messages") { windowCount += 120 }.frame(minHeight:44) }
-                            ObservedPanel { transcriptRows }
-                            Color.clear.frame(height:1).id("bottom")
-                                .onAppear { if #unavailable(iOS 18.0), destination == .chat { followsTail = true } }
-                                .onDisappear { if #unavailable(iOS 18.0), destination == .chat { followsTail = false } }
-                        }.animation(.pocketLayout(reduceMotion),value:book.lines.count).animation(.pocketLayout(reduceMotion),value:book.busy)
-                         .scrollTargetLayout().frame(minHeight:max(0,viewport.size.height-20),alignment:.top).frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.top,20).frame(maxWidth:.infinity)
-                    }.scrollPosition(id:$trackedChatRow,anchor:.top)
-                     .onChange(of:trackedChatRow) { _,value in
-                         if readingKey == chatKey,destination == .chat,let value,value.hasPrefix("message."),let row = Int(value.dropFirst(8)) { savedChatRow = row }
-                     }
-                     .onAppear { restoreReadingPosition(proxy) }
-                     .onChange(of:chatKey) { restoreReadingPosition(proxy) }
-                     .onDisappear { saveReadingPosition() }
-                     .simultaneousGesture(TapGesture().onEnded { writing = false }).accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail,distant:$distantTail).scrollDismissesKeyboard(.immediately)
-                    .safeAreaInset(edge:.top) {
-                        if finding {
-                            HStack {
-                                TextField("Find in Chat",text:$transcriptQuery).submitLabel(.search).onSubmit { moveMatch(1) }
-                                Text(matches.isEmpty ? "0" : "\(matchIndex+1)/\(matches.count)").font(.caption.monospacedDigit())
-                                Button("Previous Match",systemImage:"chevron.up") { moveMatch(-1) }
-                                Button("Next Match",systemImage:"chevron.down") { moveMatch(1) }
-                                Button("Done") { finding = false; transcriptQuery = "" }
-                            }.labelStyle(.iconOnly).padding(8).background(.bar)
-                        }
-                    }
-                    .onChange(of:transcriptQuery) { _,_ in matchIndex = 0; revealMatch(proxy) }
-                    .onChange(of:matchIndex) { _,_ in revealMatch(proxy) }
-                    .onChange(of:book.lines.last?.steps.count) {
-                        if #unavailable(iOS 18.0), destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) }
-                    }
-                    .onChange(of:book.stream.hasText) {
-                        if destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) }
-                    }
-                    .onChange(of:book.lines.count + book.pending.count) {
-                        guard destination == .chat, followsTail else { return }
-                        withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
-                    }
-                    .onChange(of:destination) { if destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) } }
-                    .onChange(of:writing) { if followsTail { proxy.scrollTo("bottom",anchor:.bottom) } }
-                    .onChange(of:book.busy) { wasBusy,busy in
-                        if wasBusy && !busy && followsTail && destination == .chat {
-                            proxy.scrollTo("bottom",anchor:.bottom)
-                        }
-                    }
-                    .overlay(alignment:.bottom) {
-                        if distantTail || (!followsTail && ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 18) {
-                            Button {
-                                followsTail = true
-                                withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
-                            } label: {
-                                Image(systemName:"arrow.down").font(.body.weight(.semibold)).pocketIconTarget()
-                                    .background(.regularMaterial,in:Circle())
-                            }.buttonStyle(.plain).accessibilityLabel("Jump to latest message").padding(.bottom,4)
-                        }
-                    }
-                } }.id(book.transcriptIdentity)
+    @ViewBuilder private var chatContents:some View {
+        if let folder = book.unavailableFolder {
+            ContentUnavailableView {
+                Label(folder.name,systemImage:"folder.badge.questionmark")
+            } description: { Text(folder.accessIssue ?? "Connecting folder…") } actions: {
+                Button("Open Folders") { destination = .folders }
+                Button("Try Again") { book.rpc.retryFolders() }.disabled(folder.connecting)
+                Button("Use PocketPi Instead") { book.rpc.editFolders { try $0.select(nil) } }
             }
-        }.frame(maxWidth:.infinity,maxHeight:.infinity)
-        .background(Color(uiColor:.systemBackground))
+        } else if book.creatingSession && book.lines.isEmpty {
+            DelayedProgress("Starting chat…")
+        } else if let session = book.openingSession,book.lines.isEmpty {
+            VStack(spacing:PocketSpacing.control) {
+                ProgressView()
+                Text(session.name).font(.headline).multilineTextAlignment(.center).adaptiveLines(2)
+                Text("Opening chat…").font(.subheadline).foregroundStyle(.secondary)
+            }.padding().accessibilityElement(children:.combine)
+        } else if let error = book.history.error {
+            ContentUnavailableView {
+                Label("Chat unavailable",systemImage:"text.bubble")
+            } description: { Text(error) } actions: {
+                if book.history.isRetrying { DelayedProgress("Loading history…") }
+                else { Button("Try Again") { book.retryHistory() }.disabled(!book.ready) }
+            }
+        } else if book.ready && book.history.awaitingStartup && book.lines.isEmpty && book.pending.isEmpty {
+            DelayedProgress("Loading chat…")
+        } else if book.lines.isEmpty && !book.stream.hasText && book.pending.isEmpty && !book.busy {
+            emptyChat
+        } else {
+            chatTranscript
+        }
+    }
+    private var emptyChat:some View {
+        GeometryReader { geometry in ScrollView { VStack(spacing:PocketSpacing.section) {
+            PiMark().frame(width:48,height:48)
+            if book.ready && (book.model != nil || !book.configuredProviders.isEmpty) {
+                Text("What would you like to build?").accessibilityAddTraits(.isHeader).font(.system(.title,design:.serif).weight(.semibold)).multilineTextAlignment(.center)
+                if draft.isEmpty {
+                    Button("Explore This Folder") { draft = "Explain the structure of this project."; writing = true }.buttonStyle(.bordered)
+                }
+            } else if book.configuredProviders.isEmpty && book.runtimeFailure == nil {
+                Text("Welcome to PocketPi").accessibilityAddTraits(.isHeader).font(.system(.title,design:.serif).weight(.semibold))
+                Text("Run Pi on this device. Connect a model provider, then ask a question or open a folder to work on code.")
+                    .font(.body).foregroundStyle(.secondary)
+                Button("Connect a Provider") { showModelSheet = true }.buttonStyle(.borderedProminent)
+                if !book.workspaceReady { DelayedProgress(verbatim:book.status).controlSize(.small) }
+            } else if book.runtimeFailure == nil {
+                DelayedProgress(verbatim:book.status).font(.body)
+            }
+        }.multilineTextAlignment(.center).padding().frame(maxWidth:420)
+         .frame(maxWidth:.infinity,minHeight:geometry.size.height,alignment:.center)
+         .contentShape(Rectangle()).onTapGesture { writing = false }
+        }.scrollBounceBehavior(.always).scrollDismissesKeyboard(.immediately) }
+    }
+    private var chatTranscript:some View {
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in scrollTimeline(viewport,proxy) }
+        }.id(book.transcriptIdentity)
+    }
+    private func messageList(_ viewport:GeometryProxy,_ proxy:ScrollViewProxy) -> some View {
+        ScrollView {
+            LazyVStack(alignment:.leading,spacing:PocketSpacing.small) {
+                if book.lines.count > windowCount { Button("Load Earlier Messages") { windowCount += 120 }.frame(minHeight:44) }
+                ObservedPanel { transcriptRows }
+                Color.clear.frame(height:1).id("bottom")
+                    .onAppear { if #unavailable(iOS 18.0), destination == .chat { followsTail = true } }
+                    .onDisappear { if #unavailable(iOS 18.0), destination == .chat { followsTail = false } }
+            }.animation(.pocketLayout(reduceMotion),value:book.lines.count).animation(.pocketLayout(reduceMotion),value:book.busy)
+             .scrollTargetLayout().frame(minHeight:max(0,viewport.size.height-20),alignment:.top).frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.top,20).frame(maxWidth:.infinity)
+        }.scrollPosition(id:$trackedChatRow,anchor:.top)
+         .onChange(of:trackedChatRow) { _,value in
+             if readingKey == chatKey,destination == .chat,let value,value.hasPrefix("message."),let row = Int(value.dropFirst(8)) { savedChatRow = row }
+         }
+         .onAppear { restoreReadingPosition(proxy) }
+         .onChange(of:chatKey) { restoreReadingPosition(proxy) }
+         .onDisappear { saveReadingPosition() }
+         .simultaneousGesture(TapGesture().onEnded { writing = false }).accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail,distant:$distantTail).scrollDismissesKeyboard(.immediately)
+    }
+    private func searchableTimeline(_ viewport:GeometryProxy,_ proxy:ScrollViewProxy) -> some View {
+        messageList(viewport,proxy)
         .safeAreaInset(edge:.top) {
-            if !book.networkAvailable { Label("Offline · Network models will need a connection.",systemImage:"wifi.slash").font(.footnote).foregroundStyle(.secondary) }
-            if !book.ready && book.workspaceReady && !book.lines.isEmpty && book.runtimeFailure == nil { DelayedProgress(verbatim:book.status).controlSize(.small) }
-            if book.packageOperation != nil { PackageProgress(book:book).padding(.horizontal) }
-            if let request = book.dialog,request.isFileApproval {
-                VStack(alignment:.leading,spacing:PocketSpacing.small) {
-                    Label(request.title,systemImage:"hand.raised").font(.headline)
-                    ScrollView { Text(verbatim:request.message).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }.frame(maxHeight:100)
-                    HStack {
-                        Button("Deny") { book.reply(request,["confirmed":false]) }.buttonStyle(.bordered)
-                        Button("Allow") { book.reply(request,["confirmed":true]) }.buttonStyle(.borderedProminent)
-                    }
-                }.padding().frame(maxWidth:.infinity,alignment:.leading).background(.bar)
-            }
-            if let notice = book.noticeText {
-                NoticeLayout {
-                    if book.noticeIsError { IssueLabel(notice) } else { Text(notice) }
-                    Spacer()
-                    Button("Dismiss",systemImage:"xmark") { book.noticeText = nil }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
-                }.font(.callout).padding(.horizontal).background(.bar)
-            }
-            if let failure = book.runtimeFailure {
-                VStack(alignment:.leading,spacing:PocketSpacing.small) {
-                    IssueLabel(failure.message)
-                    NoticeLayout {
-                        if failure.canRetry { Button("Restart Pi",action:book.retryRuntime) }
-                        if failure.canRetry && book.retriedRuntime { Button("Start a New Chat",action:book.recoverInNewChat) }
-                        ShareLink(item:book.rpc.workspace.support.appendingPathComponent("Runtime diagnostics.txt")) { Label("Diagnostics",systemImage:"square.and.arrow.up") }
-                    }.buttonStyle(.bordered)
-                }.font(.callout).padding(.horizontal).padding(.vertical,8).frame(maxWidth:.infinity,alignment:.leading).background(.bar)
+            if finding {
+                HStack {
+                    TextField("Find in Chat",text:$transcriptQuery).submitLabel(.search).onSubmit { moveMatch(1) }
+                    Text(matches.isEmpty ? "0" : "\(matchIndex+1)/\(matches.count)").font(.caption.monospacedDigit())
+                    Button("Previous Match",systemImage:"chevron.up") { moveMatch(-1) }
+                    Button("Next Match",systemImage:"chevron.down") { moveMatch(1) }
+                    Button("Done") { finding = false; transcriptQuery = "" }
+                }.labelStyle(.iconOnly).padding(8).background(.bar)
             }
         }
+        .onChange(of:transcriptQuery) { _,_ in matchIndex = 0; revealMatch(proxy) }
+        .onChange(of:matchIndex) { _,_ in revealMatch(proxy) }
+    }
+    private func scrollTimeline(_ viewport:GeometryProxy,_ proxy:ScrollViewProxy) -> some View {
+        searchableTimeline(viewport,proxy)
+        .onChange(of:book.lines.last?.steps.count) {
+            if #unavailable(iOS 18.0), destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) }
+        }
+        .onChange(of:book.stream.hasText) {
+            if destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) }
+        }
+        .onChange(of:book.lines.count + book.pending.count) {
+            guard destination == .chat, followsTail else { return }
+            withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
+        }
+        .onChange(of:destination) { if destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) } }
+        .onChange(of:writing) { if followsTail { proxy.scrollTo("bottom",anchor:.bottom) } }
+        .onChange(of:book.busy) { wasBusy,busy in
+            if wasBusy && !busy && followsTail && destination == .chat {
+                proxy.scrollTo("bottom",anchor:.bottom)
+            }
+        }
+        .overlay(alignment:.bottom) {
+            if distantTail || (!followsTail && ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 18) {
+                Button {
+                    followsTail = true
+                    withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
+                } label: {
+                    Image(systemName:"arrow.down").font(.body.weight(.semibold)).pocketIconTarget()
+                        .background(.regularMaterial,in:Circle())
+                }.buttonStyle(.plain).accessibilityLabel("Jump to latest message").padding(.bottom,4)
+            }
+        }
+    }
+    @ViewBuilder private var chatNotices:some View {
+        if !book.networkAvailable { Label("Offline · Network models will need a connection.",systemImage:"wifi.slash").font(.footnote).foregroundStyle(.secondary) }
+        if !book.ready && book.workspaceReady && !book.lines.isEmpty && book.runtimeFailure == nil { DelayedProgress(verbatim:book.status).controlSize(.small) }
+        if book.packageOperation != nil { PackageProgress(book:book).padding(.horizontal) }
+        if let request = book.dialog,request.isFileApproval {
+            VStack(alignment:.leading,spacing:PocketSpacing.small) {
+                Label(request.title,systemImage:"hand.raised").font(.headline)
+                ScrollView { Text(verbatim:request.message).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }.frame(maxHeight:100)
+                HStack {
+                    Button("Deny") { book.reply(request,["confirmed":false]) }.buttonStyle(.bordered)
+                    Button("Allow") { book.reply(request,["confirmed":true]) }.buttonStyle(.borderedProminent)
+                }
+            }.padding().frame(maxWidth:.infinity,alignment:.leading).background(.bar)
+        }
+        if let notice = book.noticeText {
+            NoticeLayout {
+                if book.noticeIsError { IssueLabel(notice) } else { Text(notice) }
+                Spacer()
+                Button("Dismiss",systemImage:"xmark") { book.noticeText = nil }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
+            }.font(.callout).padding(.horizontal).background(.bar)
+        }
+        if let failure = book.runtimeFailure {
+            VStack(alignment:.leading,spacing:PocketSpacing.small) {
+                IssueLabel(failure.message)
+                NoticeLayout {
+                    if failure.canRetry { Button("Restart Pi",action:book.retryRuntime) }
+                    if failure.canRetry && book.retriedRuntime { Button("Start a New Chat",action:book.recoverInNewChat) }
+                    ShareLink(item:book.rpc.workspace.support.appendingPathComponent("Runtime diagnostics.txt")) { Label("Diagnostics",systemImage:"square.and.arrow.up") }
+                }.buttonStyle(.bordered)
+            }.font(.callout).padding(.horizontal).padding(.vertical,8).frame(maxWidth:.infinity,alignment:.leading).background(.bar)
+        }
+    }
+    private var chatCanvas:some View {
+        ZStack { chatContents }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        .background(Color(uiColor:.systemBackground))
+        .safeAreaInset(edge:.top) { chatNotices }
         .animation(.pocketLayout(reduceMotion),value:book.runtimeFailure != nil)
         .animation(.pocketLayout(reduceMotion),value:book.noticeText != nil)
         .animation(.pocketLayout(reduceMotion),value:book.creatingSession)
         .animation(.pocketLayout(reduceMotion),value:book.ready)
         .animation(.pocketLayout(reduceMotion),value:book.lines.isEmpty)
-        .onDrop(of: [UTType.image.identifier, UTType.fileURL.identifier], isTargeted: nil) { providers in
-            add(providers, to: book.composerID); return !providers.isEmpty
-        }
-        .quickLookPreview($previewFile)
-        .chatComposerBar { ObservedPanel { composer } }
-        .accessibilityAction(.magicTap) { if book.busy { book.stop() } else { writing = true } }
-        .accessibilityRotor("Messages") {
-            ForEach(book.lines.suffix(windowCount)) { line in
-                AccessibilityRotorEntry(Text(verbatim:line.rotorLabel),id:line.id,in:messageRotor)
+    }
+    private var conversation:some View {
+        chatCanvas
+            .onDrop(of: [UTType.image.identifier, UTType.fileURL.identifier], isTargeted: nil) { providers in
+                add(providers, to: book.composerID); return !providers.isEmpty
             }
-        }
-        .toolbar(usesSplitNavigation ? .hidden : .automatic, for:.tabBar)
+            .quickLookPreview($previewFile)
+            .chatComposerBar { ObservedPanel { composer } }
+            .accessibilityAction(.magicTap) { if book.busy { book.stop() } else { writing = true } }
+            .accessibilityRotor("Messages") {
+                ForEach(book.lines.suffix(windowCount)) { line in
+                    AccessibilityRotorEntry(line.rotorLabel,line.id,in:messageRotor)
+                }
+            }
+            .toolbar(usesSplitNavigation ? .hidden : .automatic, for:.tabBar)
     }
     @ViewBuilder private var transcriptRows:some View {
         let lines = book.lines
@@ -795,26 +828,46 @@ private struct ConversationView: View {
             }.scrollIndicators(.hidden).transition(reduceMotion ? .opacity : .scale(scale:0.9).combined(with:.opacity))
         }
     }
-    private var modelChip: some View {
-                Button { rememberFocus(); modelDetent = initialModelDetent; modelPresentation = pickerStyle } label: {
-                    HStack(spacing:PocketSpacing.small) {
-                        Text(book.displayedModel?.name ?? (book.unavailableModel == nil ? book.modelName : "Choose a model")).adaptiveLines(1).font(.subheadline.weight(.semibold))
-                        if !book.ready { ProgressView().controlSize(.mini) }
-                        else if let percent = (book.sessionStats["contextUsage"] as? [String:Any])?["percent"] as? Double {
-                            ZStack { Circle().stroke(.secondary.opacity(0.25),lineWidth:2); Circle().trim(from:0,to:min(1,max(0,percent/100))).stroke(Color.accentColor,lineWidth:2).rotationEffect(.degrees(-90)) }
-                                .frame(width:12,height:12).accessibilityLabel("Context " + (percent/100).formatted(.percent))
-                        }
-                        if book.effort != "off" && book.effortLevels.count > 1 {
-                            Text(book.effort == "xhigh" ? "Extra high" : book.effort.capitalized).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                        }
-                        Image(systemName:"chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
-                    }.padding(.horizontal,PocketSpacing.control).padding(.vertical,PocketSpacing.small).background(controlSurface,in:Capsule())
-                     .foregroundStyle(.primary).frame(minHeight:44).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("Choose model").accessibilityLabel("Model").accessibilityInputLabels([Text(book.displayedModel?.name ?? book.modelName),Text("Choose model")]).accessibilityValue(book.displayedModel.map { $0.name + ", " + book.providers.name($0.provider) + (book.effort == "off" ? "" : ", " + book.effort) } ?? "Choose a model")
-                .composerPicker(presentation:$modelPresentation,preferred:pickerStyle,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
-                                height:460,detent:$modelDetent, onDismiss:{ modelDetent = initialModelDetent; restoreFocus() }) {
-                        ModelsView(book:book)
-                    }
+    private var modelChipLabel:some View {
+        HStack(spacing:PocketSpacing.small) {
+            Text(book.displayedModel?.name ?? (book.unavailableModel == nil ? book.modelName : "Choose a model")).adaptiveLines(1).font(.subheadline.weight(.semibold))
+            modelContextIndicator
+            if book.effort != "off" && book.effortLevels.count > 1 {
+                Text(book.effort == "xhigh" ? "Extra high" : book.effort.capitalized).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            }
+            Image(systemName:"chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
+        }.padding(.horizontal,PocketSpacing.control).padding(.vertical,PocketSpacing.small).background(controlSurface,in:Capsule())
+         .foregroundStyle(.primary).frame(minHeight:44).contentShape(Rectangle())
+    }
+    @ViewBuilder private var modelContextIndicator:some View {
+        if !book.ready { ProgressView().controlSize(.mini) }
+        else if let context = book.sessionStats["contextUsage"] as? [String:Any], let percent = context["percent"] as? Double {
+            let fraction = CGFloat(min(1,max(0,percent / 100)))
+            ZStack {
+                Circle().stroke(Color.secondary.opacity(0.25),lineWidth:2)
+                Circle().trim(from:0,to:fraction).stroke(Color.accentColor,lineWidth:2).rotationEffect(.degrees(-90))
+            }.frame(width:12,height:12).accessibilityLabel("Context " + (percent / 100).formatted(.percent))
+        }
+    }
+    private var modelDescription:String {
+        guard let model = book.displayedModel else { return String(localized:"Choose a model") }
+        var labels = [model.name,book.providers.name(model.provider)]
+        if book.effort != "off" { labels.append(book.effort) }
+        return labels.joined(separator:", ")
+    }
+    private var modelChip:some View {
+        Button {
+            rememberFocus()
+            modelDetent = initialModelDetent
+            modelPresentation = pickerStyle
+        } label: { modelChipLabel }
+        .buttonStyle(.plain).accessibilityIdentifier("Choose model").accessibilityLabel("Model")
+        .accessibilityInputLabels([Text(book.displayedModel?.name ?? book.modelName),Text("Choose model")])
+        .accessibilityValue(modelDescription)
+        .composerPicker(presentation:$modelPresentation,preferred:pickerStyle,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
+                        height:460,detent:$modelDetent, onDismiss:{ modelDetent = initialModelDetent; restoreFocus() }) {
+                ModelsView(book:book)
+            }
     }
     private var composer: some View {
         VStack(alignment:.leading,spacing:PocketSpacing.small) {

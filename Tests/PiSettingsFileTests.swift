@@ -45,3 +45,23 @@ final class PiSettingsFileTests:XCTestCase {
         XCTAssertEqual(PiSettingsFile.value("retry.enabled",in:saved) as? Bool,false)
     }
 }
+
+final class BackgroundLocationModeTests:XCTestCase {
+    func testDefaultMigrationAndIdleOptIn() throws {
+        let suite = "PocketPi.BackgroundTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName:suite))
+        defer { defaults.removePersistentDomain(forName:suite) }
+        XCTAssertEqual(BackgroundLocationMode.saved(in:defaults),.duringTasks)
+        XCTAssertTrue(BackgroundLocationMode.duringTasks.wantsUpdates(working:true))
+        XCTAssertFalse(BackgroundLocationMode.duringTasks.wantsUpdates(working:false))
+        XCTAssertFalse(BackgroundLocationMode.off.wantsUpdates(working:true))
+        defaults.set(false,forKey:"backgroundPiWithLocation")
+        XCTAssertEqual(BackgroundLocationMode.saved(in:defaults),.off)
+        defaults.set(true,forKey:"backgroundPiWithLocation")
+        XCTAssertEqual(BackgroundLocationMode.saved(in:defaults),.duringTasks)
+        defaults.set(BackgroundLocationMode.includingIdle.rawValue,forKey:"backgroundLocationMode")
+        XCTAssertTrue(BackgroundLocationMode.saved(in:defaults).wantsUpdates(working:false))
+        defaults.set(BackgroundLocationMode.off.rawValue,forKey:"backgroundLocationMode")
+        XCTAssertFalse(BackgroundLocationMode.saved(in:defaults).wantsUpdates(working:false))
+    }
+}
