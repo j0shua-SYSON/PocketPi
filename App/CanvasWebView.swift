@@ -67,8 +67,15 @@ enum CanvasState {
         let digest = SHA256.hash(data: Data(directory.standardizedFileURL.path.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
         return Workspace().support.appendingPathComponent("CanvasState", isDirectory: true).appendingPathComponent(digest + ".json")
     }
+    /// Writes run in order on one queue; the latest state is also kept in memory so a reload never reads a stale file.
+    private static let queue = DispatchQueue(label: "PocketPi.Canvas.State", qos: .utility)
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var latest: [URL: String] = [:]
     static func load(_ directory: URL) -> String {
-        guard let data = try? Data(contentsOf: file(for: directory)), data.count <= limit,
+        let target = file(for: directory)
+        lock.lock(); let cached = latest[target]; lock.unlock()
+        if let cached { return cached }
+        guard let data = try? Data(contentsOf: target), data.count <= limit,
               (try? JSONSerialization.jsonObject(with: data)) is [String: Any],
               let text = String(data: data, encoding: .utf8) else { return "{}" }
         return text
@@ -77,7 +84,8 @@ enum CanvasState {
         let data = Data(json.utf8)
         guard data.count <= limit, (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else { return }
         let target = file(for: directory)
-        DispatchQueue.global(qos: .utility).async {
+        lock.lock(); latest[target] = json; lock.unlock()
+        queue.async {
             try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: target, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
@@ -145,7 +153,8 @@ private final class CanvasScheme: NSObject, WKURLSchemeHandler {
         }.value
         switch result {
         case .success(let text):
-            watch(path)
+            // A reload while the file was being read belongs to a different page; don't watch for it.
+            if token() == expected { watch(path) }
             return (text,nil)
         case .failure(let error):
             return (nil,error.localizedDescription)
@@ -170,6 +179,8 @@ struct CanvasWebView: UIViewRepresentable {
     var logged: (CanvasLogEntry) -> Void = { _ in }
     var copied: () -> Void = {}
     var handle: CanvasHandle? = nil
+    /// False while the canvas is off screen; file watchers close until it returns.
+    var active = true
 
     /// WebKit content-blocker filters don't support alternation, so each scheme gets its own rule.
     static let offlineRules = #"""
@@ -187,17 +198,27 @@ struct CanvasWebView: UIViewRepresentable {
           const handlers = window.webkit.messageHandlers;
           const post = (type,name,value) => handlers.__HANDLER__.postMessage({token:"__TOKEN__",type,name,value:String(value)});
           const active = () => !!(navigator.userActivation && navigator.userActivation.isActive);
+          // Limits are in UTF-8 bytes, the way the app measures them.
+          const bytes = text => new TextEncoder().encode(text).length;
+          // Cuts on whole characters, so an emoji is never split into an invalid half.
+          const clip = (text,count) => {
+            const cut = Array.from(String(text)).slice(0,count).join("");
+            return cut.toWellFormed ? cut.toWellFormed() : cut;
+          };
           const deliver = (type,name,value) => {
             if (!active()) throw Error("Interact with the canvas first");
             const data = JSON.stringify(value);
-            if (typeof data !== "string" || data.length > 8192) throw Error("Canvas event is too large");
+            if (typeof data !== "string" || bytes(data) > 8192) throw Error("Canvas event is too large");
             post(type,name,data);
           };
-          const describe = value => { try { return typeof value === "string" ? value : JSON.stringify(value); } catch (_) { return String(value); } };
+          const describe = value => {
+            if (value instanceof Error) return String(value) + (value.stack ? "\n" + value.stack : "");
+            try { return typeof value === "string" ? value : JSON.stringify(value); } catch (_) { return String(value); }
+          };
           let reported = 0;
           const report = message => {
             if (reported++ > 4) return;
-            try { post("error","error",String(message).slice(0,2000)); } catch (_) {}
+            try { post("error","error",clip(message,2000)); } catch (_) {}
           };
           window.addEventListener("error",event => report((event.message || "Script error") + (event.filename ? " (" + event.filename.split("/").pop() + ":" + event.lineno + ")" : "")));
           window.addEventListener("unhandledrejection",event => report("Unhandled promise rejection: " + ((event.reason && event.reason.message) || event.reason)));
@@ -208,21 +229,28 @@ struct CanvasWebView: UIViewRepresentable {
               try {
                 const now = Date.now();
                 if (now - windowStart > 1000) { windowStart = now; logged = 0; }
-                if (logged++ < 40) post("console",level,args.map(describe).join(" ").slice(0,1000));
+                if (logged++ < 40) post("console",level,clip(args.map(describe).join(" "),1000));
               } catch (_) {}
               return original.apply(this,args);
             };
           }
           const store = __STATE__;
-          let timer = null;
-          const persist = () => {
-            clearTimeout(timer);
-            timer = setTimeout(() => {
-              const data = JSON.stringify(store);
-              if (data.length <= 262144) post("state","state",data);
-              else report("pocketpi.state is larger than 256 KB, so the latest change wasn't saved.");
-            },250);
+          // Saves right away, then at most every 250 ms while changes keep coming, and once more as the page goes away.
+          let timer = null, lastSave = 0, dirty = false;
+          const flush = () => {
+            clearTimeout(timer); timer = null;
+            if (!dirty) return;
+            dirty = false; lastSave = Date.now();
+            const data = JSON.stringify(store);
+            if (bytes(data) <= 262144) post("state","state",data);
+            else report("pocketpi.state is larger than 256 KB, so the latest change wasn't saved.");
           };
+          const persist = () => {
+            dirty = true;
+            if (timer) return;
+            timer = setTimeout(flush,Math.max(0,250 - (Date.now() - lastSave)));
+          };
+          window.addEventListener("pagehide",flush);
           const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
           const state = Object.freeze({
             get:(key,fallback=null) => Object.prototype.hasOwnProperty.call(store,key) ? clone(store[key]) : fallback,
@@ -282,7 +310,7 @@ struct CanvasWebView: UIViewRepresentable {
             if (!element || element === outline || element.nodeType !== 1) return;
             highlight(element);
             picking = false;
-            post("pick","pick",JSON.stringify({selector:selectorFor(element),html:element.outerHTML.slice(0,1500),text:(element.innerText || "").trim().slice(0,300)}));
+            post("pick","pick",JSON.stringify({selector:selectorFor(element),html:clip(element.outerHTML,1500),text:clip((element.innerText || "").trim(),300)}));
             setTimeout(() => { if (outline && !picking) outline.style.display = "none"; },1200);
           },true);
           Object.defineProperty(window,"__pocketpiNative",{value:Object.freeze({
@@ -298,7 +326,7 @@ struct CanvasWebView: UIViewRepresentable {
             copy:value => {
               if (!active()) throw Error("Interact with the canvas first");
               const text = String(value);
-              if (text.length > 65536) throw Error("Text is too long to copy");
+              if (bytes(text) > 65536) throw Error("Text is too long to copy");
               post("copy","copy",text);
             }
           })});
@@ -340,14 +368,17 @@ struct CanvasWebView: UIViewRepresentable {
         let changed = c.revision != revision || c.owner.session != session
         c.owner = self
         handle?.webView = view
+        c.setActive(active)
         if c.picking != picking {
             c.picking = picking
-            view.evaluateJavaScript("window.__pocketpiNative && window.__pocketpiNative.pick(" + (picking ? "true" : "false") + ")")
+            c.sendPicking(to:view)
         }
         guard changed else { return }
         // A live reload keeps the reader where they were instead of jumping back to the top.
         if c.revision != nil, view.url != nil { c.restoreOffset = view.scrollView.contentOffset; c.announceReload = true }
-        c.revision = revision; c.token = UUID().uuidString
+        // The new page reads its own files; the old page may still save its state once as it unloads.
+        c.stopWatching()
+        c.revision = revision; c.lastToken = c.token; c.token = UUID().uuidString
         let controller = view.configuration.userContentController
         controller.removeAllUserScripts()
         controller.addUserScript(WKUserScript(source:CanvasTheme.script,injectionTime:.atDocumentStart,forMainFrameOnly:true))
@@ -376,13 +407,17 @@ struct CanvasWebView: UIViewRepresentable {
         view.configuration.userContentController.removeScriptMessageHandler(forName:"pocketpiCanvasData",contentWorld:.page)
     }
     @MainActor final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
-        var owner: CanvasWebView, revision: Int?, token = ""
+        var owner: CanvasWebView, revision: Int?, token = "", lastToken = ""
         var ruleList: WKContentRuleList?
         var restoreOffset: CGPoint?
         var announceReload = false
         var picking = false
         weak var webView: WKWebView?
+        /// Paths the page has read (at most 16), their open watchers, and what each file looked like.
+        private var wanted = Set<String>()
         private var watched: [String:[DispatchSourceFileSystemObject]] = [:]
+        private var signatures: [String:String] = [:]
+        private var watching = true
         private var pendingChanges = Set<String>()
         private var changeGeneration = 0
         private var lastHaptic = Date.distantPast
@@ -396,6 +431,8 @@ struct CanvasWebView: UIViewRepresentable {
             if (error as NSError).code != NSURLErrorCancelled { owner.failure(error.localizedDescription) }
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // A fresh page starts with picking off; turn it back on if the user is still choosing an element.
+            if picking { sendPicking(to:webView) }
             let offset = restoreOffset; restoreOffset = nil
             if announceReload { announceReload = false; owner.reloaded() }
             guard let offset else { return }
@@ -416,8 +453,9 @@ struct CanvasWebView: UIViewRepresentable {
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.host == "workspace",
                   message.frameInfo.request.url?.scheme == "pocketpi-canvas",
-                  let body = message.body as? [String:String], !token.isEmpty, body["token"] == token,
-                  let kind = body["type"], ["prompt","event","error","console","state","pick","haptic","copy"].contains(kind),
+                  let body = message.body as? [String:String], let sent = body["token"], let kind = body["type"],
+                  !token.isEmpty, sent == token || (kind == "state" && !lastToken.isEmpty && sent == lastToken),
+                  ["prompt","event","error","console","state","pick","haptic","copy"].contains(kind),
                   let name = body["name"], name.range(of:"^[A-Za-z0-9_.-]{1,64}$",options:.regularExpression) != nil,
                   let raw = body["value"] else { return }
             let limit = kind == "state" ? CanvasState.limit : kind == "copy" ? 65536 : 8192
@@ -428,7 +466,12 @@ struct CanvasWebView: UIViewRepresentable {
             case "console": owner.logged(CanvasLogEntry(level:name,text:raw)); return
             case "state": CanvasState.save(raw,for:owner.directory); return
             case "pick":
-                guard picking, let data = raw.data(using:.utf8), let fields = try? JSONSerialization.jsonObject(with:data) as? [String:String] else { return }
+                guard picking else { return }
+                guard let data = raw.data(using:.utf8), let fields = try? JSONSerialization.jsonObject(with:data) as? [String:String] else {
+                    // The page already left picking mode; let the person tap again instead of leaving the prompt stuck.
+                    if let webView { sendPicking(to:webView) }
+                    return
+                }
                 picking = false
                 owner.picked(CanvasPick(selector:fields["selector"] ?? "",html:fields["html"] ?? "",text:fields["text"] ?? ""))
                 return
@@ -459,10 +502,24 @@ struct CanvasWebView: UIViewRepresentable {
             default: UIImpactFeedbackGenerator(style:.light).impactOccurred()
             }
         }
+        func sendPicking(to view:WKWebView) {
+            view.evaluateJavaScript("window.__pocketpiNative && window.__pocketpiNative.pick(" + (picking ? "true" : "false") + ")")
+        }
+        private func location(_ path:String) -> URL { CanvasFiles(directory:owner.directory).workspace.appendingPathComponent(path) }
+        /// Modification date, size and file number, so a neighbour changing in the same folder isn't reported as this file.
+        private func signature(_ path:String) -> String {
+            guard let values = try? FileManager.default.attributesOfItem(atPath:location(path).path) else { return "missing" }
+            let date = (values[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            return "\(date)|\((values[.size] as? NSNumber)?.int64Value ?? -1)|\((values[.systemFileNumber] as? NSNumber)?.int64Value ?? -1)"
+        }
         /// Files the page has read are watched; a change fires `pocketpi-change` so dashboards update in place.
         func watchFile(_ path:String) {
-            guard watched[path] == nil, watched.count < 16 else { return }
-            let file = CanvasFiles(directory:owner.directory).workspace.appendingPathComponent(path)
+            guard !token.isEmpty, wanted.contains(path) || wanted.count < 16 else { return }
+            if wanted.insert(path).inserted { signatures[path] = signature(path) }
+            if watching && watched[path] == nil { openWatch(path) }
+        }
+        private func openWatch(_ path:String) {
+            let file = location(path)
             var sources:[DispatchSourceFileSystemObject] = []
             for url in [file,file.deletingLastPathComponent()] {
                 let fd = open(url.path,O_EVTONLY)
@@ -474,9 +531,30 @@ struct CanvasWebView: UIViewRepresentable {
             }
             watched[path] = sources
         }
-        func stopWatching() {
+        private func closeWatches() {
             for sources in watched.values { sources.forEach { $0.cancel() } }
             watched.removeAll(); pendingChanges.removeAll()
+        }
+        func stopWatching() {
+            closeWatches()
+            wanted.removeAll(); signatures.removeAll()
+        }
+        /// Off screen the watchers close; back on screen they reopen and report anything that changed meanwhile.
+        func setActive(_ now:Bool) {
+            guard now != watching else { return }
+            watching = now
+            if !now { closeWatches(); return }
+            for path in wanted {
+                openWatch(path)
+                announceIfChanged(path)
+            }
+        }
+        private func announceIfChanged(_ path:String) {
+            let now = signature(path)
+            guard signatures[path] != now else { return }
+            signatures[path] = now
+            guard let data = try? JSONSerialization.data(withJSONObject:[path]), let list = String(data:data,encoding:.utf8) else { return }
+            webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('pocketpi-change',{detail:{path:" + list + "[0]}}))")
         }
         private func fileChanged(_ path:String) {
             pendingChanges.insert(path); changeGeneration += 1
@@ -484,12 +562,11 @@ struct CanvasWebView: UIViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline:.now() + 0.2) { [weak self] in
                 guard let self, self.changeGeneration == generation else { return }
                 let paths = self.pendingChanges; self.pendingChanges.removeAll()
-                for path in paths {
+                for path in paths where self.watching && self.wanted.contains(path) {
                     // A save that replaces the file needs a fresh watch on the new one.
                     self.watched.removeValue(forKey:path)?.forEach { $0.cancel() }
-                    self.watchFile(path)
-                    guard let data = try? JSONSerialization.data(withJSONObject:[path]), let list = String(data:data,encoding:.utf8) else { continue }
-                    self.webView?.evaluateJavaScript("window.dispatchEvent(new CustomEvent('pocketpi-change',{detail:{path:" + list + "[0]}}))")
+                    self.openWatch(path)
+                    self.announceIfChanged(path)
                 }
             }
         }
@@ -509,8 +586,9 @@ struct CanvasWebView: UIViewRepresentable {
             if type == "console", console.count < 60 { console.append(["level":body["name"] ?? "log","text":body["value"] ?? ""]) }
         }
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            // Same rule as the live canvas: frames stay blank there, so Pi mustn't see them working here.
             let url = action.request.url
-            decisionHandler(url?.scheme == "pocketpi-canvas" && url?.host == "workspace" ? .allow : .cancel)
+            decisionHandler(action.targetFrame?.isMainFrame == true && url?.scheme == "pocketpi-canvas" && url?.host == "workspace" ? .allow : .cancel)
         }
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { finish(nil) }
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { finish(error) }
@@ -519,6 +597,27 @@ struct CanvasWebView: UIViewRepresentable {
             guard let continuation = finished else { return }
             finished = nil
             if let error { continuation.resume(throwing:error) } else { continuation.resume() }
+        }
+    }
+
+    /// Resolves once, from the callback or the timer, whichever comes first.
+    @MainActor private final class Reply<Value> {
+        var continuation: CheckedContinuation<Value,Error>?
+        func resolve(_ result:Result<Value,Error>) {
+            guard let continuation else { return }
+            self.continuation = nil
+            continuation.resume(with:result)
+        }
+    }
+    /// A page stuck in a script loop never answers WebKit callbacks; without a limit Pi's native tools would wait forever.
+    private static func bounded<T>(_ seconds:TimeInterval, _ start:(@escaping (Result<T,Error>) -> Void) -> Void) async throws -> T {
+        let reply = Reply<T>()
+        return try await withCheckedThrowingContinuation { continuation in
+            reply.continuation = continuation
+            DispatchQueue.main.asyncAfter(deadline:.now() + max(0.5,seconds)) {
+                reply.resolve(.failure(PocketError(String(localized:"The canvas stopped responding. A script on the page may be stuck in a loop."))))
+            }
+            start { result in reply.resolve(result) }
         }
     }
 
@@ -575,9 +674,9 @@ struct CanvasWebView: UIViewRepresentable {
         }
         // Give scripts, charts and fonts a moment to settle, as they would on screen.
         try? await Task.sleep(for:.milliseconds(700))
-        let summary:String = await withCheckedContinuation { continuation in
+        let summary:String = try await bounded(min(5,deadline.timeIntervalSinceNow - 3)) { done in
             view.evaluateJavaScript("JSON.stringify({title:document.title,height:Math.ceil(Math.max(document.documentElement.scrollHeight,document.body ? document.body.scrollHeight : 0)),text:(document.body ? document.body.innerText : '').slice(0,6000)})") { value,_ in
-                continuation.resume(returning:value as? String ?? "{}")
+                done(.success(value as? String ?? "{}"))
             }
         }
         let info = (try? JSONSerialization.jsonObject(with:Data(summary.utf8))) as? [String:Any] ?? [:]
@@ -586,15 +685,26 @@ struct CanvasWebView: UIViewRepresentable {
         view.frame.size.height = height; host.frame.size.height = height
         view.layoutIfNeeded()
         try? await Task.sleep(for:.milliseconds(200))
-        let image:UIImage = try await withCheckedThrowingContinuation { continuation in
+        let image:UIImage = try await bounded(min(8,deadline.timeIntervalSinceNow - 1)) { done in
             let snapshot = WKSnapshotConfiguration()
             snapshot.snapshotWidth = NSNumber(value:Double(min(width,800)))
             view.takeSnapshot(with:snapshot) { image,error in
-                if let image { continuation.resume(returning:image) }
-                else { continuation.resume(throwing:error ?? PocketError(String(localized:"Couldn’t capture the canvas."))) }
+                if let image { done(.success(image)) }
+                else { done(.failure(error ?? PocketError(String(localized:"Couldn’t capture the canvas.")))) }
             }
         }
-        guard let jpeg = image.jpegData(compressionQuality:0.72) else { throw PocketError(String(localized:"Couldn’t capture the canvas.")) }
+        // Snapshots come at screen scale (3× on most iPhones). Model providers limit image size, so keep the
+        // long side at 2000 pixels and at most 2× the page's points.
+        let factor = min(2,2000 / max(1,max(image.size.width,image.size.height)))
+        let size = CGSize(width:(image.size.width * factor).rounded(),height:(image.size.height * factor).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1; format.opaque = true
+        let scaled = UIGraphicsImageRenderer(size:size,format:format).image { context in
+            (dark ? UIColor.black : UIColor.white).setFill()
+            context.fill(CGRect(origin:.zero,size:size))
+            image.draw(in:CGRect(origin:.zero,size:size))
+        }
+        guard let jpeg = scaled.jpegData(compressionQuality:0.72) else { throw PocketError(String(localized:"Couldn’t capture the canvas.")) }
         let result:[String:Any] = [
             "title":info["title"] as? String ?? "", "width":Int(width), "height":pageHeight, "appearance":dark ? "dark" : "light",
             "errors":capture.errors, "console":capture.console, "text":info["text"] as? String ?? "",

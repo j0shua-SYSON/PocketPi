@@ -78,6 +78,7 @@ private struct ConversationView: View {
     @Environment(\.verticalSizeClass) private var heightClass
     @SceneStorage("destination") private var destination = Destination.chat
     @SceneStorage("canvasPanel") private var showCanvasPanel = false
+    @State private var chatWidth = CGFloat.infinity
     @State private var returnAfterFolderChange = false
     @ScaledMetric(relativeTo:.body) private var readingWidth: CGFloat = 680
     private let drafts:DraftStore
@@ -552,25 +553,29 @@ private struct ConversationView: View {
             destination = .chat; compactChatOpen = true; column = .detail
         },ask:askFromCanvas)
     }
-    private var showsCanvasPanel:Bool { usesSplitNavigation && showCanvasPanel && destination == .chat }
+    /// The panel needs 320 points and the chat beside it at least 360.
+    private var canvasPanelFits:Bool { chatWidth >= 680 }
+    /// Stays mounted while another tab is open, so the page keeps its state; it only pauses off screen.
+    private var showsCanvasPanel:Bool { usesSplitNavigation && showCanvasPanel && canvasPanelFits }
     /// On iPad the canvas can sit beside the chat, so the page updates in view while Pi works on it.
     private var chatWithCanvas: some View {
         HStack(spacing:0) {
             conversation
             if showsCanvasPanel {
                 Divider().ignoresSafeArea()
-                LiveCanvas(book:book,visible:showsCanvasPanel,chat:{},ask:askFromCanvas,embedded:true,
+                LiveCanvas(book:book,visible:destination == .chat,chat:{},ask:askFromCanvas,embedded:true,
                            close:{ withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel = false } },
                            expand:{ destination = .canvas; column = .detail })
-                    .containerRelativeFrame(.horizontal) { length,_ in max(320,length * 0.42) }
+                    .containerRelativeFrame(.horizontal) { length,_ in min(max(320,length * 0.42),max(320,length - 360)) }
                     .transition(.move(edge:.trailing))
             }
         }
+        .onGeometryChange(for:CGFloat.self) { proxy in proxy.size.width } action: { width in chatWidth = width }
     }
-    /// From a tool step that edited the canvas: beside the chat on iPad, the Canvas tab on iPhone.
+    /// From a tool step that edited the canvas: beside the chat when there's room, otherwise the Canvas tab.
     private func openCanvas() {
-        if usesSplitNavigation { withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel = true } }
-        else { destination = .canvas }
+        if usesSplitNavigation && canvasPanelFits { withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel = true } }
+        else { destination = .canvas; column = .detail }
     }
     private var browserScreen: some View {
         BrowserView(browser:book.selectedBrowser,profile:$book.browserProfile,backToChat:{
@@ -944,7 +949,9 @@ private struct ConversationView: View {
     @ToolbarContentBuilder private var chatActions:some ToolbarContent {
         if usesSplitNavigation {
             ToolbarItem(placement:.topBarTrailing) {
-                Button(showCanvasPanel ? "Hide Canvas" : "Show Canvas",systemImage:"sidebar.right") {
+                Button(showsCanvasPanel ? "Hide Canvas" : "Show Canvas",systemImage:"sidebar.right") {
+                    // Too narrow for a panel (Split View, Slide Over): open the full canvas instead.
+                    guard canvasPanelFits else { destination = .canvas; column = .detail; return }
                     withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel.toggle() }
                 }.accessibilityIdentifier("toggle-canvas-panel")
             }

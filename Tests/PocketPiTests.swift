@@ -31,6 +31,12 @@ final class PocketPiTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:start)],timeout:120),.completed,app.debugDescription)
             start.tap()
             let editor = app.textViews["composer"].firstMatch
+            // Drafts survive relaunches, so text an earlier test left behind (PackageGalleryTests inserts
+            // "/package-proof ") would otherwise block every fresh chat after it.
+            if editor.waitForExistence(timeout:10), let stale = editor.value as? String, !stale.isEmpty {
+                editor.coordinate(withNormalizedOffset:CGVector(dx:0.99,dy:0.99)).tap()
+                editor.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:stale.count + 2))
+            }
             let empty = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
                 // An empty draft shows Dictate in place of Send.
                 let send = app.buttons["Send message"].firstMatch

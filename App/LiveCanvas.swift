@@ -100,13 +100,13 @@ struct LiveCanvas: View {
 
     private var core: some View {
         panel
-            .onChange(of:directory,initial:true) { _,url in pending = nil; issue = nil; pageError = nil; logs = []; watch.start(url); if !active { watch.pause() } }
+            .onChange(of:directory,initial:true) { _,url in pending = nil; issue = nil; pageError = nil; logs = []; picking = false; selection = nil; watch.start(url); if !active { watch.pause() } }
             .onChange(of:active) { _,now in
                 if now { watch.resume() } else { watch.pause(); picking = false }
                 if !visible && fullscreen { fullscreen = false }
             }
             .onChange(of:watch.revision) { pageError = nil; picking = false }
-            .onChange(of:book.composerID) { pending = nil; selection = nil }
+            .onChange(of:book.composerID) { pending = nil; selection = nil; picking = false }
             // Cancelling the sources closes their file handles when the view goes away (iPad rebuilds it per visit).
             .onDisappear { watch.pause(); picking = false }
             .sensoryFeedback(.success,trigger:sent) { _,new in new }
@@ -160,14 +160,14 @@ struct LiveCanvas: View {
                               picking:picking,
                               picked:{ pick in
                                   withAnimation(.pocketLayout(reduceMotion)) { picking = false; selection = pick; request = "" }
-                                  requestFocused = true
                               },
                               logged:{ entry in
                                   logs.append(entry)
                                   if logs.count > 200 { logs.removeFirst(logs.count - 200) }
                               },
                               copied:{ flash(.copied,for:1.4) },
-                              handle:handle)
+                              handle:handle,
+                              active:active)
                     .id(directory)
                     .ignoresSafeArea(.container,edges:fullscreen ? .all : [])
             } else { emptyState }
@@ -296,6 +296,13 @@ struct LiveCanvas: View {
                 .padding(.horizontal,10).padding(.vertical,8)
                 .background(PocketFill.inset,in:RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous))
                 .onSubmit(sendPick)
+                // A multi-line field inserts Return as text, so treat a typed newline at the end as Send.
+                .onChange(of:request) { old,new in
+                    guard new.hasSuffix("\n"), new.dropLast() == old else { return }
+                    request = old
+                    sendPick()
+                }
+                .task(id:pick.id) { requestFocused = true }
             HStack {
                 Button("Cancel") { withAnimation(.pocketLayout(reduceMotion)) { selection = nil } }
                 Spacer()
