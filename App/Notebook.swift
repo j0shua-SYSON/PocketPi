@@ -143,6 +143,17 @@ final class Notebook {
         composerIDs[key] = id
         // Know about saved providers before the first frame, so returning users never see the welcome screen flash.
         refreshProviders()
+        // Pi takes a while to start in the guest; show the models it reported last time until it answers.
+        models = cachedModels()
+    }
+    private static var catalogCache: URL { Workspace().support.appendingPathComponent("ModelCatalog.json") }
+    /// The last catalog Pi reported, limited to providers that are still connected. Only for display:
+    /// nothing is chosen or flagged as unavailable until Pi's own list arrives.
+    private func cachedModels() -> [ModelChoice] {
+        guard let data = try? Data(contentsOf:Self.catalogCache),
+              let list = try? JSONSerialization.jsonObject(with:data) as? [[String:Any]] else { return [] }
+        let connected = Set(configuredProviders)
+        return list.compactMap(ModelChoice.init).filter { connected.contains($0.provider) }
     }
     private var resumingEmptyDraft = false
     private(set) var openingSession:SavedSession?
@@ -512,7 +523,7 @@ final class Notebook {
         commands = []
         history = ConversationHistory()
         catalogLoaded = false; modelCatalogError = nil; modelCatalogDetail = nil; modelRequest = nil; reportedModel = nil
-        model = nil; models = []; effortLevels = []; unavailableModel = nil
+        model = nil; models = cachedModels(); effortLevels = []; unavailableModel = nil
     }
     func retryModelCatalog() {
         guard ready else { return }
@@ -957,6 +968,10 @@ final class Notebook {
                 modelCatalogError = nil; modelCatalogDetail = nil
                 models = (data["models"] as? [[String:Any]] ?? []).compactMap(ModelChoice.init)
                 catalogLoaded = true
+                if let list = data["models"] as? [[String:Any]], let json = try? JSONSerialization.data(withJSONObject:list) {
+                    let file = Self.catalogCache
+                    DispatchQueue.global(qos:.utility).async { try? json.write(to:file,options:.atomic) }
+                }
                 updateModelMenus()
                 matchModel()
             case "set_model":

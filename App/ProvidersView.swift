@@ -56,7 +56,8 @@ struct ModelsView: View {
 
                                     PocketRow(title:book.providers.name(provider),detail:book.model?.provider == provider ? book.model?.name ?? "" : "")
                                     Spacer()
-                                     if !book.loadingProviders && book.modelCatalogError == nil && book.runtimeFailure == nil {
+                                     // Counts come from the last known list while Pi starts, so they show right away.
+                                     if (!book.loadingProviders || groups[provider] != nil) && book.modelCatalogError == nil && book.runtimeFailure == nil {
                                          Text("\(groups[provider]?.count ?? 0) models").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                      }
                                 }
@@ -137,12 +138,24 @@ private struct ModelCatalogStatus: View {
             Text("The model list is unavailable.").foregroundStyle(.secondary)
             if book.runtimeFailure?.canRetry == true { Button("Restart Pi",action:book.retryRuntime) }
         } else {
-            VStack(spacing:PocketSpacing.small) {
-                ProgressView().accessibilityIdentifier("provider-spinner").accessibilityHidden(true)
-                Text("Loading models…").font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("provider-status")
-            }.frame(maxWidth:.infinity,minHeight:86,alignment:.center)
-             .multilineTextAlignment(.center)
-             .listRowInsets(EdgeInsets(top:4,leading:12,bottom:4,trailing:12))
+            if book.models.isEmpty {
+                VStack(spacing:PocketSpacing.small) {
+                    ProgressView().accessibilityIdentifier("provider-spinner").accessibilityHidden(true)
+                    Text("Loading models…").font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("provider-status")
+                    Text("Pi is starting. This can take a little while the first time.").font(.footnote).foregroundStyle(.tertiary)
+                }.frame(maxWidth:.infinity,minHeight:86,alignment:.center)
+                 .multilineTextAlignment(.center)
+                 .listRowInsets(EdgeInsets(top:4,leading:12,bottom:4,trailing:12))
+            } else {
+                // The list above is from last time; it refreshes when Pi answers.
+                HStack(spacing:PocketSpacing.small) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text("Updating models…").font(.footnote).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth:.infinity,alignment:.center)
+                .accessibilityElement(children:.combine)
+                .accessibilityIdentifier("provider-updating")
+            }
         }
     }
 }
