@@ -17,8 +17,8 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
         switch self {
         case .empty: String(localized:"A folder with instructions for Pi.")
         case .webPage: String(localized:"HTML, CSS and JavaScript you can preview in the Canvas.")
-        case .python: String(localized:"A Python 3 script with a README.")
-        case .node: String(localized:"A Node.js module with package.json.")
+        case .python: String(localized:"A Python 3 script with a README and a setup script that installs Python.")
+        case .node: String(localized:"A Node.js module with package.json and a setup script that installs Node.")
         case .notes: String(localized:"Markdown notes Pi can organize and summarize.")
         }
     }
@@ -46,14 +46,16 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
             ]
         case .python:
             return [
-                "AGENTS.md": instructions + "A Python 3 project. Run it with `python3 main.py`. Prefer the standard library; add dependencies to requirements.txt.\n",
+                "AGENTS.md": instructions + "A Python 3 project. Run it with `python3 main.py`. Prefer the standard library; add dependencies to requirements.txt. .pocketpi/setup.sh installs Python in the Linux workstation; add any other tools the project needs there too.\n",
+                ".pocketpi/setup.sh": "#!/bin/sh\n# Installs what this project needs in PocketPi's Linux workstation.\nset -e\napk add --no-cache python3 py3-pip\nif [ -f requirements.txt ]; then python3 -m venv .venv && .venv/bin/pip install -r requirements.txt; fi\n",
                 "main.py": "def main() -> None:\n    print(\"Hello from \(name)!\")\n\n\nif __name__ == \"__main__\":\n    main()\n",
                 "README.md": "# \(name)\n\nRun with `python3 main.py`.\n"
             ]
         case .node:
             let package = name.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }.reduce(into:"") { $0.append($1) }
             return [
-                "AGENTS.md": instructions + "A Node.js project using ES modules. Run it with `node index.mjs`. Keep dependencies minimal.\n",
+                "AGENTS.md": instructions + "A Node.js project using ES modules. Run it with `node index.mjs` (or `bun index.mjs`, which is already installed). Keep dependencies minimal. .pocketpi/setup.sh installs Node.js and the dependencies; add any other tools the project needs there too.\n",
+                ".pocketpi/setup.sh": "#!/bin/sh\n# Installs what this project needs in PocketPi's Linux workstation.\nset -e\napk add --no-cache nodejs npm\nif [ -f package.json ]; then npm install; fi\n",
                 "index.mjs": "console.log(\"Hello from \(name)!\");\n",
                 "package.json": "{\n  \"name\": \"\(package.isEmpty ? "project" : package)\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"start\": \"node index.mjs\" }\n}\n"
             ]

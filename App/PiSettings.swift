@@ -47,6 +47,7 @@ struct PiSettingsView: View {
                     NavigationLink { PermissionSettings(controls:$controls) } label: {
                         LabeledContent { Text(verbatim:controls.level.title) } label: { Label("Permissions",systemImage:"hand.raised") }
                     }.accessibilityIdentifier("permissions")
+                    NavigationLink { SecretsView(book:book) } label: { Label("Secrets",systemImage:"key.horizontal") }
                     NavigationLink { BackgroundSettings(activity:book.background) } label: { Label("Background Activity",systemImage:"hourglass") }
                     NavigationLink { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty) } label: { Label("Web Search",systemImage:"globe") }
                 }

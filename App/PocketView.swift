@@ -162,6 +162,8 @@ private struct ConversationView: View {
     @State private var writing = false
     @State private var focusNextComposer = false
     @State private var showPalette = false
+    private enum ToolSheet: String, Identifiable { case sourceControl, secrets; var id: String { rawValue } }
+    @State private var toolSheet: ToolSheet?
     // Haptic triggers: each change plays its feedback once.
     @State private var sentMessages = 0
     @State private var newChats = 0
@@ -277,6 +279,17 @@ private struct ConversationView: View {
             ProviderManagement(book:book) { _ in showProviders = false }
         }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
+        .sheet(item:$toolSheet) { sheet in
+            NavigationStack {
+                Group {
+                    switch sheet {
+                    case .sourceControl: SourceControlView(book:book)
+                    case .secrets: SecretsView(book:book)
+                    }
+                }
+                .toolbar { ToolbarItem(placement:.cancellationAction) { SheetClose { toolSheet = nil } } }
+            }
+        }
         .sheet(isPresented:$showPalette,onDismiss:{ let action = paletteAction; paletteAction = nil; action?() }) {
             CommandPalette(entries:paletteEntries) { entry in paletteAction = entry.run }
         }
@@ -358,9 +371,16 @@ private struct ConversationView: View {
             destination = .canvas; column = .detail
             return
         }
+        if case let .draft(text) = first {
+            _ = AppRoutes.shared.take()
+            destination = .chat; compactChatOpen = true; column = .detail
+            draft = draft.isEmpty ? text : draft + (draft.hasSuffix("\n") ? "" : "\n") + text
+            writing = true
+            return
+        }
         destination = .chat; compactChatOpen = true; column = .detail
         switch first {
-        case .canvas: break
+        case .canvas, .draft: break
         case .newChat:
             guard book.canOpenNewChat else { return }
             _ = AppRoutes.shared.take(); newChat()
@@ -450,6 +470,8 @@ private struct ConversationView: View {
         items.append(PaletteEntry(id:"models",kind:.action,title:String(localized:"Choose Model"),symbol:"cpu",keywords:"provider") { showModelSheet = true })
         items.append(PaletteEntry(id:"providers",kind:.action,title:String(localized:"Manage Providers"),symbol:"key",keywords:"api key sign in account") { showProviders = true })
         items.append(PaletteEntry(id:"packages",kind:.action,title:String(localized:"Packages"),symbol:"shippingbox",keywords:"install extensions skills gallery") { showPackages = true })
+        items.append(PaletteEntry(id:"source-control",kind:.action,title:String(localized:"Source Control"),symbol:"arrow.triangle.branch",keywords:"git commit push pull branch diff") { toolSheet = .sourceControl })
+        items.append(PaletteEntry(id:"secrets",kind:.action,title:String(localized:"Secrets"),symbol:"key.horizontal",keywords:"environment variables token api key env") { toolSheet = .secrets })
         items.append(PaletteEntry(id:"settings",kind:.action,title:String(localized:"Settings"),symbol:"gearshape",keywords:"preferences options") { showSettings = true })
         for place in Destination.allCases {
             items.append(PaletteEntry(id:"place-" + place.rawValue,kind:.place,title:String(localized:place.title),symbol:place.symbol,current:destination == place) {

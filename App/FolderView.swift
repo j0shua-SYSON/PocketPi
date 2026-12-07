@@ -10,10 +10,18 @@ struct FolderView: View {
     @State private var renewing: UUID?
     @State private var removing:MountedFolder?
     @State private var creatingProject = false
+    @State private var setupScript:URL?
     /// The open folder's files, or nil while it can't be reached (so Browse and Instructions never fall back to another folder).
     private var currentRoot:URL? {
         guard book.unavailableFolder == nil else { return nil }
         return book.currentFolder == nil ? book.rpc.workspace.documents : book.folders.first { $0.id == book.currentFolder }?.resolvedURL
+    }
+    /// The open folder's path in the Linux guest.
+    private var piRoot:String { book.folders.first { $0.id == book.currentFolder }?.point ?? "/workspace" }
+    /// From the editor: close the browser and put the question in the chat's composer.
+    private func askPi(_ text:String) {
+        browsing = false
+        AppRoutes.shared.append(.draft(text))
     }
     private var currentName:String { book.folders.first { $0.id == book.currentFolder }?.name ?? String(localized:"PocketPi Files") }
 
@@ -53,6 +61,15 @@ struct FolderView: View {
                     if let root = currentRoot { InstructionsEditor(directory:root) }
                 } label: { actionLabel("Folder Instructions",symbol:"doc.badge.gearshape") }
                     .disabled(currentRoot == nil)
+                if let root = currentRoot, let script = ProjectSetup.script(in:root) {
+                    Button { setupScript = script } label: {
+                        actionLabel(ProjectSetup.isCurrent(script,folder:book.currentFolder) ? "Run Setup Script Again" : "Run Setup Script",symbol:"wrench.and.screwdriver")
+                    }.accessibilityIdentifier("run-setup")
+                }
+                NavigationLink { SourceControlView(book:book) } label: { actionLabel("Source Control",symbol:"arrow.triangle.branch") }
+                    .disabled(currentRoot == nil).accessibilityIdentifier("source-control")
+                NavigationLink { SecretsView(book:book) } label: { actionLabel("Secrets",symbol:"key.horizontal") }
+                    .accessibilityIdentifier("folder-secrets")
             } header: { Text(currentName) }
         }
         .refreshable {
@@ -67,15 +84,18 @@ struct FolderView: View {
             if let root = currentRoot {
                 let title = root == book.rpc.workspace.documents ? String(localized:"PocketPi Files") : currentName
                 NavigationStack {
-                    WorkspaceDirectory(kind:.browse,url:root,root:root,copying:false,openFiles:{},paste:{ _ in },select:{ _ in }).navigationTitle(title)
+                    WorkspaceDirectory(kind:.browse,url:root,root:root,copying:false,openFiles:{},paste:{ _ in },select:{ _ in },piRoot:piRoot,ask:askPi).navigationTitle(title)
                         .navigationBarTitleDisplayMode(.inline)
                         .navigationDestination(for:URL.self) { url in
-                            WorkspaceDirectory(kind:.browse,url:url,root:root,copying:false,openFiles:{},paste:{ _ in },select:{ _ in })
+                            WorkspaceDirectory(kind:.browse,url:url,root:root,copying:false,openFiles:{},paste:{ _ in },select:{ _ in },piRoot:piRoot,ask:askPi)
                                 .navigationTitle(url.lastPathComponent).navigationBarTitleDisplayMode(.inline)
                         }
                         .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { browsing = false } } }
                 }
             }
+        }
+        .sheet(isPresented:Binding(get:{ setupScript != nil },set:{ if !$0 { setupScript = nil } })) {
+            if let setupScript { ProjectSetupView(book:book,script:setupScript) }
         }
         .sheet(isPresented:$creatingProject) {
             NewProjectView(root:book.rpc.workspace.documents) { folder in

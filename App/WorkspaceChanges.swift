@@ -245,7 +245,8 @@ private struct ChangePreview: View {
     }
 }
 
-private struct DiffRow: View {
+/// One line of a diff, shared by Files Changed and Source Control.
+struct DiffRow: View {
     let row:LineDiff.Row
     @ScaledMetric(relativeTo:.caption) private var numberWidth:CGFloat = 30
     var body:some View {

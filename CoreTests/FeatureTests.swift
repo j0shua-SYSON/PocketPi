@@ -48,6 +48,41 @@ final class FeatureTests: XCTestCase {
         XCTAssertEqual(ChatExport.filename("  "), "Chat")
     }
 
+    func testSecretsParseEnvFilesAndRejectReservedNames() {
+        let pairs = ProjectSecrets.parse("# comment\nexport API_KEY=\"abc 123\"\nEMPTY=\n bad line\nTOKEN='x=y'\n")
+        XCTAssertEqual(pairs.map { $0.0 }, ["API_KEY","EMPTY","TOKEN"])
+        XCTAssertEqual(pairs.map { $0.1 }, ["abc 123","","x=y"])
+        XCTAssertNil(ProjectSecrets.problem(name:"GITHUB_TOKEN", value:"ghp_x"))
+        for name in ["PATH","HOME","PI_OFFLINE","BUN_X","1ABC","WITH SPACE",""] {
+            XCTAssertNotNil(ProjectSecrets.problem(name:name, value:"x"), name)
+        }
+        XCTAssertNotNil(ProjectSecrets.problem(name:"OK", value:"a\0b"))
+        XCTAssertEqual(SecretsView.masked("ghp_1234567890abcd"), "••••••••abcd")
+        XCTAssertEqual(SecretsView.masked("short"), "•••••")
+    }
+
+    func testGitStatusAndDiffParsing() {
+        let status = "## main...origin/main [ahead 2, behind 1]\0 M App/a.swift\0A  new.txt\0R  b.txt\0old.txt\0?? notes.md\0"
+        let parsed = GitRepository.parseStatus(status)
+        XCTAssertEqual(parsed.branch, "main")
+        XCTAssertEqual(parsed.upstream, "origin/main")
+        XCTAssertEqual(parsed.ahead, 2)
+        XCTAssertEqual(parsed.behind, 1)
+        XCTAssertEqual(parsed.changes.map(\.path), ["App/a.swift","new.txt","b.txt","notes.md"])
+        XCTAssertEqual(parsed.changes.filter(\.staged).map(\.path), ["new.txt","b.txt"])
+        XCTAssertEqual(parsed.changes.filter(\.unstaged).map(\.path), ["App/a.swift","notes.md"])
+        XCTAssertEqual(parsed.changes[2].original, "old.txt")
+        XCTAssertTrue(parsed.changes[3].untracked)
+        XCTAssertEqual(GitRepository.parseStatus("## No commits yet on main\0").branch, "main")
+
+        let diff = GitRepository.diffRows("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n line1\n-old\n+new\n line3\n")
+        XCTAssertEqual(diff.rows.map(\.kind), [.context,.removed,.added,.context])
+        XCTAssertEqual(diff.rows.map(\.old), [1,2,nil,3])
+        XCTAssertEqual(diff.rows.map(\.new), [1,nil,2,3])
+        XCTAssertEqual(diff.added, 1)
+        XCTAssertEqual(diff.removed, 1)
+    }
+
     func testProjectTemplatesCreateFilesAndAvoidNameClashes() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("templates-" + UUID().uuidString, isDirectory:true)
         try FileManager.default.createDirectory(at:root, withIntermediateDirectories:true)

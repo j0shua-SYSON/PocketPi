@@ -269,6 +269,10 @@ struct WorkspaceDirectory: View {
     let paste:([NSItemProvider]) -> Void
     var selectedFiles: Set<URL>?
     let select: (URL) -> Void
+    /// Browsing only: the folder's path in the Linux guest, and where Ask Pi About This sends its draft.
+    var piRoot: String? = nil
+    var ask: ((String) -> Void)? = nil
+    @State private var editing: URL?
     @State private var query = ""
     @AppStorage("workspaceFileSort") private var sort = "name"
     @State private var preview:URL?
@@ -330,6 +334,11 @@ struct WorkspaceDirectory: View {
         }
         .searchable(text:$query,prompt:Text(String(localized:"Search \(url == root ? rootName : url.lastPathComponent)")))
         .quickLookPreview($preview)
+        .sheet(isPresented:Binding(get:{ editing != nil },set:{ if !$0 { editing = nil } })) {
+            if let editing {
+                NavigationStack { CodeEditor(url:editing,piPath:piPath(for:editing),ask:ask) }
+            }
+        }
         .task(id:query) { await search() }
         .task(id: url) { await load() }
         .refreshable { await load() }
@@ -384,7 +393,10 @@ struct WorkspaceDirectory: View {
                 .accessibilityValue(String(localized:"Folder")).accessibilityIdentifier("workspace-item-" + entry.url.lastPathComponent)
         } else {
             let chosen = selectedFiles?.contains(entry.url) == true
-            Button { if kind == .browse { preview = entry.url } else { select(entry.url) } } label: {
+            Button {
+                if kind == .browse { if CodeEditor.isText(entry.url) { editing = entry.url } else { preview = entry.url } }
+                else { select(entry.url) }
+            } label: {
                 HStack(spacing:PocketSpacing.small) {
                     entryLabel(entry,recent:recent)
                     if selectedFiles != nil {
@@ -394,12 +406,18 @@ struct WorkspaceDirectory: View {
                 }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityValue(String(localized:"File"))
             .contextMenu {
+                if kind == .browse && CodeEditor.isText(entry.url) { Button("Edit",systemImage:"pencil") { editing = entry.url } }
                 Button("Quick Look",systemImage:"eye") { preview = entry.url }
                 ShareLink(item:entry.url)
             }
             .accessibilityAddTraits(chosen ? .isSelected : [])
             .accessibilityIdentifier("workspace-item-" + entry.url.lastPathComponent)
         }
+    }
+    /// The path Pi uses for a file, such as /workspace/app/main.py.
+    private func piPath(for file:URL) -> String {
+        let relative = Folders.workspacePath(file,root:root) ?? file.lastPathComponent
+        return (piRoot ?? "/workspace") + (relative.isEmpty ? "" : "/" + relative)
     }
     private func entryLabel(_ entry:Entry,recent:Bool) -> some View {
         HStack(spacing:PocketSpacing.control) {

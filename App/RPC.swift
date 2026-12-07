@@ -70,7 +70,11 @@ final class RPC {
                     cwd = entry.point
                 }
                 var handle:OpaquePointer?, reader:Int32 = -1
-                let status = pp_pty_start(cwd,Int32(columns),Int32(rows),&handle,&reader)
+                // Project secrets reach the shell as environment variables.
+                let environment = ProjectSecrets.environment(for:folder)
+                let status = environment.withUnsafeBufferPointer { block in
+                    pp_pty_start_env(cwd,Int32(columns),Int32(rows),&handle,&reader,block.baseAddress)
+                }
                 guard status == 0, let handle else {
                     self.log.error("Terminal launch failed with status \(status)")
                     throw PocketError(String(localized:"The terminal couldn’t start. Reconnect the working folder and try again."))
@@ -78,6 +82,84 @@ final class RPC {
                 return (handle,FileHandle(fileDescriptor:reader,closeOnDealloc:true))
             }
             DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    /// The result of a command the app ran in the guest.
+    struct CommandResult: Sendable {
+        let status: Int32
+        let output: String
+        var succeeded: Bool { status == 0 }
+    }
+    private let commands = DispatchQueue(label:"PocketPi.Commands",qos:.userInitiated)
+    private final class CommandOutput: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        func append(_ chunk:Data) {
+            lock.lock(); data.append(chunk)
+            if data.count > 1_048_576 { data = Data(data.suffix(1_048_576)) }
+            lock.unlock()
+        }
+        var text: String { lock.lock(); defer { lock.unlock() }; return String(decoding:data,as:UTF8.self) }
+    }
+    /// Runs a shell command in a folder of the guest, alongside Pi, and returns its exit status and output
+    /// (stdout and stderr together, the last 1 MB). Used for Source Control and project setup scripts.
+    /// `progress` receives output as it arrives. The command is stopped after `timeout` seconds.
+    func run(_ command:String, in folder:UUID?, environment extra:[String:String] = [:], timeout:TimeInterval = 300,
+             progress:(@Sendable (String) -> Void)? = nil) async throws -> CommandResult {
+        // The exit code is printed after a separator, so it's exact whatever the guest's wait status encoding.
+        let marker = "\u{1E}"
+        let wrapped = "(\n" + command + "\n)\nprintf '" + marker + "%s' \"$?\""
+        return try await withCheckedThrowingContinuation { continuation in
+            control.async {
+                do {
+                    guard self.booted else { throw PocketError(String(localized:"The workspace is still opening. Try again in a moment.")) }
+                    var cwd = "/workspace"
+                    if let folder {
+                        guard let entry = self.folders.entries.first(where:{ $0.id == folder && !$0.needsAccess }) else {
+                            throw PocketError(String(localized:"Reconnect this working folder first."))
+                        }
+                        cwd = entry.point
+                    }
+                    let environment = ProjectSecrets.environment(for:folder,extra:["LANG":"C.UTF-8","TERM":"dumb"].merging(extra) { _,new in new })
+                    let input = try FileHandle(forReadingFrom:URL(fileURLWithPath:"/dev/null"))
+                    defer { try? input.close() }
+                    let pipe = Pipe()
+                    let pid = environment.withUnsafeBufferPointer { block in
+                        pp_exec(input.fileDescriptor,pipe.fileHandleForWriting.fileDescriptor,pipe.fileHandleForWriting.fileDescriptor,cwd,wrapped,block.baseAddress)
+                    }
+                    try? pipe.fileHandleForWriting.close()
+                    guard pid > 0 else {
+                        try? pipe.fileHandleForReading.close()
+                        throw PocketError(String(localized:"The command couldn’t start (\(pid))."))
+                    }
+                    let launch = pp_launch_id(pid)
+                    let output = CommandOutput()
+                    let drained = DispatchGroup()
+                    drained.enter()
+                    PipeReader.drain(pipe.fileHandleForReading,on:self.commands) { chunk in
+                        output.append(chunk)
+                        if let progress { progress(String(decoding:chunk,as:UTF8.self).replacingOccurrences(of:marker,with:"")) }
+                    } finished: { drained.leave() }
+                    let deadline = DispatchWorkItem { pp_end_process(pid,launch) }
+                    self.commands.asyncAfter(deadline:.now() + timeout,execute:deadline)
+                    let waiter = Thread {
+                        let wait = pp_wait(pid)
+                        deadline.cancel()
+                        drained.notify(queue:self.commands) {
+                            var text = output.text
+                            var status:Int32 = wait == 0 ? 0 : -1
+                            if let range = text.range(of:marker,options:.backwards) {
+                                status = Int32(text[range.upperBound...].trimmingCharacters(in:.whitespacesAndNewlines)) ?? status
+                                text.removeSubrange(range.lowerBound...)
+                            }
+                            continuation.resume(returning:CommandResult(status:status,output:text))
+                        }
+                    }
+                    waiter.name = "PocketPi.Command.Wait"
+                    waiter.start()
+                } catch { continuation.resume(throwing:error) }
+            }
         }
     }
 
@@ -277,8 +359,12 @@ final class RPC {
             }
             let session = resumeSession.flatMap { $0.folder == folders.active ? $0.path : nil }
             if login == nil { resumeSession = nil }
-            let pid = pp_start(stdin.fileHandleForReading.fileDescriptor, stdout.fileHandleForWriting.fileDescriptor,
-                               stderr.fileHandleForWriting.fileDescriptor, folders.cwd, login == nil ? (freshSession ? 2 : 0) : 1, session ?? "")
+            // Project secrets reach Pi (and the commands it runs) as environment variables.
+            let environment = ProjectSecrets.environment(for:folders.active)
+            let pid = environment.withUnsafeBufferPointer { block in
+                pp_start_env(stdin.fileHandleForReading.fileDescriptor, stdout.fileHandleForWriting.fileDescriptor,
+                             stderr.fileHandleForWriting.fileDescriptor, folders.cwd, login == nil ? (freshSession ? 2 : 0) : 1, session ?? "", block.baseAddress)
+            }
             guard pid > 0 else { throw PocketError(String(localized:"Pi failed to launch (\(pid)).")) }
             if login == nil { freshSession = false }
             generation.invalidate(); generation = Generation()

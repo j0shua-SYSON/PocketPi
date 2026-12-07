@@ -180,9 +180,22 @@ static int install_pipe(int source, int slot) {
     return f_install(fd, 0) == slot ? 0 : _EBADF;
 }
 
-enum launch_mode { AGENT, LOGIN, INSTALL_PACKAGE, REMOVE_PACKAGE, NEW_AGENT };
+enum launch_mode { AGENT, LOGIN, INSTALL_PACKAGE, REMOVE_PACKAGE, NEW_AGENT, EXEC };
 
-static int start_process(int input, int output, int error, const char *cwd, enum launch_mode mode, const char *argument) {
+// Appends the app's extra environment ("KEY=VALUE\0...\0", from project secrets) after the fixed entries,
+// so it can add variables but never replace PATH, HOME or Pi's own settings. Returns NULL if out of memory.
+static char *with_extra_environment(const char *base, size_t base_size, const char *extra) {
+    size_t extra_size = 0;
+    if (extra) while (extra[extra_size]) extra_size += strlen(extra + extra_size) + 1;
+    char *merged = malloc(base_size + extra_size);
+    if (!merged) return NULL;
+    memcpy(merged, base, base_size - 1);
+    if (extra_size) memcpy(merged + base_size - 1, extra, extra_size);
+    merged[base_size - 1 + extra_size] = 0;
+    return merged;
+}
+
+static int start_process(int input, int output, int error, const char *cwd, enum launch_mode mode, const char *argument, const char *extra_env) {
     if (!init_task) return _EINVAL;
     current = init_task;
     int err = become_new_init_child();
@@ -217,6 +230,8 @@ static int start_process(int input, int output, int error, const char *cwd, enum
             "exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs "
             "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js \"$@\"\0pocketpi\0";
     }
+    // A one-off command from the app (Source Control, setup scripts): run it with sh in the given folder.
+    if (mode == EXEC) arguments = "sh\0-c\0cd \"$1\" || exit 127; shift; exec /bin/sh -c \"$1\"\0pocketpi\0";
     size_t prefix = 0;
     for (int i = 0; i < 4; i++) prefix += strlen(arguments + prefix) + 1;
     char launch_args[4096];
@@ -225,6 +240,10 @@ static int start_process(int input, int output, int error, const char *cwd, enum
     if (mode == INSTALL_PACKAGE || mode == REMOVE_PACKAGE) {
         tail[1] = mode == INSTALL_PACKAGE ? "install" : "remove";
         tail_count = 3;
+    }
+    if (mode == EXEC) {
+        tail[1] = argument;
+        tail_count = 2;
     }
     memcpy(launch_args, arguments, prefix);
     size_t used = prefix;
@@ -235,19 +254,33 @@ static int start_process(int input, int output, int error, const char *cwd, enum
         used += length;
     }
     launch_args[used] = 0;
-    if (!err) err = do_execve("/bin/sh", 4 + tail_count, launch_args, env);
+    char *environment = NULL;
+    if (!err) {
+        environment = with_extra_environment(env, sizeof(env), mode == AGENT || mode == NEW_AGENT || mode == EXEC ? extra_env : NULL);
+        if (!environment) err = _ENOMEM;
+    }
+    if (!err) err = do_execve("/bin/sh", 4 + tail_count, launch_args, environment);
+    free(environment);
     if (!err) err = start_owned_child(child);
     if (err < 0) task_discard_unstarted(child);
     current = NULL;
     return err < 0 ? err : pid;
 }
 
+int pp_start_env(int input, int output, int error, const char *cwd, int login, const char *session, const char *environment) {
+    return start_process(input, output, error, cwd, login == 2 ? NEW_AGENT : login == 1 ? LOGIN : AGENT, session, environment);
+}
+
 int pp_start(int input, int output, int error, const char *cwd, int login, const char *session) {
-    return start_process(input, output, error, cwd, login == 2 ? NEW_AGENT : login == 1 ? LOGIN : AGENT, session);
+    return pp_start_env(input, output, error, cwd, login, session, NULL);
 }
 
 int pp_package(int input, int output, int install, const char *source) {
-    return start_process(input, output, output, "/workspace", install ? INSTALL_PACKAGE : REMOVE_PACKAGE, source);
+    return start_process(input, output, output, "/workspace", install ? INSTALL_PACKAGE : REMOVE_PACKAGE, source, NULL);
+}
+
+int pp_exec(int input, int output, int error, const char *cwd, const char *command, const char *environment) {
+    return start_process(input, output, error, cwd, EXEC, command, environment);
 }
 
 uint64_t pp_launch_id(int pid) {
@@ -338,7 +371,7 @@ void pp_pty_release(struct pp_pty *handle) {
     free(handle);
 }
 
-int pp_pty_start(const char *cwd, int columns, int rows, struct pp_pty **out, int *reader) {
+int pp_pty_start_env(const char *cwd, int columns, int rows, struct pp_pty **out, int *reader, const char *extra_env) {
     if (!init_task) return _EINVAL;
     struct pp_pty *handle = calloc(1, sizeof(*handle));
     if (!handle) return _ENOMEM;
@@ -380,7 +413,9 @@ int pp_pty_start(const char *cwd, int columns, int rows, struct pp_pty **out, in
         memcpy(argv, shell, sizeof(shell) - 1);
         memcpy(argv + sizeof(shell) - 1, cwd, size);
         argv[sizeof(shell) - 1 + size] = 0;
-        err = do_execve("/bin/sh", 5, argv, environment);
+        char *merged = with_extra_environment(environment, sizeof(environment), extra_env);
+        if (!merged) err = _ENOMEM;
+        else { err = do_execve("/bin/sh", 5, argv, merged); free(merged); }
     }
     if (!err) err = start_owned_child(child);
     if (!err) {
@@ -398,6 +433,10 @@ fail:
     if (handle->tty) pp_pty_release(handle);
     else { close(sockets[1]); free(handle); }
     return err;
+}
+
+int pp_pty_start(const char *cwd, int columns, int rows, struct pp_pty **out, int *reader) {
+    return pp_pty_start_env(cwd, columns, rows, out, reader, NULL);
 }
 
 int pp_pty_input(struct pp_pty *handle, const unsigned char *bytes, int count) {

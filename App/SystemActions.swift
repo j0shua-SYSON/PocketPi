@@ -6,7 +6,8 @@ import UniformTypeIdentifiers
 import Observation
 
 @MainActor @Observable final class AppRoutes {
-    enum Action { case newChat, ask(String), conversation(String), canvas }
+    /// `draft` puts text in the composer for the person to finish (Ask Pi About This, Ask Pi to Commit).
+    enum Action { case newChat, ask(String), conversation(String), canvas, draft(String) }
     static let shared = AppRoutes()
     private(set) var pending:[Action] = []
     var pendingCount:Int { pending.count }
