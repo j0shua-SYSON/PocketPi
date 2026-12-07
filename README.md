@@ -5,7 +5,7 @@ PocketPi runs the Pi coding agent on iPhone and iPad. It saves files and chat hi
 ## Get started
 
 1. Open a successful [GitHub Actions build](https://github.com/j0shua-SYSON/PocketPi/actions/workflows/build.yml) and download the unsigned IPA artifact while signed in to GitHub. Sign and sideload it on a device running iOS or iPadOS 17 or later.
-2. Open **Models → Connect a provider → Add provider**. Choose a service and sign in or enter its API key. Sign-in opens in your default browser. Return to PocketPi to finish. For Ollama, LM Studio or a compatible endpoint, enter the server address and model IDs.
+2. Open **Models → Connect a Provider → Add Provider**. Choose a service and sign in or enter its API key. Follow the provider’s instructions in the system sign-in window. For Ollama, LM Studio or a compatible endpoint, enter the server address and model IDs.
 3. Pick a model and ask Pi to work. Try “Create a hello.txt file in this folder.” Find the result in **Files → On My iPhone/iPad → PocketPi**.
 
 If Files stops working after re-signing, run `python3 Scripts/check_signing.py PocketPi-signed.ipa` on macOS or `py Scripts/check_signing.py PocketPi-signed.ipa` on Windows to check the app and extension identities against their embedded profiles offline. The main app and share extension need the same App Group, `group.com.j0shua.PocketPi`, for sharing into a draft.
@@ -19,22 +19,22 @@ If **Open** stalls in Files, copy the folder in the Files app. In PocketPi, choo
 | --- | --- |
 | Work on an existing directory | **Folders → Add Folder…**. Open a PocketPi workspace folder and tap **Use This Folder**, or choose **Browse in Files** for another location. Pi works directly in the selected folder. |
 | Change models | Tap the model beside the message field, then choose a provider. Recent choices and provider defaults appear first, followed by featured releases. **More Models** opens the rest of Pi’s catalog. Your choice is remembered across launches. |
-| Attach a photo or file | Tap **+** in the composer. **File** lists your PocketPi workspace and offers **Browse in Files** for other locations. Photos require a model that accepts images. |
-| Search the web | Ask Pi to search, or choose **+ → Web search** to add a link to your draft. |
-| Use a browser | Open **Browser**, or ask Pi to open and interact with a page. You share the same tab. |
+| Attach a photo or file | Tap **+** in the composer. **File** lists your PocketPi workspace and offers **Browse in Files** for other locations. Choose a model that supports photos. |
+| Search the web | Configure a search service in **Settings → Web Search**, then ask Pi to search or choose **+ → Web Search** to add a link to your draft. |
+| Use a browser | Open **Browser → Pi’s Page** to see and interact with the page Pi controls. **My Page** and **Private Page** are for your own browsing. |
 | Run a shell command | Open **Terminal** for an interactive Linux shell in the current workspace. Esc, Tab, Ctrl, arrows and shell punctuation sit above the keyboard. Switching tabs keeps the shell and its scrollback. |
-| Use a skill or command | Choose **+ → Skills and commands** to see what Pi has loaded. |
+| Use a skill or command | Choose **+ → Skills and Commands** to see what Pi has loaded. |
 | Install Pi packages | Open the chat menu **→ Packages**. Search the gallery, review a package and tap **Install**. Pi loads its resources on-device. Open **Installed** to remove it. |
 
-Open **Settings** from the chat menu or sidebar to adjust message queues, context summaries, retries, images and web search. **Manage providers** lets you edit or remove connections and import a Pi `models.json` file. Imports keep older models available.
+Open **Settings** from the chat menu or sidebar to adjust message queues, context summaries, retries, images and web search. **Manage Providers** lets you edit or remove connections and import a Pi `models.json` file. Imports keep older models available.
 
-**Background activity** lets a running task request more time on iOS 26 and iPadOS 26. The system decides how long it can run. On earlier versions, location-assisted background activity is an optional sideload setting. You can also enable completion notifications and follow an active turn from the Lock Screen.
+**Background Activity** lets a running task request more time on iOS 26 and iPadOS 26. The system decides how long it can run. On earlier versions, location-assisted background activity is an optional sideload setting. You can also enable completion notifications and follow an active task from the Lock Screen.
 
 To bring content into a chat, choose **PocketPi** from another app’s Share menu. PocketPi adds the shared text, image or file to a draft when you next open it.
 
 ## Build and source
 
-Terminal uses SwiftTerm’s native iOS view and an ios-linuxkit pseudo-terminal. Each window keeps a shell for each working folder. Switching tabs preserves your shell, command history and scrollback. [SwiftTerm 1.99.5](https://github.com/migueldeicaza/SwiftTerm/tree/ec2cb009ad72ff56ef7046c5977278ea674f4f85)
+Terminal uses SwiftTerm’s native iOS view and an ios-linuxkit pseudo-terminal. PocketPi keeps one shell for each working folder. Switching tabs preserves your shell, command history and scrollback. [SwiftTerm 1.99.5](https://github.com/migueldeicaza/SwiftTerm/tree/ec2cb009ad72ff56ef7046c5977278ea674f4f85)
 
 GitHub Actions builds the unsigned IPA and runs iPhone and iPad simulator tests. An owner who has determined the app’s encryption classification can set the repository variable `POCKETPI_EXPORT_CLASSIFICATION` to `exempt` or `non-exempt` to include it in the built app. Local dependencies and build products go in the ignored `work/` directory. [Build workflow](https://github.com/j0shua-SYSON/PocketPi/actions/workflows/build.yml) · [Build scripts](Scripts)
 

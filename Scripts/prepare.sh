@@ -23,6 +23,17 @@ if [[ $(git -C work/swiftterm hash-object "$caret_source") == 461d357bb3a2a16c3d
   git -C work/swiftterm restore --source=HEAD --worktree -- "$caret_source"
 fi
 input_patch="$PWD/AppSupport/swiftterm-input.patch"
+menu_source=work/swiftterm/Sources/SwiftTerm/iOS/iOSTerminalView.swift
+# Upgrade the original PocketPi edit-menu conformance in existing dependency checkouts.
+python3 - "$menu_source" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+old = b"extension TerminalView:UIEditMenuInteractionDelegate {"
+source = p.read_bytes()
+if old in source:
+    p.write_bytes(source.replace(old,b"extension TerminalView: @MainActor UIEditMenuInteractionDelegate {",1))
+PY
 if ! git -C work/swiftterm apply --reverse --check "$input_patch" 2>/dev/null; then
   if git -C work/swiftterm apply --check "$caret_patch" 2>/dev/null; then
     git -C work/swiftterm apply "$caret_patch"

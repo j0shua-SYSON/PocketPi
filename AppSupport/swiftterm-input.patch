@@ -75,7 +75,7 @@
 +
 +#if canImport(UIKit) && !os(watchOS)
 +@available(iOS 16.0,*)
-+extension TerminalView:UIEditMenuInteractionDelegate {
++extension TerminalView: @MainActor UIEditMenuInteractionDelegate {
 +    public func editMenuInteraction(_ interaction:UIEditMenuInteraction,menuFor configuration:UIEditMenuConfiguration,suggestedActions:[UIMenuElement]) -> UIMenu? {
 +        var actions:[UIMenuElement] = []
 +        if selectionActive {
