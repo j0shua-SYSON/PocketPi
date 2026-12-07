@@ -13,8 +13,11 @@ with tempfile.TemporaryDirectory(dir=base) as folder:
     # The inner Linux installer is linked to the actual guest in the iOS target.
     stub = root / "stub.c"
     stub.write_text("int pp_import(const char*a,const char*b,char*c,int d){return -1;}\n")
-    command = ["cc", "-std=gnu11", "-Wall", "-Werror", "-shared", "-fPIC", "App/TransferArchive.c",
-               str(stub), "-larchive", "-o", str(root / "transfer.so")]
+    headers = Path("work/vdso-src/deps/libarchive/libarchive").resolve()
+    library = Path("work/host-libarchive/libarchive").resolve()
+    command = ["cc", "-std=gnu11", "-Wall", "-Werror", "-shared", "-fPIC", f"-I{headers}",
+               "App/TransferArchive.c", str(stub), f"-L{library}", f"-Wl,-rpath,{library}",
+               "-larchive", "-o", str(root / "transfer.so")]
     subprocess.run(command, check=True)
     lib = ctypes.CDLL(str(root / "transfer.so"))
     def transfer(fn, a, b):

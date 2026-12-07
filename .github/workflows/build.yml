@@ -11,8 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 -B Scripts/test_signing.py
-      - run: python3 -B Scripts/test-transfer.py
       - run: bash Scripts/vdso.sh
+      - name: Test workstation archives against the pinned libarchive
+        run: |
+          git -C work/vdso-src submodule update --init --depth 1 deps/libarchive
+          cmake -S work/vdso-src/deps/libarchive -B work/host-libarchive -G Ninja \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CAT=OFF -DENABLE_CPIO=OFF -DENABLE_WERROR=OFF
+          cmake --build work/host-libarchive --target archive
+          python3 -B Scripts/test-transfer.py
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
