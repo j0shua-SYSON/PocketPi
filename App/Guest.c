@@ -205,8 +205,10 @@ static int start_process(int input, int output, int error, const char *cwd, enum
     const int descriptors[] = {input, output, error};
     for (int i=0; i<3 && !err; i++) err = install_pipe(descriptors[i], i);
     // Bun caches its transpiled copy of Pi's large bundle here, so later launches skip transpiling it under emulation.
+    // --tools adds Pi's read-only grep, find and ls tools to its default read, bash, edit and write, in new and
+    // resumed chats alike. They run the fd and rg binaries bundled in /usr/local/bin.
     static const char argv[] = "sh\0-c\0mkdir -p /root/.cache/bun-transpiler 2>/dev/null; cd \"$1\" && shift && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs "
-        "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
+        "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline --tools +grep,+find,+ls "
         "-e /opt/pi/browser/pi.mjs -e /opt/pi/browser/memory.mjs --session-dir /state/sessions \"$@\"\0pocketpi\0";
     static const char env[] = "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0HOME=/root\0"
         "PI_CODING_AGENT_DIR=/state\0PI_OFFLINE=1\0DO_NOT_TRACK=1\0TMPDIR=/tmp\0"
@@ -216,7 +218,7 @@ static int start_process(int input, int output, int error, const char *cwd, enum
 #if DEBUG && TARGET_OS_SIMULATOR
     if (getenv("POCKETPI_TRACE_START")) {
         arguments = "sh\0-c\0cd \"$1\" && shift && exec /usr/local/bin/bun --preload /state/trace.mjs --preload /opt/pi/stdio.mjs "
-            "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
+            "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline --tools +grep,+find,+ls "
             "-e /opt/pi/browser/pi.mjs -e /opt/pi/browser/memory.mjs --session-dir /state/sessions \"$@\" "
             "2>/state/guest-stderr.log\0pocketpi\0";
     }

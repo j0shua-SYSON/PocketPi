@@ -22,7 +22,8 @@ enum ProviderProbe {
         let anthropic = api == "anthropic-messages"
         var root = base
         if google && root.path.trimmingCharacters(in:CharacterSet(charactersIn:"/")).isEmpty { root.appendPathComponent("v1beta") }
-        if anthropic && root.path.trimmingCharacters(in:CharacterSet(charactersIn:"/")).isEmpty { root.appendPathComponent("v1") }
+        // Pi's Anthropic client always sends {base}/v1/messages, so check {base}/v1/models whatever the path.
+        if anthropic { root.appendPathComponent("v1") }
         let isOfficialRouter = provider == "openrouter" && base.host == "openrouter.ai"
         let address = root.appendingPathComponent(isOfficialRouter ? "key" : "models")
         var request = URLRequest(url:address,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:15)

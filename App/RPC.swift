@@ -311,7 +311,12 @@ final class RPC {
     }
     private func cancel(_ job:PackageJob,reason:String) {
         job.cancellation = reason
-        if let pid = job.pid { pp_end_process(pid,job.launch) }
+        if let pid = job.pid { pp_end_process(pid,job.launch); return }
+        // Pi is still shutting down, so the package process never started: nothing changes. Report the
+        // cancellation now; when Pi exits it simply starts again, and performPackage never sees this job.
+        guard !job.running, packageJob === job else { return }
+        packageJob = nil
+        DispatchQueue.main.async { job.completion(.failure(PocketError(reason))) }
     }
     private func performPackage(_ job:PackageJob) {
         guard !job.running else { return }
@@ -325,6 +330,11 @@ final class RPC {
                 DispatchQueue.main.async { job.completion(final) }
                 self.startIfConfigured()
             }
+        }
+        // Cancelled while Pi was stopping: finish with the cancellation without launching the package manager.
+        if let reason = job.cancellation {
+            complete(.failure(PocketError(reason)))
+            return
         }
         do {
             let input = try FileHandle(forReadingFrom:URL(fileURLWithPath:"/dev/null"))

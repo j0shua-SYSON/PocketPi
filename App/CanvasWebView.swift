@@ -317,7 +317,13 @@ struct CanvasWebView: UIViewRepresentable {
             pick:on => { picking = !!on; if (!picking && outline) outline.style.display = "none"; }
           })});
           Object.defineProperty(window,"pocketpi",{value:Object.freeze({
-            emit:(name,value=null)=>deliver("event",name,value),
+            emit:(name,value=null)=>{
+              // The app accepts only these names, so say so instead of dropping the event.
+              if (typeof name !== "string" || !/^[A-Za-z0-9_.-]{1,64}$/.test(name)) {
+                throw Error("pocketpi.emit: the event name must be 1 to 64 letters, digits, dots, dashes or underscores");
+              }
+              return deliver("event",name,value);
+            },
             prompt:text=>deliver("prompt","prompt",text),
             state,
             read,

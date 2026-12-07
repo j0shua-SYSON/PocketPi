@@ -2,7 +2,7 @@ import SwiftUI
 
 /// What Pi asks to do when an action needs approval, from its permission gate (Browser/pi.mjs).
 struct ApprovalDetail: Sendable {
-    enum Kind: String, Sendable { case command, edit, write, phone, other }
+    enum Kind: String, Sendable { case command, edit, write, phone, browser, other }
     struct Edit: Sendable {
         let old: String
         let new: String
@@ -79,6 +79,7 @@ struct ApprovalCard: View {
         case .command: "terminal"
         case .edit, .write: "doc.badge.gearshape"
         case .phone: "iphone"
+        case .browser: "cursorarrow.click"
         case .other: "hand.raised"
         }
     }

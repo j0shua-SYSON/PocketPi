@@ -50,8 +50,10 @@ struct PermissionSettings: View {
                 }
             }
             Section {
-                NavigationLink { DeviceBridgeSettings() } label: { Label("Device Files and Photos",systemImage:"iphone") }
-            } footer: { Text("Sites can also have their own browser setting, in the browser’s page menu on Pi’s Page.") }
+                NavigationLink { DeviceBridgeSettings() } label: { Label("Device Files",systemImage:"folder.badge.gearshape") }
+            } footer: {
+                Text("Device Files sets what Pi’s iOS device tool can do with text files in PocketPi and your connected folders: read them, or also save them. Saving also follows File Changes. Photos are under iPhone Data and Shortcuts. Sites can have their own browser setting in the browser’s page menu on Pi’s Page, unless Browser Clicks and Form Input is set to Never Allow.")
+            }
         }
         .navigationTitle("Permissions").navigationBarTitleDisplayMode(.inline)
         .onAppear { controls = AgentControls.load() }

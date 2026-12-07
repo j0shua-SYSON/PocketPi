@@ -103,7 +103,7 @@ struct PocketServerView: View {
             case .stopped, .starting, .running, .failed:
                 Toggle("SSH Server",isOn:Binding(get:{ [.running,.starting].contains(server.ssh) },set:{ on in
                     if on { Task { await server.startSSH() } } else { server.stopSSH() }
-                })).disabled(!server.enabled && !(server.ssh == .running))
+                })).disabled(!server.enabled)
                 if case .failed(let message) = server.ssh { IssueLabel(message) }
                 if server.ssh == .running, let address = server.address {
                     let command = "ssh -p " + String(PocketServer.sshPort) + " root@" + address
@@ -125,7 +125,7 @@ struct PocketServerView: View {
                 Button("Add Public Key…",systemImage:"key") { keyText = ""; addingKey = true }
             }
         } header: { Text("SSH") } footer: {
-            Text("Signs in with your computer’s public key only; passwords are turned off. Copy a key with: cat ~/.ssh/id_ed25519.pub")
+            Text("Signs in with your computer’s public key only; passwords are turned off. SSH listens only on this iPhone’s Wi-Fi address and stops when Open to My Network is off. Copy a key with: cat ~/.ssh/id_ed25519.pub")
         }
     }
 

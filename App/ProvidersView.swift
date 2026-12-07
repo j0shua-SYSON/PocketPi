@@ -35,13 +35,14 @@ struct ModelsView: View {
                     if !items.isEmpty { Section { ForEach(items.prefix(3)) { choice in modelRow(choice) } } header: { Text(book.providers.name(id)).textCase(nil) } }
                 }
                 if query.isEmpty, let missing = book.unavailableModel {
-                    Text("Your selected model, " + missing + ", is unavailable. Choose a model to continue.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Text(verbatim:unavailableNotice(missing)).font(.footnote).foregroundStyle(.secondary)
                 }
                 if query.isEmpty && book.effortLevels.count > 1 {
-                    Picker("Thinking Effort",selection:Binding(get:{book.effort},set:{book.changeEffort($0)})) {
-                        ForEach(book.effortLevels,id:\.self) { Text(verbatim:$0 == "xhigh" ? String(localized:"Extra High") : $0.capitalized).tag($0) }
-                    }.disabled(book.busy || !book.ready)
+                    Section {
+                        Picker("Thinking Effort",selection:Binding(get:{book.effort},set:{book.changeEffort($0)})) {
+                            ForEach(book.effortLevels,id:\.self) { Text(verbatim:$0 == "xhigh" ? String(localized:"Extra High") : $0.capitalized).tag($0) }
+                        }.disabled(book.busy || !book.ready)
+                    } footer: { Text("Applies to this chat, and new chats start with it.") }
                 }
                 let filtered = book.models.filter { model in
                     (!photosOnly || model.acceptsImages) && (query.isEmpty || [model.id,model.name,book.providers.name(model.provider)].contains { $0.localizedStandardContains(query) })
@@ -74,7 +75,7 @@ struct ModelsView: View {
                 } else if filtered.isEmpty && !query.isEmpty {
                     ContentUnavailableView.search(text:query)
                 }
-            }.listSectionSpacing(.compact).refreshable { book.retryModelCatalog() }.navigationTitle("Models").navigationBarTitleDisplayMode(.inline)
+            }.listSectionSpacing(.compact).navigationTitle("Models").navigationBarTitleDisplayMode(.inline)
              .pickerSearch("Search models",text:$query)
              .onSubmit(of:.search) { if let match = searchMatches.indices.contains(searchSelection) ? searchMatches[searchSelection] : searchMatches.first, book.ready && !book.busy { book.select(match); dismiss() } }
              .onChange(of:query) { _,_ in searchSelection = 0 }
@@ -101,6 +102,13 @@ struct ModelsView: View {
         }) {
             ProviderManagement(book:book,connected:{ id in navigateToProvider = id; manage = false })
         }.onAppear { if book.configuredProviders.isEmpty && book.providerError == nil && book.models.isEmpty { manage = true } }
+    }
+    /// The saved model stays saved while Pi uses a stand-in, so it comes back when its provider does.
+    private func unavailableNotice(_ missing:String) -> String {
+        if let current = book.model?.name {
+            return String(localized:"Your selected model, \(missing), is unavailable, so Pi is using \(current) for now. Choose a model, or reconnect its provider to use \(missing) again.")
+        }
+        return String(localized:"Your selected model, \(missing), is unavailable. Choose a model to continue.")
     }
     private var searchMatches:[ModelChoice] {
         guard !query.isEmpty else { return [] }
@@ -171,6 +179,11 @@ private struct ProviderModelsView:View {
     @State private var failure:String?
     let choose:(ModelChoice) -> Void
     @State private var query = ""
+    @State private var checking = false
+    @State private var checkResult:String?
+    @State private var foundModels:[String] = []
+    /// Pi's list for a built-in provider is fixed; only a custom endpoint's server can be asked for its models.
+    private var isEndpoint:Bool { book.customProviderIDs.contains(provider) }
     var body:some View {
         let items = book.models.filter { $0.provider == provider && (!photosOnly || $0.acceptsImages) }
         let byID = Dictionary(items.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
@@ -186,7 +199,7 @@ private struct ProviderModelsView:View {
         return List {
             if !showMore && query.isEmpty {
                 if !promoted.isEmpty {
-                    Section("Frequently Used") {
+                    Section("Suggested") {
                         ForEach(promoted) { item in row(item,date:nil) }
                     }
                 }
@@ -212,7 +225,16 @@ private struct ProviderModelsView:View {
             if !showMore && query.isEmpty {
                 Section {
                     Button("Add Model ID",systemImage:"plus") { newModel = ""; addingModel = true }.disabled(!book.canEditProviders)
-                    Button("Refresh Model List",systemImage:"arrow.clockwise") { book.retryModelCatalog() }.disabled(!book.ready)
+                    if isEndpoint {
+                        if checking {
+                            StatusLabel(String(localized:"Checking the server…"),status:.running)
+                        } else {
+                            Button("Check for New Models",systemImage:"arrow.clockwise") { Task { await checkServer() } }
+                                .disabled(!book.canEditProviders).accessibilityIdentifier("check-new-models")
+                        }
+                    }
+                } footer: {
+                    if isEndpoint { Text(verbatim:checkResult ?? String(localized:"Asks the server which models it has, so you can add new ones.")) }
                 }
             }
             if let failure { IssueLabel(failure) }
@@ -230,6 +252,37 @@ private struct ProviderModelsView:View {
              Button("Add") { do { try book.changeProviders { try $0.addModel(newModel,provider:provider) }; book.applyProviderChanges() } catch { failure = error.localizedDescription } }
              Button("Cancel",role:.cancel) {}
          }
+         .confirmationDialog("Add models from the server?",isPresented:Binding(get:{ !foundModels.isEmpty },set:{ if !$0 { foundModels = [] } }),
+                             titleVisibility:.visible,presenting:foundModels) { ids in
+             Button(Self.addTitle(ids.count)) { addFound(ids) }
+             Button("Cancel",role:.cancel) {}
+         } message: { ids in Text(verbatim:Self.foundSummary(ids)) }
+    }
+    private func checkServer() async {
+        guard !checking else { return }
+        checking = true; failure = nil; checkResult = nil
+        do {
+            let found = try await book.newEndpointModels(provider)
+            if found.isEmpty { checkResult = String(localized:"The server has no new models.") }
+            else { foundModels = found }
+        } catch { failure = error.localizedDescription }
+        checking = false
+    }
+    private func addFound(_ ids:[String]) {
+        do {
+            try book.addModels(ids,provider:provider)
+            checkResult = ids.count == 1 ? String(localized:"Added 1 model. Pi restarts to load it.") : String(localized:"Added \(ids.count) models. Pi restarts to load them.")
+        } catch { failure = error.localizedDescription }
+    }
+    private static func addTitle(_ count:Int) -> String {
+        count == 1 ? String(localized:"Add Model") : String(localized:"Add \(count) Models")
+    }
+    private static func foundSummary(_ ids:[String]) -> String {
+        let shown = ids.prefix(12).joined(separator:", ")
+        let rest = ids.count - min(ids.count,12)
+        let list = rest > 0 ? String(localized:"\(shown) and \(rest) more") : shown
+        if ids.count == 1 { return String(localized:"The server also has \(list). Pi restarts to load it.") }
+        return String(localized:"The server also has \(list). Pi restarts to load them.")
     }
     private func row(_ item:ModelChoice,date:String?) -> some View {
         Button { choose(item) } label: {
@@ -342,14 +395,16 @@ private struct ProvidersView: View {
                 Button("Import Provider File…",systemImage:"square.and.arrow.down") { importing = true }
                     .disabled(!book.canEditProviders)
             } footer: { Text("Choose a Pi models.json file.") }
-            let missing = (UserDefaults.standard.stringArray(forKey:"restoreProviderIDs") ?? []).filter { id in
-                !book.configuredProviders.contains(id) && book.providers.presets.contains { $0.id == id }
-            }
-            if !missing.isEmpty {
-                Section("Reconnect After Restore") {
-                    ForEach(missing,id:\.self) { id in
+            if !book.providersToReconnect.isEmpty {
+                Section {
+                    ForEach(book.providersToReconnect,id:\.self) { id in
                         Button(book.providers.name(id)) { path.append(.preset(id)) }.disabled(!book.canEditProviders)
+                            .swipeActions(edge:.trailing,allowsFullSwipe:false) {
+                                Button("Remove",systemImage:"minus.circle") { book.forgetRestoredProvider(id) }.tint(.red)
+                            }
                     }
+                } header: { Text("Reconnect After Restore") } footer: {
+                    Text("Backups don’t include credentials. Connect these providers again, or swipe to remove one you no longer use.")
                 }
             }
             if !book.configuredProviders.isEmpty {
@@ -370,7 +425,7 @@ private struct ProvidersView: View {
              Button("Reset Damaged Files",role:.destructive) { do { try book.providers.resetDamagedFiles(); book.refreshProviders() } catch { self.error = error.localizedDescription } }
          } message: { Text("PocketPi keeps a protected copy of each damaged file before restoring settings.") }
          .confirmationDialog("Remove " + (removing.map(book.providers.name) ?? "provider") + "?",isPresented:Binding(get:{ removing != nil },set:{ if !$0 { removing = nil } }),titleVisibility:.visible,presenting:removing) { id in
-             Button("Remove",role:.destructive) { do { try book.changeProviders { try $0.remove(id) } } catch { self.error = error.localizedDescription } }
+             Button("Remove",role:.destructive) { do { try book.removeProvider(id) } catch { self.error = error.localizedDescription } }
          } message: { id in Text(book.model?.provider == id ? "Pi will switch from " + (book.model?.name ?? id) + " to another available model." : "Remove this connection and its credentials from the device.") }
          .navigationTitle("Providers").navigationBarTitleDisplayMode(.inline)
          .workspacePicker(isPresented:$importing,kind:.models,root:book.rpc.workspace.documents) { document in
@@ -456,6 +511,8 @@ private struct ProviderEditor: View {
     @State private var error = ""
     @State private var confirmRemove = false
     @State private var login:ProviderSignIn?
+    /// Model IDs added to a built-in provider with Add Model ID.
+    @State private var addedModels:[String] = []
     init(book:Notebook,preset:ProviderPreset?,endpoint:String?,existing:Bool,saved:@escaping () -> Void) {
         self.book = book; self.preset = preset; self.existing = existing; self.saved = saved; self.endpoint = endpoint
         let id = preset?.id ?? endpoint ?? ""
@@ -478,6 +535,7 @@ private struct ProviderEditor: View {
                     }
                 }
                 originalFields = values
+                addedModels = try book.providers.addedModels(preset.id)
             }
             if let config = try book.providers.custom(draft.id) {
                 let entries = config["models"] as? [ProviderLibrary.Object] ?? []
@@ -496,8 +554,10 @@ private struct ProviderEditor: View {
         guard !testing,valid else { return }
         error = ""; localFailure = false; unverified = false
         if !validated && !force {
-            let raw = preset?.baseURL ?? draft.baseURL
             let api = preset?.protocolID ?? draft.api
+            var raw = preset?.baseURL ?? draft.baseURL
+            // Saving drops a trailing /v1 for Anthropic Messages, so check the address Pi will use.
+            if preset == nil && api == "anthropic-messages", let trimmed = EndpointDraft.withoutVersionSuffix(raw) { raw = trimmed }
             let compatible = api.hasPrefix("openai") || api == "anthropic-messages" || api == "google-generative-ai"
             if !raw.contains("{"), let base = ProviderProbe.endpoint(raw), compatible {
                 testing = true
@@ -534,18 +594,22 @@ private struct ProviderEditor: View {
         } catch { self.error = error.localizedDescription }
     }
     private func invalidateCheck() { validated = false; discovered = []; connection = nil }
+    private func removeAddedModel(_ id:String,from provider:String) {
+        do {
+            try book.changeProviders { try $0.removeModel(id,provider:provider) }
+            addedModels.removeAll { $0 == id }
+        } catch { self.error = error.localizedDescription }
+    }
     var body: some View {
         editor
         .sheet(item:$login) { flow in
-            NavigationStack {
-                ProviderSignInView(flow:flow,answer:{ book.rpc.answerLogin(flow.id,prompt:$0,value:$1) },close:{
-                    login = nil
-                    if flow.outcome == "connected" { saved() } else { book.cancelSignIn(flow) }
-                },retry:{
-                    do { login = try book.startSignIn(flow.provider) }
-                    catch { self.error = error.localizedDescription; login = nil }
-                })
-            }.interactiveDismissDisabled(flow.outcome == nil)
+            ProviderSignInSheet(book:book,flow:flow,close:{
+                login = nil
+                if flow.outcome == "connected" { saved() } else { book.cancelSignIn(flow) }
+            },retry:{
+                do { login = try book.startSignIn(flow.provider) }
+                catch { self.error = error.localizedDescription; login = nil }
+            })
         }
         .task {
             load()
@@ -615,6 +679,21 @@ private struct ProviderEditor: View {
                     }
                     if let page = preset.keyPage.flatMap(URL.init(string:)) { Link("Get an API key",destination:page) }
                 } footer: { Text("Pi sends chats and tool results to the model provider you select.") } }
+                if !addedModels.isEmpty {
+                    Section {
+                        ForEach(addedModels,id:\.self) { id in
+                            Text(verbatim:id).font(.body.monospaced())
+                                .swipeActions(edge:.trailing,allowsFullSwipe:false) {
+                                    Button("Remove",systemImage:"minus.circle") { removeAddedModel(id,from:preset.id) }
+                                        .tint(.red).disabled(!book.canEditProviders)
+                                }
+                                .contextMenu {
+                                    Button("Remove Model ID",systemImage:"minus.circle") { removeAddedModel(id,from:preset.id) }
+                                        .disabled(!book.canEditProviders)
+                                }
+                        }
+                    } header: { Text("Added Model IDs") } footer: { Text("Pi lists these with \(preset.name)’s own models. Swipe to remove one.") }
+                }
             } else {
                 if existing, let account = book.providers.presets.first(where:{ $0.id == draft.id }) {
                     Section {
@@ -629,6 +708,10 @@ private struct ProviderEditor: View {
                     LabeledContent("Base URL") { TextField("https://",text:$draft.baseURL).keyboardType(.URL).focused($focused,equals:"endpoint-url").submitLabel(.next).onSubmit { focused = "endpoint-key" }.accessibilityIdentifier("endpoint-base-url") }
                     Picker("Protocol",selection:$draft.api) {
                         ForEach(Array(Set(["openai-completions","openai-responses","anthropic-messages",draft.api])).sorted(),id:\.self) { Text(["openai-completions":"OpenAI Chat Completions","openai-responses":"OpenAI Responses","anthropic-messages":"Anthropic Messages"][$0] ?? $0).tag($0) }
+                    }
+                    if draft.api == "anthropic-messages", let trimmed = EndpointDraft.withoutVersionSuffix(draft.baseURL) {
+                        IssueLabel(String(localized:"Pi adds /v1 itself for Anthropic Messages, so leave it off the base URL. PocketPi removes it when you save."),warning:true)
+                        Button("Remove /v1") { draft.baseURL = trimmed }
                     }
                     LabeledContent("API Key") {
                         if reveal { TextField("New API key",text:binding("key")) } else { SecureField("New API key",text:binding("key")).focused($focused,equals:"endpoint-key").submitLabel(.done).onSubmit { focused = nil }.accessibilityIdentifier("endpoint-key") }
@@ -683,7 +766,7 @@ private struct ProviderEditor: View {
          .navigationTitle(preset?.name ?? (existing ? book.providers.name(draft.id) : draft.name.isEmpty ? "Custom endpoint" : draft.name)).navigationBarTitleDisplayMode(.inline)
          .confirmationDialog("Remove provider?",isPresented:$confirmRemove,titleVisibility:.visible) {
              Button("Remove",role:.destructive) {
-                 do { try book.changeProviders { try $0.remove(draft.id) }; saved() } catch { self.error = error.localizedDescription }
+                 do { try book.removeProvider(draft.id); saved() } catch { self.error = error.localizedDescription }
              }
              Button("Cancel",role:.cancel) {}
          } message: { if book.model?.provider == draft.id { Text("Pi will switch from " + (book.model?.name ?? draft.id) + " to another available model.") } else { Text("PocketPi will remove this provider’s credentials and configuration from this device. Your chats stay available.") } }
@@ -693,5 +776,20 @@ private struct ProviderEditor: View {
     }
     private func binding(_ key:String) -> Binding<String> {
         Binding(get:{ values[key] ?? "" },set:{ values[key] = $0 })
+    }
+}
+
+/// The sign-in sheet. It reads Pi's state in its own body, so Try Again turns on as soon as Pi can be configured
+/// again after a failed attempt, rather than failing while Pi restarts.
+private struct ProviderSignInSheet:View {
+    @Bindable var book:Notebook
+    @ObservedObject var flow:ProviderSignIn
+    let close:() -> Void
+    let retry:() -> Void
+    var body:some View {
+        NavigationStack {
+            ProviderSignInView(flow:flow,answer:{ book.rpc.answerLogin(flow.id,prompt:$0,value:$1) },close:close,retry:retry,
+                               canRetry:book.canChangeConfiguration)
+        }.interactiveDismissDisabled(flow.outcome == nil)
     }
 }

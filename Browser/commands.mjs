@@ -97,7 +97,7 @@ export const phoneSchema = {type:"object",properties:{
   query:{type:"string",maxLength:200,description:"Name to search for (contacts)"},
   count:{type:"integer",minimum:1,maximum:6,description:"How many recent photos (photos, default 3)"},
   body:{type:"string",maxLength:1000,description:"Notification text (notify)"},
-  at:{type:"string",description:"ISO 8601 time to notify (notify); or use seconds"},
+  at:{type:"string",description:"Future ISO 8601 time to notify (notify); give this or seconds"},
   seconds:{type:"integer",minimum:1,maximum:2592000,description:"Notify after this many seconds (notify)"},
   name:{type:"string",maxLength:200,description:"Shortcut name (shortcut)"},
   input:{type:"string",maxLength:20000,description:"Text passed to the Shortcut (shortcut)"}

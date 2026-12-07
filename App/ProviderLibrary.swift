@@ -26,6 +26,14 @@ struct EndpointDraft:Equatable {
     var visionModels = Set<String>()
     var name = ""
     var modelIDs:[String] { models.split(whereSeparator:{ $0.isWhitespace || $0 == "," }).map(String.init) }
+    /// Pi's Anthropic Messages client adds /v1 itself, so a base URL ending in /v1 would request /v1/v1/messages.
+    /// Returns the address without that suffix, or nil when there isn't one.
+    static func withoutVersionSuffix(_ raw:String) -> String? {
+        var text = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        while text.hasSuffix("/") { text.removeLast() }
+        guard text.lowercased().hasSuffix("/v1") else { return nil }
+        return String(text.dropLast(3))
+    }
 }
 
 final class ProviderLibrary {
@@ -164,7 +172,9 @@ final class ProviderLibrary {
         let key = key.trimmingCharacters(in:.whitespacesAndNewlines)
         let existing = try credential(id)
         if new, try configured().contains(id) || presets.contains(where:{ $0.id == id }) { throw PocketError(String(localized:"This provider ID already exists.")) }
-        guard let url = URL(string:draft.baseURL.trimmingCharacters(in:.whitespacesAndNewlines)), ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { throw PocketError(String(localized:"Enter a complete HTTP or HTTPS base URL.")) }
+        var address = draft.baseURL.trimmingCharacters(in:.whitespacesAndNewlines)
+        if draft.api == "anthropic-messages", let trimmed = EndpointDraft.withoutVersionSuffix(address) { address = trimmed }
+        guard let url = URL(string:address), ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { throw PocketError(String(localized:"Enter a complete HTTP or HTTPS base URL.")) }
         let ids = draft.modelIDs
         guard !ids.isEmpty, Set(ids).count == ids.count else { throw PocketError(String(localized:"Enter one unique model ID per line.")) }
         var provider = try custom(id) ?? [:]
@@ -199,12 +209,36 @@ final class ProviderLibrary {
     func addModel(_ model:String,provider:String) throws {
         let id = model.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !id.isEmpty else { throw PocketError(String(localized:"Enter a model ID.")) }
+        try addModels([id],provider:provider)
+    }
+    /// Adds model IDs a provider doesn't list yet, in one change.
+    func addModels(_ ids:[String],provider:String) throws {
         try recover()
         var config = try custom(provider) ?? [:]
         var models = config["models"] as? [Object] ?? []
-        guard !models.contains(where:{ $0["id"] as? String == id }) else { return }
-        models.append(["id":id]); config["models"] = models
+        var known = Set(models.compactMap { $0["id"] as? String })
+        let additions = ids.filter { !$0.isEmpty && known.insert($0).inserted }
+        guard !additions.isEmpty else { return }
+        models += additions.map { id -> Object in ["id":id] }
+        config["models"] = models
         try change(auth:[:],custom:[provider:config])
+    }
+    /// Model IDs added to a built-in provider, which Pi lists alongside the provider's own models.
+    func addedModels(_ provider:String) throws -> [String] {
+        let entries = try custom(provider)?["models"] as? [Object] ?? []
+        return entries.compactMap { $0["id"] as? String }
+    }
+    /// Removes an added model ID. A built-in provider's entry goes once nothing else is set in it, since
+    /// Pi rejects an entry with no models and no other settings.
+    func removeModel(_ model:String,provider:String) throws {
+        try recover()
+        guard var config = try custom(provider) else { return }
+        let models = (config["models"] as? [Object] ?? []).filter { $0["id"] as? String != model }
+        if models.isEmpty { config.removeValue(forKey:"models") } else { config["models"] = models }
+        let empty = config.keys.allSatisfy { $0 == "name" }
+        var update:Object = [:]
+        if empty && presets.contains(where:{ $0.id == provider }) { update[provider] = NSNull() } else { update[provider] = config }
+        try change(auth:[:],custom:update)
     }
     func remove(_ id:String) throws { try recover(); try change(auth:[id:NSNull()],custom:[id:NSNull()]) }
     @discardableResult func importProviders(_ data:Data) throws -> String {

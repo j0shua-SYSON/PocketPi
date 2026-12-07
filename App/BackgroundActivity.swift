@@ -15,13 +15,35 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
     @Published var keepAwake = UserDefaults.standard.object(forKey:"keepScreenAwake") as? Bool ?? true {
         didSet { UserDefaults.standard.set(keepAwake,forKey:"keepScreenAwake"); reconcile() }
     }
-    @Published private(set) var notifications = UserDefaults.standard.bool(forKey:"notifyWhenFinished")
+    /// The person's choice in Background Activity; iOS can still block notifications in the Settings app.
+    @Published private(set) var wantsNotifications = UserDefaults.standard.bool(forKey:"notifyWhenFinished")
+    /// What iOS allows, read at launch, on return to PocketPi and when the setting is shown. Nil until read.
+    @Published private(set) var notificationStatus:UNAuthorizationStatus?
+    /// On only when the person wants notifications and iOS allows them.
+    var notifications:Bool {
+        guard wantsNotifications, let status = notificationStatus else { return false }
+        return status == .authorized || status == .provisional
+    }
+    /// Notifications are turned off for PocketPi in the Settings app.
+    var notificationsDenied:Bool { notificationStatus == .denied }
     func setNotifications(_ value:Bool) {
-        if !value { notifications = false; UserDefaults.standard.set(false,forKey:"notifyWhenFinished"); return }
-        Task {
-            notifications = (try? await UNUserNotificationCenter.current().requestAuthorization(options:[.alert,.sound])) == true
-            UserDefaults.standard.set(notifications,forKey:"notifyWhenFinished")
+        wantsNotifications = value
+        UserDefaults.standard.set(value,forKey:"notifyWhenFinished")
+        guard value else { return }
+        Task { await requestNotificationPermission() }
+    }
+    private func requestNotificationPermission() async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        if settings.authorizationStatus == .notDetermined {
+            do { _ = try await center.requestAuthorization(options:[.alert,.sound]) } catch {}
         }
+        await refreshNotificationStatus()
+    }
+    func refreshNotificationStatus() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        let status:UNAuthorizationStatus = settings.authorizationStatus
+        if notificationStatus != status { notificationStatus = status }
     }
     func notify(_ message:String,title:String = "PocketPi",session:String? = nil) {
         guard !foreground, notifications else { return }
@@ -74,6 +96,7 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
             guard let self, self.reasons.contains("turn"), self.live?.attributes.identifier == id else { return }
             self.onExpire?()
         }
+        Task { [weak self] in await self?.refreshNotificationStatus() }
     }
     func phase(_ title:String, symbol icon:String, detail note:String? = nil) {
         guard reasons.contains("turn"), subtitle != title || detail != note else { return }
@@ -176,6 +199,8 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
         // every later request, across launches, after iOS ended background time once.
         if foreground { graceSpent = false }
         reconcile()
+        // Notifications can be turned off or on in the Settings app while PocketPi is away.
+        if foreground { Task { await refreshNotificationStatus() } }
     }
     private var graceSpent = false
     private var foreground = true
@@ -236,6 +261,11 @@ struct BackgroundSettings: View {
             Section {
                 Toggle("Keep Screen Awake During Tasks",isOn:$activity.keepAwake)
                 Toggle("Notify When Pi Needs Attention or Finishes",isOn:Binding(get:{activity.notifications},set:activity.setNotifications))
+                    .disabled(activity.notificationsDenied)
+                if activity.notificationsDenied {
+                    IssueLabel(String(localized:"Notifications are off for PocketPi. Turn them on in Settings to use this option."),warning:true)
+                    if let url = URL(string:UIApplication.openSettingsURLString) { Link("Open Settings",destination:url) }
+                }
             }
             if #available(iOS 26,*) {
                 Section { Label("Background Tasks",systemImage:"clock") } footer: {
@@ -266,5 +296,6 @@ struct BackgroundSettings: View {
             }
             if activity.expired { Text("Your device paused the last background task."); Button("Dismiss",action:activity.acknowledge) }
         }.navigationTitle("Background Activity").navigationBarTitleDisplayMode(.inline)
+        .task { await activity.refreshNotificationStatus() }
     }
 }

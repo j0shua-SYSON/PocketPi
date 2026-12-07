@@ -32,6 +32,9 @@ import Darwin
     @ObservationIgnored private var pump: Task<Void,Never>?
     @ObservationIgnored private var service: RPC.GuestService?
     @ObservationIgnored private var bonjour: NetService?
+    /// Counts SSH starts and stops, so a server that ended (or was replaced) can't change the state of a newer one.
+    @ObservationIgnored private var sshGeneration = 0
+    @ObservationIgnored private var addressWatch: Task<Void,Never>?
 
     func attach(_ book:Notebook) { self.book = book }
 
@@ -100,6 +103,12 @@ import Darwin
                     try? await Task.sleep(for:.milliseconds(400))
                 }
             }
+            addressWatch = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for:.seconds(3))
+                    await self?.checkAddress()
+                }
+            }
         } catch {
             problem = error.localizedDescription
             enabled = false
@@ -108,6 +117,9 @@ import Darwin
 
     private func stop() {
         pump?.cancel(); pump = nil
+        addressWatch?.cancel(); addressWatch = nil
+        // SSH (and its Bonjour advert) belongs to the server: it stops with it.
+        if service != nil || ssh == .starting { stopSSH() }
         listener?.cancel(); listener = nil
         for connection in subscribers.values { connection.cancel() }
         subscribers.removeAll(); sessions.removeAll()
@@ -367,31 +379,61 @@ import Darwin
     }
     func startSSH() async {
         guard let book, service == nil else { return }
+        guard enabled, let address else { ssh = .failed(String(localized:"Turn on Open to My Network first.")); return }
         guard !keys.isEmpty else { ssh = .failed(String(localized:"Add your computer’s public key first; passwords are turned off.")); return }
         ssh = .starting
+        sshGeneration += 1
+        let generation = sshGeneration
         do {
-            // -F foreground, -E log to stderr, -R make host keys when missing, -s no passwords, -p the port.
-            service = try await book.rpc.startService("mkdir -p /etc/dropbear && exec dropbear -F -E -R -s -p " + String(Self.sshPort),in:nil) { status,log in
-                Task { @MainActor in
-                    let shared = PocketServer.shared
-                    shared.service = nil
-                    shared.bonjour?.stop(); shared.bonjour = nil
-                    if case .running = shared.ssh, status != 0 { shared.ssh = .failed(log.isEmpty ? String(localized:"SSH stopped (\(status)).") : String(log.suffix(300))) }
-                    else if case .starting = shared.ssh { shared.ssh = .failed(log.isEmpty ? String(localized:"SSH didn’t start.") : String(log.suffix(300))) }
-                    else if case .running = shared.ssh { shared.ssh = .stopped }
-                }
+            // -F foreground, -E log to stderr, -R make host keys when missing, -s no passwords, -p the Wi-Fi
+            // address and port, so SSH listens only on Wi-Fi (not cellular, VPN or other interfaces).
+            let command:String = "mkdir -p /etc/dropbear && exec dropbear -F -E -R -s -p " + address + ":" + String(Self.sshPort)
+            let started = try await book.rpc.startService(command,in:nil) { status,log in
+                Task { @MainActor in PocketServer.shared.sshEnded(generation:generation,status:status,log:log) }
             }
+            // Stopped, restarted or already ended while it was starting.
+            guard generation == sshGeneration, enabled else { started.stop(); return }
+            service = started
             ssh = .running
             let advert = NetService(domain:"local.",type:"_ssh._tcp.",name:"PocketPi on " + UIDevice.current.name,port:Int32(Self.sshPort))
             advert.publish()
             bonjour = advert
-        } catch { ssh = .failed(error.localizedDescription) }
+        } catch {
+            if generation == sshGeneration { ssh = .failed(error.localizedDescription) }
+        }
+    }
+    private func sshEnded(generation:Int,status:Int32,log:String) {
+        guard generation == sshGeneration else { return }
+        sshGeneration += 1
+        service = nil
+        bonjour?.stop(); bonjour = nil
+        if case .running = ssh, status != 0 { ssh = .failed(log.isEmpty ? String(localized:"SSH stopped (\(status)).") : String(log.suffix(300))) }
+        else if case .starting = ssh { ssh = .failed(log.isEmpty ? String(localized:"SSH didn’t start.") : String(log.suffix(300))) }
+        else if case .running = ssh { ssh = .stopped }
     }
     func stopSSH() {
         let running = service
+        service = nil
+        sshGeneration += 1
         ssh = .stopped
         running?.stop()
         bonjour?.stop(); bonjour = nil
+    }
+    /// The Wi-Fi address can change (another network, a new lease). SSH listens only on that address, so it
+    /// restarts on the new one, and stops when Wi-Fi goes away.
+    private func checkAddress() async {
+        guard enabled else { return }
+        let current = Self.wifiAddress()
+        guard current != address else { return }
+        address = current
+        // A start in progress is bound to the old address too: stopping it makes it end as soon as it's running.
+        guard service != nil || ssh == .starting else { return }
+        stopSSH()
+        if current == nil {
+            ssh = .failed(String(localized:"SSH stopped because this iPhone left Wi-Fi. Turn it on again when it’s back on Wi-Fi."))
+        } else {
+            await startSSH()
+        }
     }
 
     // MARK: Authorized keys

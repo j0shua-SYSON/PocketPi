@@ -335,23 +335,45 @@ final class Notebook {
     var folders: [MountedFolder] = Folders.savedEntries()
     var unavailableFolder:MountedFolder? { folders.first { $0.id == currentFolder && ($0.needsAccess || $0.connecting) } }
     var currentFolder: UUID?
-    private var effortRequest:(id:String,previous:String)?
+    private var effortRequest:(id:String,previous:String,level:String)?
+    /// The thinking effort new chats start with: the last level chosen in the picker.
+    private var defaultEffort = UserDefaults.standard.string(forKey:"defaultThinkingLevel")
     func changeEffort(_ level:String) {
         guard ready, !busy, effortLevels.contains(level), effort != level else { return }
         let id = UUID().uuidString
-        effortRequest = (id,effortRequest?.previous ?? effort)
+        effortRequest = (id,effortRequest?.previous ?? effort,level)
         effort = level
         rpc.send(["id":id,"type":"set_thinking_level","level":level])
+    }
+    private func saveDefaultEffort(_ level:String) {
+        defaultEffort = level
+        UserDefaults.standard.set(level,forKey:"defaultThinkingLevel")
+        // Pi reads its default when it starts, so a chat it opens at launch uses the level too.
+        // Staged rather than written, so Pi never overwrites it; it isn't worth a restart on its own.
+        try? settings.stage("defaultThinkingLevel",value:level)
     }
     var effort = "off"
     var effortLevels: [String] = []
     var commands: [PiCommand] = []
     private(set) var commandsLoaded = false
+    private static let skillCommandsKey = "enableSkillCommands"
+    /// Settings → Chat → Show Skill Commands, read the way the Settings screen reads it (including unapplied changes).
+    private var showsSkillCommands:Bool {
+        guard let values = try? settings.effective() else { return true }
+        return PiSettingsFile.value(Self.skillCommandsKey,in:values) as? Bool ?? true
+    }
     private var started = false
     private var preferredModel = UserDefaults.standard.string(forKey:"model")
     private var reportedModel:ModelChoice?
     private var modelRequest:String?
     private var requestedModel:ModelChoice?
+    /// Why the pending model request was sent: the person's choice, their saved model, a stand-in while the saved
+    /// model is unavailable, or a first pick when nothing is saved yet. A stand-in never becomes the saved preference.
+    private enum ModelRequestKind { case chosen, preferred, fallback, initial }
+    private var modelRequestKind = ModelRequestKind.chosen
+    /// Models PocketPi chose automatically and Pi refused; none is requested again until Pi restarts, so a
+    /// refused saved model and a refused stand-in can't take turns failing.
+    private var rejectedModels = Set<String>()
     private var useSessionModel = false
     private(set) var recentModels = UserDefaults.standard.stringArray(forKey:"recentModelIDs") ?? []
     private(set) var sessionStats:[String:Any] = [:]
@@ -425,6 +447,7 @@ final class Notebook {
                 self.resumingEmptyDraft = emptyDraft != nil
                 self.composerID = emptyDraft ?? (self.sessionPath == nil ? self.composerID : UUID())
                 self.sessionPath = nil
+                self.sessionStats = [:]
                 self.lines = []
                 self.transcriptIdentity = UUID()
                 self.stream.reset(); self.liveThinking = ""; self.turnStatus = nil; self.noticeText = nil
@@ -515,11 +538,13 @@ final class Notebook {
     func select(_ choice: ModelChoice) {
         guard ready, !busy else { return }
         useSessionModel = false
-        requestModel(choice)
+        requestModel(choice,kind:.chosen)
     }
-    private func requestModel(_ choice:ModelChoice) {
+    private func requestModel(_ choice:ModelChoice,kind:ModelRequestKind) {
         requestedModel = choice
-        unavailableModel = nil
+        modelRequestKind = kind
+        // A fallback keeps the notice that the saved model is unavailable.
+        if kind != .fallback { unavailableModel = nil }
         let id = UUID().uuidString
         modelRequest = id
         rpc.send(["id":id,"type":"set_model","provider":choice.provider,"modelId":choice.model])
@@ -530,7 +555,7 @@ final class Notebook {
         commands = []
         history = ConversationHistory()
         catalogLoaded = false; modelCatalogError = nil; modelCatalogDetail = nil; modelRequest = nil; reportedModel = nil
-        model = nil; models = cachedModels(); effortLevels = []; unavailableModel = nil
+        model = nil; models = cachedModels(); effortLevels = []; unavailableModel = nil; rejectedModels = []
     }
     func retryModelCatalog() {
         guard ready else { return }
@@ -541,12 +566,20 @@ final class Notebook {
         if let reportedModel { model = reportedModel; modelName = reportedModel.name }
         guard catalogLoaded else { return }
         if useSessionModel, let reportedModel { model = reportedModel; return }
-        if let preferredModel, let saved = models.first(where:{ $0.id == preferredModel }) {
+        if let preferredModel, let saved = models.first(where:{ $0.id == preferredModel }),
+           reportedModel?.id == saved.id || !rejectedModels.contains(saved.id) {
+            unavailableModel = nil
             if reportedModel?.id == saved.id { model = saved }
-            else { requestModel(saved) }
-        } else if let reportedModel, models.contains(where:{ $0.id == reportedModel.id }) {
-            if preferredModel != nil { rememberModel(reportedModel) } else { model = reportedModel }
-        } else if let first = models.first { requestModel(first) }
+            else { requestModel(saved,kind:.preferred) }
+            return
+        }
+        // The saved model stays saved, so it's chosen again once its provider is back; until then, say so.
+        if let preferredModel {
+            // rememberModel saves the name alongside the ID.
+            unavailableModel = UserDefaults.standard.string(forKey:"lastModelName") ?? preferredModel
+        }
+        if let reportedModel, models.contains(where:{ $0.id == reportedModel.id }) { model = reportedModel }
+        else if let first = models.first(where:{ !rejectedModels.contains($0.id) }) { requestModel(first,kind:preferredModel == nil ? .initial : .fallback) }
         else { model = nil }
     }
 
@@ -603,16 +636,73 @@ final class Notebook {
         do {
             configuredProviders = try providers.configured()
             let configuration = try providers.configurations()
+            // A built-in provider with model IDs added to it is still that provider; only a server address makes an endpoint.
             customProviderIDs = Set(configuredProviders.filter { id in
-                (configuration[id] as? ProviderLibrary.Object)?["models"] != nil || !providers.presets.contains(where:{ $0.id == id })
+                (configuration[id] as? ProviderLibrary.Object)?["baseUrl"] != nil || !providers.presets.contains(where:{ $0.id == id })
             })
-            providerStatus = try Dictionary(uniqueKeysWithValues:configuredProviders.map { id in
+            var status:[String:String] = [:]
+            var connected = Set<String>()
+            for id in configuredProviders {
                 let kind = try providers.credential(id)["type"] as? String
-                return (id,kind == "oauth" ? "Signed in" : kind == "api_key" ? "API key saved" : "Custom endpoint")
-            })
+                if kind != nil { connected.insert(id) }
+                if kind == "oauth" { status[id] = "Signed in" }
+                else if kind == "api_key" { status[id] = "API key saved" }
+                else { status[id] = customProviderIDs.contains(id) ? "Custom endpoint" : "No credentials saved" }
+            }
+            providerStatus = status
+            updateReconnectList(connected:connected)
             providerError = nil
         } catch { providerError = String(localized:"PocketPi couldn’t read your saved providers. Check device storage or restore the provider settings.") }
         refreshPackages()
+    }
+    /// Built-in providers that were connected before a restore and still need their credentials.
+    private(set) var providersToReconnect:[String] = []
+    private static let restoreListKey = "restoreProviderIDs"
+    private func updateReconnectList(connected:Set<String>) {
+        let saved = UserDefaults.standard.stringArray(forKey:Self.restoreListKey) ?? []
+        // A provider leaves the list once it's connected again.
+        let remaining = saved.filter { !connected.contains($0) }
+        if remaining.count != saved.count { storeReconnectList(remaining) }
+        providersToReconnect = remaining.filter { id in providers.presets.contains { $0.id == id } }
+    }
+    private func storeReconnectList(_ ids:[String]) {
+        if ids.isEmpty { UserDefaults.standard.removeObject(forKey:Self.restoreListKey) }
+        else { UserDefaults.standard.set(ids,forKey:Self.restoreListKey) }
+    }
+    /// Takes a provider off the list of providers to reconnect after a restore.
+    func forgetRestoredProvider(_ id:String) {
+        let saved = UserDefaults.standard.stringArray(forKey:Self.restoreListKey) ?? []
+        if saved.contains(id) { storeReconnectList(saved.filter { $0 != id }) }
+        providersToReconnect.removeAll { $0 == id }
+    }
+    /// Removes a provider's credentials and configuration.
+    func removeProvider(_ id:String) throws {
+        try changeProviders { try $0.remove(id) }
+        forgetRestoredProvider(id)
+    }
+    /// Asks a custom endpoint's server for its models and returns the IDs Pi doesn't have yet.
+    func newEndpointModels(_ provider:String) async throws -> [String] {
+        guard let config = try providers.custom(provider), let raw = config["baseUrl"] as? String,
+              let base = ProviderProbe.endpoint(raw) else {
+            throw PocketError(String(localized:"PocketPi can only check servers with an HTTPS address, or an HTTP address on this network."))
+        }
+        let api = config["api"] as? String ?? "openai-completions"
+        let saved = try providers.credential(provider)["key"] as? String ?? ""
+        // An imported provider may name its key inline; never send an environment variable name or a command.
+        let inline = config["apiKey"] as? String ?? ""
+        let literal = inline != "local" && !inline.hasPrefix("!") && inline.range(of:"^[A-Z_][A-Z0-9_]*$",options:.regularExpression) == nil
+        let key = saved.isEmpty && literal ? inline : saved
+        let result = try await ProviderProbe.models(base:base,api:api,key:key,provider:nil)
+        // Read again: the list may have changed while the server answered.
+        let latest = try providers.custom(provider) ?? config
+        let entries = latest["models"] as? [ProviderLibrary.Object] ?? []
+        let known = Set(entries.compactMap { $0["id"] as? String })
+        return result.ids.filter { !known.contains($0) }
+    }
+    /// Adds model IDs to a provider and restarts Pi to load them.
+    func addModels(_ ids:[String],provider:String) throws {
+        try changeProviders { try $0.addModels(ids,provider:provider) }
+        applyProviderChanges()
     }
     func refreshPackages() {
         defer { installedPackagesLoaded = true }
@@ -710,6 +800,11 @@ final class Notebook {
     func settingsWereReset() { settingsNeedRestart = true; applyClosedSettings() }
     func setPreference(_ key:String,value:Any) throws {
         try settings.stage(key,value:value)
+        // Pi only uses this setting in its terminal interface, so PocketPi applies it to the command list itself.
+        if key == Self.skillCommandsKey {
+            if ready { send("get_commands") }
+            return
+        }
         let live:[String:(String,String)] = ["steeringMode":("set_steering_mode","mode"),"followUpMode":("set_follow_up_mode","mode"),
                                              "compaction.enabled":("set_auto_compaction","enabled"),"retry.enabled":("set_auto_retry","enabled")]
         if ready,let (command,parameter) = live[key] {
@@ -746,6 +841,19 @@ final class Notebook {
         }
         noticeIsError = true
         background.notify(noticeText ?? guardrail.message)
+    }
+    /// Re-reads today's spending from the chats, which includes summaries Pi wrote when it compacted a chat.
+    private func recountSpending() {
+        let folder = rpc.workspace.state.appendingPathComponent("sessions")
+        Task { [weak self] in
+            let guardrail = SpendingGuard.shared
+            await guardrail.refresh(sessions:folder)
+            guard let self, guardrail.reached, guardrail.stopsAtLimit, self.busy, !self.stopping else { return }
+            self.stop()
+            self.noticeText = guardrail.message + " " + String(localized:"Pi stopped.")
+            self.noticeIsError = true
+            self.background.notify(guardrail.message)
+        }
     }
     /// The notification when a task ends in the background: the chat's title and the start of Pi's reply.
     private func finishSummary() -> (title:String,body:String,session:String?) {
@@ -891,7 +999,10 @@ final class Notebook {
                 if let removed = deleteAfterSwitch { deleteAfterSwitch = nil; removeClosedSession(removed) }
                 composerID = composerIDs.removeValue(forKey:DraftLocation(folder:currentFolder,path:nil)) ?? UUID()
                 transcriptIdentity = UUID()
-                stream.reset(); lines = []; pending = []
+                stream.reset(); lines = []; pending = []; sessionStats = [:]
+                // Pi starts each chat at its launch default; apply the level last chosen in the picker. Sent before
+                // get_state, so the state reply already shows it.
+                if let defaultEffort { send("set_thinking_level",["level":defaultEffort]) }
                 let stateID = UUID().uuidString
                 createdStateRequest = stateID
                 rpc.send(["type":"get_state","id":stateID])
@@ -928,9 +1039,10 @@ final class Notebook {
                 if target.id != switchingTo { requestSwitch(target); return }
                 selectComposer(for:target.id,continuing:false)
                 transcriptIdentity = UUID()
-                lines = []; stream.reset(); pending = []
+                lines = []; stream.reset(); pending = []; sessionStats = [:]
                 endSessionSwitch()
-                send("get_state")
+                // The saved chat may use another model, with other thinking levels and another context size.
+                send("get_state"); send("get_available_thinking_levels"); send("get_session_stats")
             }
             if item["command"] as? String == "get_entries" {
                 let valid = item["success"] as? Bool == true && linesFromRPC != nil
@@ -947,13 +1059,18 @@ final class Notebook {
                 }
                 if item["command"] as? String == "set_model" {
                     guard let id = item["id"] as? String, modelRequest == id else { return }
+                    let refused = requestedModel
                     modelRequest = nil
                     requestedModel = nil
                     model = reportedModel
+                    if let reportedModel { modelName = reportedModel.name }
+                    // The saved preference is kept. A model PocketPi chose automatically and Pi refused
+                    // isn't requested again until Pi restarts.
+                    if modelRequestKind != .chosen, let refused { rejectedModels.insert(refused.id) }
+                    if modelRequestKind == .preferred, let refused { unavailableModel = refused.name }
                     // The picker has already closed, so say so in the chat rather than inside it.
                     noticeText = rpcFailure(item["error"] as? String,fallback:String(localized:"Pi couldn’t switch models. Choose an available model and try again."))
                     noticeIsError = true
-                    if let reportedModel { rememberModel(reportedModel) }
                     return
                 }
                 if item["command"] as? String == "set_thinking_level", let request = effortRequest, request.id == item["id"] as? String {
@@ -962,6 +1079,8 @@ final class Notebook {
                     modelCatalogError = rpcFailure(modelCatalogDetail,fallback:String(localized:"This model couldn’t change its thinking effort. Choose a supported level."))
                     return
                 }
+                // Applying the default level to a new chat; the chat keeps Pi's level instead.
+                if item["command"] as? String == "set_thinking_level" { return }
                 if ["abort","clear_queue"].contains(item["command"] as? String ?? "") { stopping = false }
                 if item["command"] as? String == "prompt" {
                     if !agentRunning { send("get_state") }
@@ -976,7 +1095,7 @@ final class Notebook {
             switch item["command"] as? String {
             case "fork","clone":
                 if data["cancelled"] as? Bool != true {
-                    pendingForkPhotos = forkDraft != nil; useSessionModel = true
+                    pendingForkPhotos = forkDraft != nil; useSessionModel = true; sessionStats = [:]
                     send("get_state"); send("get_entries"); refreshSessions()
                 } else { pendingForkPhotos = false; forkDraft = nil; forkOriginal = [] }
             case "get_state":
@@ -991,7 +1110,10 @@ final class Notebook {
                 retriedRuntime = false
                 if !wasReady { refreshProviders(); if pendingProviderReload { applyProviderChanges(); return } }
                 if effortRequest == nil { effort = data["thinkingLevel"] as? String ?? "off" }
+                let previousModel = reportedModel?.id
                 reportedModel = (data["model"] as? [String:Any]).flatMap(ModelChoice.init)
+                // Thinking levels depend on the model; a saved chat can bring its own. Pi's startup requests cover a restart.
+                if wasReady, let current = reportedModel?.id, current != previousModel { send("get_available_thinking_levels") }
                 matchModel()
                 agentRunning = data["isStreaming"] as? Bool ?? false
                 busy = agentRunning || pending.contains { $0.error == nil }
@@ -1003,7 +1125,9 @@ final class Notebook {
                     resumingEmptyDraft = false
                     if pendingForkPhotos { completeFork() }
                 }
-                if previousPath != sessionPath || !wasReady { refreshSessions() }
+                // The context ring belongs to the open chat: clear it when the chat changes, then ask for the new one's.
+                if previousPath != sessionPath { sessionStats = [:] }
+                if previousPath != sessionPath || !wasReady { refreshSessions(); send("get_session_stats") }
             case "get_available_models":
                 modelCatalogError = nil; modelCatalogDetail = nil
                 models = (data["models"] as? [[String:Any]] ?? []).compactMap(ModelChoice.init)
@@ -1019,13 +1143,28 @@ final class Notebook {
                 modelRequest = nil
                 reportedModel = ModelChoice(data) ?? requestedModel
                 requestedModel = nil
-                if let reportedModel { rememberModel(reportedModel) }
+                if let reportedModel {
+                    // A stand-in for an unavailable saved model is used, not saved.
+                    if modelRequestKind == .fallback { model = reportedModel; modelName = reportedModel.name }
+                    else { rememberModel(reportedModel) }
+                }
                 send("get_available_thinking_levels")
                 send("get_state")
             case "get_available_thinking_levels": effortLevels = data["levels"] as? [String] ?? []
-            case "set_thinking_level": if item["id"] as? String == effortRequest?.id { effortRequest = nil; send("get_state") }
+            case "set_thinking_level":
+                if let request = effortRequest, item["id"] as? String == request.id {
+                    effortRequest = nil
+                    // The level chosen in the picker is also where new chats start.
+                    saveDefaultEffort(request.level)
+                    send("get_state")
+                }
             case "get_session_stats": sessionStats = data
-            case "get_commands": commandsLoaded = true; commands = (data["commands"] as? [[String:Any]] ?? []).compactMap(PiCommand.init)
+            case "get_commands":
+                commandsLoaded = true
+                let listed = (data["commands"] as? [[String:Any]] ?? []).compactMap(PiCommand.init)
+                // Settings → Chat → Show Skill Commands. Pi's RPC mode lists skills whatever the setting says.
+                let skills = showsSkillCommands
+                commands = skills ? listed : listed.filter { $0.source != "skill" }
             case "set_session_name": refreshSessions()
             case "bash": send("get_entries")
             case "clear_queue":
@@ -1079,7 +1218,12 @@ final class Notebook {
                 if type == "tool_execution_end" { lines[group].steps[step].failed = item["isError"] as? Bool ?? false }
             }
         case "compaction_start": turnStatus = "Summarizing earlier messages…"; background.phase("Summarizing the chat",symbol:"text.badge.minus")
-        case "compaction_end": turnStatus = nil; send("get_entries")
+        case "compaction_end":
+            turnStatus = nil
+            send("get_entries")
+            // The summary changes how much of the context window is in use, and it costs money too.
+            send("get_session_stats")
+            recountSpending()
         case "auto_retry_start","summarization_retry_scheduled":
             if lines.last?.kind == .failure { lines.removeLast() }
             let attempt = item["attempt"] as? Int ?? 1, max = item["maxAttempts"] as? Int ?? 1

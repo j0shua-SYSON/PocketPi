@@ -53,7 +53,7 @@ struct PiSettingsView: View {
                         LabeledContent { Text(verbatim:controls.level.title) } label: { Label("Permissions",systemImage:"hand.raised") }
                     }.accessibilityIdentifier("permissions")
                     NavigationLink { SecretsView(book:book) } label: { Label("Secrets",systemImage:"key.horizontal") }
-                    NavigationLink { DeviceBridgeSettings() } label: { Label("Device Bridge",systemImage:"folder.badge.gearshape") }
+                    NavigationLink { DeviceBridgeSettings() } label: { Label("Device Files",systemImage:"folder.badge.gearshape") }
                 }
                 Section("Automation") {
                     NavigationLink { BackgroundSettings(activity:book.background) } label: { Label("Background Activity",systemImage:"hourglass") }

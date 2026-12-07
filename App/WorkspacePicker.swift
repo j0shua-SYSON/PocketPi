@@ -4,6 +4,8 @@ import QuickLook
 
 enum WorkspaceSelectionKind {
     case attachment, folder, models, browse, reconnect, archive
+    /// The backup destination: a folder outside PocketPi, such as one in iCloud Drive.
+    case backupFolder
 
     var title: String {
         switch self {
@@ -13,13 +15,17 @@ enum WorkspaceSelectionKind {
         case .browse: "Files"
         case .models: "Import Provider File"
         case .archive: "Choose Backup Archive"
+        case .backupFolder: "Choose Backup Folder"
         }
     }
-    var selectsFolder:Bool { self == .folder || self == .reconnect }
+    var selectsFolder:Bool { self == .folder || self == .reconnect || self == .backupFolder }
+    /// Opens the Files app's picker straight away, without the PocketPi Files list: backups must go to a folder
+    /// outside PocketPi, so nothing in that list, a copied folder or a pasted one could be used.
+    var opensFilesDirectly:Bool { self == .backupFolder }
     var type: UTType {
         switch self {
         case .attachment,.browse: .item
-        case .folder,.reconnect: .folder
+        case .folder,.reconnect,.backupFolder: .folder
         case .models: .json
         case .archive: .data
         }
@@ -49,7 +55,11 @@ private struct WorkspacePickerPresentation:ViewModifier {
         content.background {
             FilesPresenter(selection:selection,request:request,copy:copying,kind:kind,root:root) { documents in
                 request = nil
-                guard let documents else { showWorkspace = true; return }
+                // Cancelling Files returns to the PocketPi list, unless Files was opened directly.
+                guard let documents else {
+                    if kind.opensFilesDirectly { onDismiss() } else { showWorkspace = true }
+                    return
+                }
                 do {
                     // A folder Files copied in becomes a folder in PocketPi Files, then it's used like any other.
                     var results = documents
@@ -58,11 +68,18 @@ private struct WorkspacePickerPresentation:ViewModifier {
                     onDismiss()
                 } catch {
                     importError = error.localizedDescription
-                    showWorkspace = true
+                    if !kind.opensFilesDirectly { showWorkspace = true }
                 }
             }.frame(width:0,height:0)
         }
-        .sheet(isPresented:$showWorkspace,onDismiss:{
+        .onChange(of:showWorkspace,initial:true) { _,show in
+            // Open the Files picker in place of the sheet, and turn the binding off so the button works again.
+            guard show, kind.opensFilesDirectly else { return }
+            showWorkspace = false
+            copying = false
+            request = UUID()
+        }
+        .sheet(isPresented:Binding(get:{ showWorkspace && !kind.opensFilesDirectly },set:{ showWorkspace = $0 }),onDismiss:{
             if browseAfterDismiss || copyAfterDismiss {
                 copying = copyAfterDismiss
                 browseAfterDismiss = false; copyAfterDismiss = false

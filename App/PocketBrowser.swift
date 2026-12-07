@@ -78,6 +78,9 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     @Published private(set) var agentAction:String?
     @Published private(set) var failedAddress:URL?
     @Published private(set) var secure = false
+    /// Whether the current page loaded as a desktop website, which sets the label of Request Desktop/Mobile Website.
+    @Published private(set) var showsDesktopSite = false
+    private var preferredContentMode:WKWebpagePreferences.ContentMode = .recommended
     private var attemptedAddress:URL?
     @Published private(set) var visits:[String] = []
     var visible = false
@@ -311,7 +314,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             return ["image":bytes.base64EncodedString()]
         case "snapshot","click","fill":
             guard let scheme = web.url?.scheme, ["https","http"].contains(scheme), script != nil else { throw PocketError(String(localized:"Open a webpage first.")) }
-            if action == "click" || action == "fill" { try await authorizeAction(until:deadline) }
+            if action == "click" || action == "fill" { try authorizeAction(args) }
             let result: Any = try await bounded(until:deadline) { done in
                 web.callAsyncJavaScript("return globalThis.pocketBrowser.perform(request)", arguments:["request":args], in:nil, in:world) { reply in
                     if case let .failure(error) = reply, let detail = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String {
@@ -370,6 +373,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { errorMessage=nil; update(webView) }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if let navigation, webView === storedWeb { showsDesktopSite = navigation.effectiveContentMode == .desktop }
         webView.evaluateJavaScript("document.readyState",in:nil,in:world) { [weak self] result in
             if case .success(let state) = result, state as? String != "loading" { self?.completePage(navigation) }
         }
@@ -411,14 +415,22 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         update(webView); errorMessage = message
         completePage(pendingPage?.navigation,error:PocketError(message))
     }
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = action.request.url, let scheme = url.scheme?.lowercased() else { decisionHandler(.cancel); return }
-        if action.shouldPerformDownload && ["http","https","blob","data"].contains(scheme) { decisionHandler(.download); return }
+    /// Request Desktop or Mobile Website: WebKit applies the content mode per navigation, here, so changing a
+    /// copy of the web view's configuration would do nothing.
+    func requestDesktopSite(_ desktop:Bool) {
+        preferredContentMode = desktop ? .desktop : .mobile
+        showsDesktopSite = desktop
+        web.reload()
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences,
+                 decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
+        preferences.preferredContentMode = preferredContentMode
+        guard let url = action.request.url, let scheme = url.scheme?.lowercased() else { decisionHandler(.cancel,preferences); return }
+        if action.shouldPerformDownload && ["http","https","blob","data"].contains(scheme) { decisionHandler(.download,preferences); return }
         if ["http","https","about"].contains(scheme) && url.host != "apps.apple.com" || (action.targetFrame?.isMainFrame == false && ["blob","data"].contains(scheme)) {
-            decisionHandler(.allow); return
+            decisionHandler(.allow,preferences); return
         }
-        decisionHandler(.cancel)
+        decisionHandler(.cancel,preferences)
         guard visible, action.navigationType == .linkActivated else { return }
         if ["mailto","tel","sms"].contains(scheme) || url.host == "apps.apple.com" {
             presentQuestion(title:url.host ?? scheme.capitalized,message:"Open this link in another app?",fields:[],accept:"Open") { answer in
@@ -511,26 +523,38 @@ extension PocketBrowser {
         guard let url = web.url, let scheme = url.scheme, let host = url.host else { return nil }
         return scheme + "://" + host.lowercased() + (url.port.map { ":\($0)" } ?? "")
     }
+    /// A site's own setting for Pi's clicks and form input: "allow", "ask", "deny", or "default" to follow
+    /// Settings. Kept in Pi's permissions file (AgentControls), so Pi's permission gate can read it too.
     func policy(_ origin:String) -> String {
-        (UserDefaults.standard.dictionary(forKey:"browserSitePermissions")?[origin] as? String) ?? "default"
+        let legacy = UserDefaults.standard.dictionary(forKey:AgentControls.legacySitesKey)?[origin] as? String
+        guard let saved = AgentControls.load().browserSites[origin] ?? legacy, ["allow","ask","deny"].contains(saved) else { return "default" }
+        return saved
     }
     func setPolicy(_ value:String,for origin:String) {
-        var values = UserDefaults.standard.dictionary(forKey:"browserSitePermissions") as? [String:String] ?? [:]
-        values[origin] = value == "default" ? nil : value
-        UserDefaults.standard.set(values,forKey:"browserSitePermissions"); objectWillChange.send()
-    }
-    private func authorizeAction(until deadline:Date) async throws {
-        guard let site = origin else { throw PocketError(String(localized:"Open a website first.")) }
-        let override = policy(site), global = AgentControls.load().browserChanges
-        if global == "deny" || override == "deny" { throw PocketError(String(localized:"Page interactions are disabled for this site.")) }
-        if override == "allow" || (override == "default" && global == "allow") { return }
-        let allowed:Bool
+        let stored:String? = value == "default" ? nil : value
         do {
-            allowed = try await bounded(until:deadline) { done in
-                presentQuestion(title:site,message:"Allow Pi to interact with this page?",fields:[],accept:"Allow once") { done(.success($0 != nil)) }
-            }
-        } catch { dialogDismiss?(); throw error }
-        guard allowed, origin == site else { throw PocketError(String(localized:"Permission to interact with this page was declined or the page changed.")) }
+            try AgentControls.update { controls in controls.browserSites[origin] = stored }
+            var legacy = UserDefaults.standard.dictionary(forKey:AgentControls.legacySitesKey) as? [String:String] ?? [:]
+            if legacy.removeValue(forKey:origin) != nil { UserDefaults.standard.set(legacy,forKey:AgentControls.legacySitesKey) }
+        } catch { errorMessage = error.localizedDescription }
+        objectWillChange.send()
+    }
+    /// Pi's permission gate (Browser/pi.mjs) asks in the chat before clicks and form input, and sends the site it
+    /// checked as `site`. This is the hard limit: Never Allow, a page that changed site, and requests that
+    /// skipped the gate where asking is required.
+    private func authorizeAction(_ args:[String:Any]) throws {
+        guard let site = origin else { throw PocketError(String(localized:"Open a website first.")) }
+        let global = AgentControls.load().browserChanges, own = policy(site)
+        if global == "deny" {
+            throw PocketError(String(localized:"Browser clicks and form input are set to Never Allow in Settings > Permissions, so no site’s own setting applies."))
+        }
+        if own == "deny" { throw PocketError(String(localized:"Pi’s access to this site is set to Never Allow in the browser’s page menu.")) }
+        let checked = args["site"] as? String
+        if let checked, checked != site { throw PocketError(String(localized:"The page moved to another site. Take another snapshot.")) }
+        let asks = own == "ask" || (own == "default" && global == "ask")
+        if asks && checked == nil {
+            throw PocketError(String(localized:"This site needs your approval first. Take another snapshot, then try again so PocketPi can ask in the chat."))
+        }
     }
     private func presentQuestion(title:String,message:String,fields:[(name:String,value:String,secure:Bool)],accept:String,completion:@escaping ([String]?)->Void) {
         guard dialogDismiss == nil, var presenter = Self.window?.rootViewController else { completion(nil); return }
@@ -650,7 +674,6 @@ struct BrowserView: View {
     @State private var preview:URL?
     @State private var keyboardVisible = false
     @State private var collapsed = false
-    @State private var desktop = false
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scene
@@ -805,16 +828,23 @@ struct BrowserView: View {
                     Button("Open in Default Browser",systemImage:"arrow.up.forward.app") { openURL(url) }
                 }
                 if profile == .agent, let origin = browser.origin {
-                    Picker(selection:Binding(get:{ browser.policy(origin) },set:{ browser.setPolicy($0,for:origin) })) {
-                        Text("Use Default").tag("default"); Text("Ask First").tag("ask"); Text("Always Allow").tag("allow"); Text("Never Allow").tag("deny")
-                    } label: { Label("Pi Access to \(url.host ?? String(localized:"This Site"))",systemImage:"hand.raised") }
-                    .pickerStyle(.menu)
+                    // Never Allow in Settings (including Read Only) wins over every site, so the site's setting can't apply.
+                    let blocked = AgentControls.load().browserChanges == "deny"
+                    Section {
+                        Picker(selection:Binding(get:{ browser.policy(origin) },set:{ browser.setPolicy($0,for:origin) })) {
+                            Text("Use Default").tag("default"); Text("Ask First").tag("ask"); Text("Always Allow").tag("allow"); Text("Never Allow").tag("deny")
+                        } label: { Label("Pi Access to \(url.host ?? String(localized:"This Site"))",systemImage:"hand.raised") }
+                        .pickerStyle(.menu)
+                        .disabled(blocked)
+                    } header: {
+                        if blocked { Text("Browser clicks and form input are set to Never Allow in Settings > Permissions, so this site’s setting doesn’t apply.") }
+                    }
                 }
             }
             Section {
+                let desktop = browser.showsDesktopSite
                 Button(desktop ? "Request Mobile Website" : "Request Desktop Website",systemImage:desktop ? "iphone" : "desktopcomputer") {
-                    desktop.toggle(); browser.web.configuration.defaultWebpagePreferences.preferredContentMode = desktop ? .desktop : .mobile
-                    browser.web.reload()
+                    browser.requestDesktopSite(!desktop)
                 }
                 ControlGroup {
                     Button("Zoom Out",systemImage:"minus.magnifyingglass") { browser.web.pageZoom = max(0.5,browser.web.pageZoom - 0.25) }.keyboardShortcut("-")

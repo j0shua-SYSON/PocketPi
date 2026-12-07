@@ -11,14 +11,25 @@ struct UsageRecord: Sendable {
     let output: Int
     let cache: Int
     let cost: Double
+    /// A summary Pi wrote when it compacted a chat or left a branch, rather than a reply.
+    var summary: Bool = false
     var tokens: Int { input + output + cache }
 }
 
-/// Reads usage from Pi's session files: every assistant message records its tokens and estimated cost.
+/// Reads usage from Pi's session files: every assistant message records its tokens and estimated cost, and so
+/// does each summary Pi writes when it compacts a chat or leaves a branch.
 enum UsageLedger {
+    /// Parallel attempts keep their chats in a subfolder, so they don't appear in the chat list but still count.
+    static let parallelFolder = "parallel"
+
     static func load(sessions:URL,since cutoff:Date?) -> [UsageRecord] {
         let manager = FileManager.default
-        guard let files = try? manager.contentsOfDirectory(at:sessions,includingPropertiesForKeys:[.contentModificationDateKey],options:.skipsHiddenFiles) else { return [] }
+        let keys:[URLResourceKey] = [.contentModificationDateKey]
+        guard var files = try? manager.contentsOfDirectory(at:sessions,includingPropertiesForKeys:keys,options:.skipsHiddenFiles) else { return [] }
+        let parallel = sessions.appendingPathComponent(parallelFolder,isDirectory:true)
+        if let attempts = try? manager.contentsOfDirectory(at:parallel,includingPropertiesForKeys:keys,options:.skipsHiddenFiles) {
+            files.append(contentsOf:attempts)
+        }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
         let plainISO = ISO8601DateFormatter()
@@ -44,10 +55,12 @@ enum UsageLedger {
                 guard !line.isEmpty, data.range(of:usageKey,in:line) != nil,
                       let entry = try? JSONSerialization.jsonObject(with:data[line]) as? [String:Any] else { continue }
                 var source = entry
-                if entry["type"] as? String == "message" {
+                let type = entry["type"] as? String ?? ""
+                let summary = type == "compaction" || type == "branch_summary"
+                if type == "message" {
                     guard let message = entry["message"] as? [String:Any], message["role"] as? String == "assistant" else { continue }
                     source = message
-                } else if entry["type"] as? String != "usage" { continue }
+                } else if type != "usage" && !summary { continue }
                 guard let usage = (source["usage"] ?? entry["usage"]) as? [String:Any] else { continue }
                 let stamp = entry["timestamp"] as? String
                 let date = stamp.flatMap { iso.date(from:$0) ?? plainISO.date(from:$0) }
@@ -56,9 +69,13 @@ enum UsageLedger {
                 if let cutoff, date < cutoff { continue }
                 func count(_ key:String) -> Int { (usage[key] as? NSNumber)?.intValue ?? 0 }
                 let cost = ((usage["cost"] as? [String:Any])?["total"] as? NSNumber)?.doubleValue ?? 0
-                records.append(UsageRecord(date:date,provider:source["provider"] as? String ?? entry["provider"] as? String ?? "",
-                                           model:source["model"] as? String ?? entry["model"] as? String ?? "",project:project,
-                                           input:count("input"),output:count("output"),cache:count("cacheRead") + count("cacheWrite"),cost:cost))
+                // Summaries don't record which model wrote them, so they're grouped together.
+                let fallback = summary ? String(localized:"Summaries") : ""
+                let provider = source["provider"] as? String ?? entry["provider"] as? String ?? fallback
+                let model = source["model"] as? String ?? entry["model"] as? String ?? fallback
+                let cache = count("cacheRead") + count("cacheWrite")
+                records.append(UsageRecord(date:date,provider:provider,model:model,project:project,
+                                           input:count("input"),output:count("output"),cache:cache,cost:cost,summary:summary))
             }
         }
         return records
@@ -91,6 +108,7 @@ struct UsageView: View {
         var cost: Double
         var tokens: Int
         var replies: Int
+        var summaries: Int = 0
         var id: String { name }
     }
     @AppStorage("usagePeriod") private var period = Period.month
@@ -120,9 +138,11 @@ struct UsageView: View {
         var result: [String:Ranking] = [:]
         for record in records {
             let name = key(record)
-            result[name,default:Ranking(name:name,cost:0,tokens:0,replies:0)].cost += record.cost
-            result[name,default:Ranking(name:name,cost:0,tokens:0,replies:0)].tokens += record.tokens
-            result[name,default:Ranking(name:name,cost:0,tokens:0,replies:0)].replies += 1
+            var row = result[name] ?? Ranking(name:name,cost:0,tokens:0,replies:0)
+            row.cost += record.cost
+            row.tokens += record.tokens
+            if record.summary { row.summaries += 1 } else { row.replies += 1 }
+            result[name] = row
         }
         return result.values.sorted { $0.cost != $1.cost ? $0.cost > $1.cost : $0.tokens > $1.tokens }
     }
@@ -134,6 +154,18 @@ struct UsageView: View {
         value.formatted(.currency(code:"USD").precision(.fractionLength(value > 0 && value < 1 ? 3 : 2)))
     }
     private static func tokens(_ value:Int) -> String { value.formatted(.number.notation(.compactName)) }
+    /// "12 replies · 2 summaries · 40K tokens", leaving out a count that's zero.
+    private static func counts(_ row:Ranking) -> String {
+        var parts:[String] = []
+        if row.replies > 0 || row.summaries == 0 { parts.append(Self.replies(row.replies)) }
+        if row.summaries == 1 { parts.append(String(localized:"1 summary")) }
+        if row.summaries > 1 { parts.append(String(localized:"\(row.summaries) summaries")) }
+        parts.append(String(localized:"\(Self.tokens(row.tokens)) tokens"))
+        return parts.joined(separator:" · ")
+    }
+    private static func replies(_ count:Int) -> String {
+        count == 1 ? String(localized:"1 reply") : String(localized:"\(count) replies")
+    }
     /// Date styles for the caption, bar labels and axis, by period.
     private var longDate: Date.FormatStyle { period == .all ? Date.FormatStyle.dateTime.month(.wide).year() : Date.FormatStyle.dateTime.weekday(.wide).month().day() }
     private var shortDate: Date.FormatStyle { period == .all ? Date.FormatStyle.dateTime.month(.abbreviated).year() : Date.FormatStyle.dateTime.month().day() }
@@ -160,7 +192,7 @@ struct UsageView: View {
             } else {
                 Section { tiles.listRowInsets(EdgeInsets(top:8,leading:8,bottom:8,trailing:8)) }
                 Section { chart } header: { Text(period == .all ? "By Month" : "By Day") } footer: {
-                    Text("Costs are Pi’s estimates from each model’s published prices. Subscriptions and local models show $0. Usage comes from the chats on this device.")
+                    Text("Costs are Pi’s estimates from each model’s published prices. Subscriptions and local models show $0. Usage comes from the chats on this device, including the summaries Pi writes when it compacts a chat.")
                 }
                 ranked(String(localized:"By Model"),groups { $0.model.isEmpty ? String(localized:"Unknown model") : $0.model })
                 ranked(String(localized:"By Project"),groups { projectName($0.project) })
@@ -175,9 +207,10 @@ struct UsageView: View {
     private var tiles: some View {
         let cost = records.reduce(0) { $0 + $1.cost }
         let input = records.reduce(0) { $0 + $1.input }, output = records.reduce(0) { $0 + $1.output }, cache = records.reduce(0) { $0 + $1.cache }
+        let replyCount = records.filter { !$0.summary }.count
         return Grid(horizontalSpacing:8,verticalSpacing:8) {
             GridRow {
-                tile(String(localized:"Estimated Cost"),Self.money(cost),detail:String(localized:"\(records.count) replies"))
+                tile(String(localized:"Estimated Cost"),Self.money(cost),detail:Self.replies(replyCount))
                 tile(String(localized:"Tokens"),Self.tokens(input + output + cache),detail:String(localized:"\(Self.tokens(input)) in · \(Self.tokens(output)) out"))
             }
         }
@@ -240,7 +273,7 @@ struct UsageView: View {
                     HStack(alignment:.firstTextBaseline) {
                         VStack(alignment:.leading,spacing:2) {
                             Text(verbatim:row.name).lineLimit(1).truncationMode(.middle)
-                            Text("\(row.replies) replies · \(Self.tokens(row.tokens)) tokens").font(.caption).foregroundStyle(.secondary)
+                            Text(verbatim:Self.counts(row)).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer(minLength:8)
                         Text(verbatim:Self.money(row.cost)).monospacedDigit()

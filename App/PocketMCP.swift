@@ -149,6 +149,7 @@ import Security
             guard phone else { throw PocketError(String(localized:"iPhone data is turned off for MCP in PocketPi.")) }
             var input = args
             input["action"] = action
+            if action == "notify" && input["at"] == nil && input["seconds"] == nil { input["seconds"] = 1 }
             let output = try await PhoneTools.run(input,deadline:Date().addingTimeInterval(50))
             var content:[[String:Any]] = []
             for image in output["images"] as? [String] ?? [] { content.append(["type":"image","data":image,"mimeType":"image/jpeg"]) }

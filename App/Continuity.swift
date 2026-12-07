@@ -110,6 +110,8 @@ struct PiSetupView: View {
     private var state: URL { book.rpc.workspace.state }
     private static let folders = ["skills","prompts","extensions"]
     private static let files = ["settings.json","AGENTS.md","SOUL.md"]
+    /// The largest persona (SOUL.md) PocketPi accepts, as in Settings → Memory.
+    private static let personaLimit = 16384
 
     var body: some View {
         List {
@@ -118,13 +120,13 @@ struct PiSetupView: View {
                     Label("Export Pi Setup…",systemImage:"square.and.arrow.up")
                 }
             } footer: {
-                Text("Includes skills, prompt templates, extensions, settings and standing instructions; never API keys, sign-ins or chats. On a computer, unzip it into ~/.pi/agent.")
+                Text("Includes skills, prompt templates, extensions, settings, standing instructions and persona; never API keys, sign-ins or chats. On a computer, unzip it and copy what’s inside the Pi Setup folder into ~/.pi/agent.")
             }
             Section {
                 Button("Import From a Folder…",systemImage:"square.and.arrow.down") { importing = true }
                     .disabled(book.busy)
             } footer: {
-                Text("Choose a folder like ~/.pi/agent from a computer (copied to Files) or an exported Pi Setup. Skills, prompt templates and extensions with the same names are replaced; settings are merged. Pi restarts afterwards.")
+                Text("Choose a folder like ~/.pi/agent from a computer (copied to Files) or an exported Pi Setup. Skills, prompt templates and extensions with the same names are replaced, as are standing instructions (AGENTS.md) and persona (SOUL.md); settings are merged. Pi restarts afterwards.")
             }
             if let message {
                 Section { Label(message,systemImage:failed ? "exclamationmark.triangle" : "checkmark.circle").foregroundStyle(failed ? Color.orange : Color.green) }
@@ -144,6 +146,15 @@ struct PiSetupView: View {
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         do {
             let manager = FileManager.default
+            // The persona has the same limit as in Settings → Memory; check it before changing anything.
+            let soul = folder.appendingPathComponent("SOUL.md")
+            if manager.fileExists(atPath:soul.path) {
+                let attributes:[FileAttributeKey:Any] = try manager.attributesOfItem(atPath:soul.path)
+                let size:Int = (attributes[.size] as? NSNumber)?.intValue ?? 0
+                if size > Self.personaLimit {
+                    throw PocketError(String(localized:"SOUL.md in that folder is over 16 KiB. Keep the persona under 16 KiB, then import again."))
+                }
+            }
             var count = 0
             for name in Self.folders {
                 let source = folder.appendingPathComponent(name,isDirectory:true)
@@ -157,7 +168,7 @@ struct PiSetupView: View {
                     count += 1
                 }
             }
-            for name in ["AGENTS.md"] {
+            for name in ["AGENTS.md","SOUL.md"] {
                 let source = folder.appendingPathComponent(name)
                 guard manager.fileExists(atPath:source.path) else { continue }
                 let destination = state.appendingPathComponent(name)
@@ -173,7 +184,7 @@ struct PiSetupView: View {
                 if !values.isEmpty { try book.settings.apply(values); count += 1 }
             }
             guard count > 0 else {
-                message = String(localized:"That folder doesn’t contain skills, prompts, extensions or settings."); failed = true
+                message = String(localized:"That folder doesn’t contain skills, prompt templates, extensions, settings, standing instructions (AGENTS.md) or a persona (SOUL.md)."); failed = true
                 return
             }
             message = String(localized:"Imported \(count) items. Pi restarts to load them."); failed = false

@@ -451,7 +451,7 @@ final class PocketPiTests: XCTestCase {
         let oldID = "model-google/gemini-3.1-pro-preview"
         let existing = app.buttons[oldID].firstMatch
         let listedAsPreferred = existing.exists
-        if listedAsPreferred { XCTAssertTrue(app.staticTexts["Frequently Used"].exists) }
+        if listedAsPreferred { XCTAssertTrue(app.staticTexts["Suggested"].exists) }
         capture(app,"Google releases")
         let googleArchive = app.buttons["more-models"].firstMatch
         let list = app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:current.frame.midX-app.frame.minX,dy:current.frame.midY-app.frame.minY))

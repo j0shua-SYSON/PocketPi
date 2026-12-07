@@ -7,7 +7,7 @@ enum DeviceBridge {
     enum Access: String, CaseIterable {
         case off, read, edit
         var title: String {
-            switch self { case .off: "Off"; case .read: "Read only"; case .edit: "Read and write" }
+            switch self { case .off: "Off"; case .read: "Read Only"; case .edit: "Read and Write" }
         }
     }
     private static let limit = 64 * 1024
@@ -16,7 +16,7 @@ enum DeviceBridge {
 
     @MainActor static func run(_ args: [String:Any], folders: [MountedFolder]) async throws -> [String:Any] {
         let access = Access(rawValue:UserDefaults.standard.string(forKey:"deviceBridgeAccess") ?? "read") ?? .off
-        guard access != .off else { throw PocketError("The device bridge is off in Settings.") }
+        guard access != .off else { throw PocketError("Device Files is set to Off in Settings > Permissions > Device Files.") }
         guard let action = args["action"] as? String else { throw PocketError("Choose a device action.") }
         if action == "info" {
             return ["system":UIDevice.current.systemName,"version":UIDevice.current.systemVersion,
@@ -31,7 +31,11 @@ enum DeviceBridge {
         let parts = path.isEmpty ? [] : path.components(separatedBy:"/")
         guard parts.count <= 128, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.utf8.contains(0) && $0.utf8.count <= 255 }) else { throw PocketError("Use a relative path inside the selected folder.") }
         guard ["list","read","write"].contains(action), action == "list" || !parts.isEmpty else { throw PocketError("Invalid device file action.") }
-        guard action != "write" || access == .edit else { throw PocketError("Enable read and write in Device Bridge settings to edit files.") }
+        guard action != "write" || access == .edit else { throw PocketError("Saving files is off. Choose Read and Write in Settings > Permissions > Device Files.") }
+        // Pi's permission gate (Browser/pi.mjs) asks first or blocks writes; Never Allow also holds here.
+        guard action != "write" || AgentControls.load().fileChanges != "deny" else {
+            throw PocketError("File Changes is set to Never Allow in Settings > Permissions, so Pi can’t save files.")
+        }
         let grant = PickedDocument(root.2,inPlace:true)
         return try await Task.detached(priority:.userInitiated) {
             try withExtendedLifetime(grant) {
@@ -116,7 +120,7 @@ struct DeviceBridgeSettings: View {
                 Picker("Device Access",selection:$access) {
                     ForEach(DeviceBridge.Access.allCases,id:\.rawValue) { mode in Text(mode.title).tag(mode.rawValue) }
                 }.pickerStyle(.inline)
-            } footer: { Text("Pi can inspect the iOS version, list connected folders and read text files. Read and write also lets it create files or update content it has read. Changes take effect immediately.") }
-        }.navigationTitle("Device Bridge").navigationBarTitleDisplayMode(.inline)
+            } footer: { Text("This is for Pi’s iOS device tool. Read Only lets it check the iOS version, list your connected folders and read text files in PocketPi and those folders. Read and Write also lets it create files and update files it has read, following File Changes in Permissions. Photos are under iPhone Data and Shortcuts in Permissions. Changes take effect immediately.") }
+        }.navigationTitle("Device Files").navigationBarTitleDisplayMode(.inline)
     }
 }

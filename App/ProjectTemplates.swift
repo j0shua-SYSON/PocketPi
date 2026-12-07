@@ -16,7 +16,7 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .empty: String(localized:"A folder with instructions for Pi.")
-        case .webPage: String(localized:"HTML, CSS and JavaScript you can preview in the Canvas.")
+        case .webPage: String(localized:"HTML, CSS and JavaScript. Ask Pi to copy it into the Canvas to preview it.")
         case .python: String(localized:"A Python 3 script with a README and a setup script that installs Python.")
         case .node: String(localized:"A Node.js module with package.json and a setup script that installs Node.")
         case .notes: String(localized:"Markdown notes Pi can organize and summarize.")
@@ -39,7 +39,7 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
             return ["AGENTS.md": instructions + "Describe this project here. Pi reads this file whenever it works in this folder.\n"]
         case .webPage:
             return [
-                "AGENTS.md": instructions + "A static web page: index.html, style.css and script.js. Keep it dependency-free and working offline. To preview it, copy or build it into .pocketpi/canvas/index.html so it shows in the Canvas tab.\n",
+                "AGENTS.md": instructions + "A static web page: index.html, style.css and script.js. Keep it dependency-free and working offline. When asked to preview it, copy index.html, style.css and script.js into .pocketpi/canvas/: the Canvas tab shows .pocketpi/canvas/index.html and can only load files from that folder, so keep the links relative.\n",
                 "index.html": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>\(name)</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n  <main>\n    <h1>\(name)</h1>\n    <p>Ask Pi to build something here.</p>\n  </main>\n  <script src=\"script.js\"></script>\n</body>\n</html>\n",
                 "style.css": ":root { color-scheme: light dark; font-family: -apple-system, system-ui, sans-serif; }\nbody { margin: 0; padding: 2rem; line-height: 1.5; }\n",
                 "script.js": "// Your JavaScript goes here.\n"

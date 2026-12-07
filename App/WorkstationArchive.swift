@@ -190,9 +190,10 @@ struct WorkstationArchive {
         }
         var prefs = defaults.persistentDomain(forName:domain)?.filter { portablePreference($0.key) } ?? [:]
         if let auth = try? JSONSerialization.jsonObject(with:Data(contentsOf:workspace.state.appendingPathComponent("auth.json"))) as? [String:Any] {
-            let previous = defaults.stringArray(forKey:"restoreProviderIDs") ?? []
-            prefs["restoreProviderIDs"] = Set(previous + Array(auth.keys)).sorted()
-        } else if let previous = defaults.stringArray(forKey:"restoreProviderIDs") { prefs["restoreProviderIDs"] = previous }
+            prefs["restoreProviderIDs"] = Array(auth.keys).sorted()
+        } else {
+            prefs.removeValue(forKey:"restoreProviderIDs")
+        }
         let folders = try portableFolders(in:stage,backupFolder:backupFolder)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

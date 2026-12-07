@@ -110,6 +110,13 @@ struct GitRepository: Equatable {
         return (branch,upstream,ahead,behind,changes)
     }
 
+    /// Git options that sign HTTPS remotes in with the GITHUB_TOKEN (or GH_TOKEN) secret: used to clone, push and pull.
+    /// The first `credential.helper=` clears any helper the guest's Git configuration already has.
+    static let credentialOptions: String = {
+        let helper:String = #"!f() { t="${GITHUB_TOKEN:-$GH_TOKEN}"; test "$1" = get && test -n "$t" && echo username=x-access-token && echo "password=$t"; }; f"#
+        return "-c credential.helper= -c credential.helper=" + Shell.quote(helper)
+    }()
+
     /// Turns `git diff` output into rows for DiffRow, with old and new line numbers.
     static func diffRows(_ text:String) -> (rows:[LineDiff.Row],added:Int,removed:Int,binary:Bool) {
         var rows:[LineDiff.Row] = [], added = 0, removed = 0, binary = false
@@ -249,7 +256,7 @@ struct SourceControlView: View {
                 Button(repository.upstream == nil ? "Publish Branch" : "Push",systemImage:"arrow.up.circle") {
                     Task { await remote(repository.upstream == nil ? "push -u origin HEAD" : "push",title:String(localized:"Pushing")) }
                 }
-            } footer: { Text("HTTPS remotes sign in with this project’s GITHUB_TOKEN secret, if you’ve added one.") }
+            } footer: { Text("HTTPS remotes sign in with this project’s GITHUB_TOKEN or GH_TOKEN secret, if you’ve added one.") }
             .disabled(working != nil)
             Section {
                 NavigationLink {
@@ -393,15 +400,16 @@ struct SourceControlView: View {
     /// Push and pull: HTTPS remotes get a credential helper that answers with the project's GITHUB_TOKEN secret.
     @discardableResult
     private func remote(_ arguments:String,title:String) async -> Bool {
-        let helper = #"!f() { test "$1" = get && test -n "$GITHUB_TOKEN" && echo username=x-access-token && echo "password=$GITHUB_TOKEN"; }; f"#
-        return await run(title,"git -c credential.helper= -c credential.helper=\(Shell.quote(helper)) \(arguments)",timeout:300)
+        await run(title,"git " + GitRepository.credentialOptions + " " + arguments,timeout:300)
     }
 
     private func clone(_ url:String,name:String) async {
         working = String(localized:"Cloning")
         defer { working = nil }
         do {
-            let result = try await book.rpc.run("git clone --progress -- \(Shell.quote(url)) \(Shell.quote(name))",in:nil,environment:Self.gitEnvironment,timeout:900)
+            // Private HTTPS repositories sign in with the same helper as push and pull (All Projects secrets).
+            let command:String = "git " + GitRepository.credentialOptions + " clone --progress -- " + Shell.quote(url) + " " + Shell.quote(name)
+            let result = try await book.rpc.run(command,in:nil,environment:Self.gitEnvironment,timeout:900)
             guard result.succeeded else {
                 outputTitle = String(localized:"Cloning Didn’t Work"); output = result.output
                 return
@@ -524,7 +532,7 @@ private struct GitCloneView: View {
                         .onChange(of:url) { if !edited { name = suggested } }
                     TextField("Folder Name",text:$name).autocorrectionDisabled()
                         .onChange(of:name) { if name != suggested { edited = true } }
-                } footer: { Text("Private HTTPS repositories use a GITHUB_TOKEN secret set for All Projects.") }
+                } footer: { Text("Private HTTPS repositories sign in with a GITHUB_TOKEN or GH_TOKEN secret set for All Projects.") }
             }
             .navigationTitle("Clone Repository").navigationBarTitleDisplayMode(.inline)
             .toolbar {

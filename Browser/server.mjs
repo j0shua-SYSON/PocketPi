@@ -9,7 +9,12 @@ server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:[{name:"browser
 server.setRequestHandler(CallToolRequestSchema,async(request,extra)=>{
   const fn = request.params.name==="browser" ? browserCommand : request.params.name==="web_search" ? searchCommand : request.params.name==="ios_device" ? deviceCommand : undefined;
   if(!fn) throw Error("Unknown tool");
-  try { return {content:await fn(request.params.arguments,extra.signal)}; }
+  let args = request.params.arguments;
+  if (request.params.name === "browser" && args && typeof args === "object" && "site" in args) {
+    const {site, ...rest} = args;
+    args = rest;
+  }
+  try { return {content:await fn(args,extra.signal)}; }
   catch(error) { return {isError:true,content:[{type:"text",text:error.message}]}; }
 });
 await server.connect(new StdioServerTransport());

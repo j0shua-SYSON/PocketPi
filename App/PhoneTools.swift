@@ -44,7 +44,10 @@ import UserNotifications
             format.formatOptions = options
             if let date = format.date(from:text) { return date }
         }
-        for pattern in ["yyyy-MM-dd'T'HH:mm:ss","yyyy-MM-dd'T'HH:mm","yyyy-MM-dd HH:mm","yyyy-MM-dd"] {
+        // XXXXX reads "Z" or "+01:00" and XX reads "+0100", for times written without seconds.
+        let patterns:[String] = ["yyyy-MM-dd'T'HH:mmXXXXX","yyyy-MM-dd'T'HH:mmXX","yyyy-MM-dd'T'HH:mm:ssXX",
+                                 "yyyy-MM-dd'T'HH:mm:ss","yyyy-MM-dd'T'HH:mm","yyyy-MM-dd HH:mm:ss","yyyy-MM-dd HH:mm","yyyy-MM-dd"]
+        for pattern in patterns {
             let format = DateFormatter()
             format.locale = Locale(identifier:"en_US_POSIX")
             format.timeZone = .current
@@ -54,6 +57,14 @@ import UserNotifications
         return nil
     }
     private static func text(_ date:Date?) -> Any { date.map { output.string(from:$0) } ?? NSNull() }
+    /// A date the caller may leave out, but that must be readable when it's given.
+    private static func optionalDate(_ value:Any?,field:String) throws -> Date? {
+        guard let raw = value as? String, !raw.trimmingCharacters(in:.whitespaces).isEmpty else { return nil }
+        guard let parsed = date(raw) else {
+            throw PocketError(String(localized:"The \(field) value “\(raw)” isn’t a date PocketPi can read. Use ISO 8601, such as 2026-05-01T09:30 or 2026-05-01T09:30:00+02:00."))
+        }
+        return parsed
+    }
     private static func clip(_ value:String?,_ limit:Int) -> String { String((value ?? "").prefix(limit)) }
 
     // MARK: Calendar and reminders
@@ -131,6 +142,7 @@ import UserNotifications
     }
 
     private static func createReminder(_ args:[String:Any]) async throws -> [String:Any] {
+        let due = try optionalDate(args["due"],field:"due")
         try await requireReminders()
         guard let title = (args["title"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines), !title.isEmpty else {
             throw PocketError(String(localized:"A reminder needs a title."))
@@ -138,7 +150,7 @@ import UserNotifications
         let reminder = EKReminder(eventStore:store)
         reminder.title = title
         reminder.notes = args["notes"] as? String
-        if let due = date(args["due"]) {
+        if let due {
             reminder.dueDateComponents = Calendar.current.dateComponents([.year,.month,.day,.hour,.minute],from:due)
             reminder.addAlarm(EKAlarm(absoluteDate:due))
         }
@@ -147,7 +159,7 @@ import UserNotifications
         }
         reminder.calendar = list
         try store.save(reminder,commit:true)
-        return ["id":reminder.calendarItemIdentifier,"title":title,"list":list.title]
+        return ["id":reminder.calendarItemIdentifier,"title":title,"list":list.title,"due":text(due)]
     }
 
     private static func completeReminder(_ args:[String:Any]) async throws -> [String:Any] {
@@ -243,24 +255,45 @@ import UserNotifications
 
     // MARK: Notifications
 
+    /// Schedules for the time in `at`, or after `seconds`; returns the time it will appear.
     private static func notify(_ args:[String:Any]) async throws -> [String:Any] {
+        // Checked before asking for permission, so a bad time never shows the iOS prompt.
+        let at = try optionalDate(args["at"],field:"at")
+        let seconds = args["seconds"] as? Int
+        let passed = PocketError(String(localized:"That time has already passed. Give a future time in at, or a number of seconds."))
+        if let at {
+            guard at > Date() else { throw passed }
+        } else if let seconds {
+            guard seconds >= 1, seconds <= 2_592_000 else {
+                throw PocketError(String(localized:"Give seconds between 1 and 2592000 (30 days)."))
+            }
+        } else {
+            throw PocketError(String(localized:"Say when to notify: a time in at, or a number of seconds."))
+        }
         let center = UNUserNotificationCenter.current()
         guard try await center.requestAuthorization(options:[.alert,.sound]) else {
             throw PocketError(String(localized:"Notifications are off for PocketPi. Turn them on in Settings > Notifications."))
+        }
+        // Built after the permission prompt, which can take a while: a time that passed meanwhile would never fire.
+        let trigger:UNNotificationTrigger
+        let fires:Date
+        if let at {
+            guard at > Date() else { throw passed }
+            let parts:DateComponents = Calendar.current.dateComponents([.year,.month,.day,.hour,.minute,.second],from:at)
+            trigger = UNCalendarNotificationTrigger(dateMatching:parts,repeats:false)
+            fires = at
+        } else {
+            let delay = Double(seconds ?? 1)
+            trigger = UNTimeIntervalNotificationTrigger(timeInterval:delay,repeats:false)
+            fires = Date().addingTimeInterval(delay)
         }
         let content = UNMutableNotificationContent()
         content.title = (args["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Pi"
         content.body = args["body"] as? String ?? ""
         content.sound = .default
-        let trigger:UNNotificationTrigger
-        if let at = date(args["at"]), at > Date() {
-            trigger = UNCalendarNotificationTrigger(dateMatching:Calendar.current.dateComponents([.year,.month,.day,.hour,.minute,.second],from:at),repeats:false)
-        } else {
-            trigger = UNTimeIntervalNotificationTrigger(timeInterval:Double(max(1,args["seconds"] as? Int ?? 1)),repeats:false)
-        }
         let id = "pi." + UUID().uuidString
         try await center.add(UNNotificationRequest(identifier:id,content:content,trigger:trigger))
-        return ["id":id,"scheduled":true]
+        return ["id":id,"scheduled":true,"at":text(fires)]
     }
 
     // MARK: Shortcuts

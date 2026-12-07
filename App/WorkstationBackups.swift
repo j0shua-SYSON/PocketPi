@@ -300,7 +300,8 @@ struct BackupSettings: View {
         .navigationTitle("Backup and Restore").navigationBarTitleDisplayMode(.inline)
         .onAppear { backups.refresh() }
         .task(id:backups.lastBackup) { await backups.loadSnapshots() }
-        .workspacePicker(isPresented:$chooseFolder,kind:.folder,root:Workspace().documents) { item in
+        // Opens the Files app directly: the backup folder has to be outside PocketPi.
+        .workspacePicker(isPresented:$chooseFolder,kind:.backupFolder,root:Workspace().documents) { item in
             do { try backups.connect(item.url); error = nil; Task { await backups.backup(force:true) } }
             catch { self.error = error.localizedDescription }
         }

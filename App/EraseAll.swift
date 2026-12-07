@@ -15,7 +15,7 @@ enum EraseAll {
     /// Removes what can go now, marks the rest for the next launch, and closes PocketPi.
     @MainActor static func begin() async {
         removeKeychainItems()
-        await WKWebsiteDataStore.default().removeData(ofTypes:WKWebsiteDataStore.allWebsiteDataTypes(),modifiedSince:.distantPast)
+        await clearWebsiteData()
         try? await CSSearchableIndex.default().deleteAllSearchableItems()
         let center = UNUserNotificationCenter.current()
         center.removeAllPendingNotificationRequests()
@@ -24,6 +24,22 @@ enum EraseAll {
         UserDefaults.standard.set(true,forKey:marker)
         UserDefaults.standard.synchronize()
         exit(0)
+    }
+
+    /// Pi's page and the personal browser keep separate website data: cookies, sign-ins, storage and caches.
+    /// The personal store is cleared and then deleted; deleting fails while a page still uses it, so its folder in
+    /// Library/WebKit is also moved aside on the next launch.
+    @MainActor private static func clearWebsiteData() async {
+        let types:Set<String> = WKWebsiteDataStore.allWebsiteDataTypes()
+        await WKWebsiteDataStore.default().removeData(ofTypes:types,modifiedSince:.distantPast)
+        let identifier:UUID = PocketBrowser.personalStoreID
+        await clearStore(identifier,types:types)
+        do { try await WKWebsiteDataStore.remove(forIdentifier:identifier) } catch {}
+    }
+    /// A separate function so the store is released before PocketPi asks WebKit to delete it.
+    @MainActor private static func clearStore(_ identifier:UUID,types:Set<String>) async {
+        let store = WKWebsiteDataStore(forIdentifier:identifier)
+        await store.removeData(ofTypes:types,modifiedSince:.distantPast)
     }
 
     /// Every Keychain item this app can reach: passwords, keys and certificates.
@@ -45,6 +61,11 @@ enum EraseAll {
             var places = [FileManager.SearchPathDirectory.documentDirectory,.applicationSupportDirectory,.cachesDirectory]
                 .compactMap { manager.urls(for:$0,in:.userDomainMask).first }
             if let group = manager.containerURL(forSecurityApplicationGroupIdentifier:ShareInbox.group) { places.append(group) }
+            // Website data and cookies live in Library/WebKit and Library/Cookies, outside the folders above.
+            if let library = manager.urls(for:.libraryDirectory,in:.userDomainMask).first {
+                places.append(library.appendingPathComponent("WebKit",isDirectory:true))
+                places.append(library.appendingPathComponent("Cookies",isDirectory:true))
+            }
             for place in places {
                 for item in (try? manager.contentsOfDirectory(at:place,includingPropertiesForKeys:nil)) ?? [] {
                     if (try? manager.moveItem(at:item,to:trash.appendingPathComponent(UUID().uuidString))) == nil {

@@ -100,6 +100,8 @@ struct ProviderSignInView: View {
     let answer:(String,String) -> Void
     let close:() -> Void
     let retry:() -> Void
+    /// False while Pi restarts after a failed attempt; a new sign-in can start once it's back.
+    var canRetry = true
     @State private var response = ""
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -117,7 +119,16 @@ struct ProviderSignInView: View {
                         Label(result == "connected" ? "Connected to " + flow.provider.name : result == "cancelled" ? "Sign-in canceled" : "Sign-in could not finish",
                               systemImage:result == "connected" ? "checkmark.circle.fill" : "exclamationmark.circle")
                             .accessibilityFocused($focus,equals:.outcome)
-                        if result == "failed" { Text(flow.failureReason ?? "The provider did not finish sign-in.").foregroundStyle(.secondary); Button("Try Again",action:retry) }
+                        if result == "failed" {
+                            Text(flow.failureReason ?? "The provider did not finish sign-in.").foregroundStyle(.secondary)
+                            Button(action:retry) {
+                                HStack(spacing:PocketSpacing.small) {
+                                    Text("Try Again")
+                                    if !canRetry { Spacer(); ProgressView().accessibilityHidden(true) }
+                                }
+                            }.disabled(!canRetry)
+                             .accessibilityHint(canRetry ? "" : "Available when Pi has restarted.")
+                        }
                     }
                 } else {
                     if let code = flow.code {

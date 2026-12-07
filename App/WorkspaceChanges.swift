@@ -54,6 +54,10 @@ struct FileChangeSet: Decodable, Identifiable {
         while let data = try handle.read(upToCount:131072), !data.isEmpty { hash.update(data:data) }
         return hash.finalize().map { String(format:"%02x",$0) }.joined()
     }
+    /// Thrown by `revert` when a file was changed after Pi finished: its newer contents are kept.
+    struct ChangedSince: LocalizedError {
+        var errorDescription: String? { String(localized:"This file changed after Pi finished. Its newer contents have been kept.") }
+    }
     static func revert(_ item:Change, folders:[MountedFolder]) throws {
         guard let target = WorkspacePath.url(item.path,folders:folders) else { throw PocketError(String(localized:"Reconnect this folder before restoring the file.")) }
         var problem:NSError?
@@ -62,7 +66,7 @@ struct FileChangeSet: Decodable, Identifiable {
             result = Result {
                 let current = try digest(url)
                 if current == item.before { return }
-                guard current == item.after else { throw PocketError(String(localized:"This file changed after Pi finished. Its newer contents have been kept.")) }
+                guard current == item.after else { throw ChangedSince() }
                 if let before = item.before {
                     let original = try blob(before)
                     guard try digest(original) == before else { throw PocketError(String(localized:"The saved original is unavailable.")) }
@@ -126,20 +130,32 @@ struct TurnChangesView:View {
     let folders:[MountedFolder]
     @State private var requested:[FileChangeSet.Change] = []
     @State private var restored:Set<String> = []
+    /// Files changed after Pi finished, which a revert kept.
+    @State private var kept:Set<String> = []
     @State private var issue:String?
+    @State private var outcome:String?
     @State private var working = false
     private func symbol(_ file:FileChangeSet.Change) -> String {
-        restored.contains(file.path) ? "arrow.uturn.backward.circle.fill" : file.before == nil ? "plus.circle.fill" : file.after == nil ? "minus.circle.fill" : "pencil.circle.fill"
+        if restored.contains(file.path) { return "arrow.uturn.backward.circle.fill" }
+        if kept.contains(file.path) { return "exclamationmark.triangle.fill" }
+        return file.before == nil ? "plus.circle.fill" : file.after == nil ? "minus.circle.fill" : "pencil.circle.fill"
     }
     private func tint(_ file:FileChangeSet.Change) -> Color {
-        restored.contains(file.path) ? .secondary : file.before == nil ? .green : file.after == nil ? .red : .orange
+        if restored.contains(file.path) { return .secondary }
+        if kept.contains(file.path) { return .orange }
+        return file.before == nil ? .green : file.after == nil ? .red : .orange
     }
     private func status(_ file:FileChangeSet.Change) -> String {
-        restored.contains(file.path) ? String(localized:"Reverted") : file.before == nil ? String(localized:"Added") : file.after == nil ? String(localized:"Deleted") : String(localized:"Modified")
+        if restored.contains(file.path) { return String(localized:"Reverted") }
+        if kept.contains(file.path) { return String(localized:"Changed Since, Kept") }
+        return file.before == nil ? String(localized:"Added") : file.after == nil ? String(localized:"Deleted") : String(localized:"Modified")
     }
+    /// Files Revert All still has to try: not reverted yet, and not already kept because they changed since.
+    private var remaining:[FileChangeSet.Change] { report.files.filter { !restored.contains($0.path) && !kept.contains($0.path) } }
     var body:some View {
         List {
             if let issue { Section { IssueLabel(issue) } }
+            if let outcome { Section { IssueLabel(outcome,warning:true) } }
             Section {
                 ForEach(report.files) { file in
                     DisclosureGroup {
@@ -165,23 +181,41 @@ struct TurnChangesView:View {
                 Text("Reverting restores each file to how it was before this task. Files you changed afterwards are kept.")
             }
             Section {
-                Button("Revert All Changes",systemImage:"arrow.uturn.backward.circle",role:.destructive) { requested = report.files.filter { !restored.contains($0.path) } }
-                    .disabled(working || restored.count == report.files.count)
+                Button("Revert All Changes",systemImage:"arrow.uturn.backward.circle",role:.destructive) { requested = remaining }
+                    .disabled(working || remaining.isEmpty)
             }
         }
         .navigationTitle("Files Changed").navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Restore files to their contents before this task?",isPresented:Binding(get:{ !requested.isEmpty },set:{ if !$0 { requested = [] } }),titleVisibility:.visible,presenting:requested) { items in
-            Button("Revert",role:.destructive) {
-                working = true; issue = nil
-                Task {
-                    defer { working = false }
-                    for item in items {
-                        do { try await Task.detached { try FileChangeSet.revert(item,folders:folders) }.value; restored.insert(item.path) }
-                        catch { issue = error.localizedDescription; break }
-                    }
-                }
+            Button("Revert",role:.destructive) { Task { await revert(items) } }
+        }
+    }
+
+    /// Reverts every file it can. Files changed since Pi finished are kept and marked, and reported together at the
+    /// end, like Rewind; other problems are listed by file without stopping the rest.
+    @MainActor private func revert(_ items:[FileChangeSet.Change]) async {
+        working = true; issue = nil; outcome = nil
+        defer { working = false }
+        let folders:[MountedFolder] = self.folders
+        var count = 0, newer = 0
+        var problems:[String] = []
+        for item in items {
+            do {
+                try await Task.detached { try FileChangeSet.revert(item,folders:folders) }.value
+                restored.insert(item.path); kept.remove(item.path); count += 1
+            } catch is FileChangeSet.ChangedSince {
+                kept.insert(item.path); newer += 1
+            } catch {
+                let name:String = (item.path as NSString).lastPathComponent
+                problems.append(name + ": " + error.localizedDescription)
             }
         }
+        if items.count == 1 && newer == 1 {
+            outcome = FileChangeSet.ChangedSince().errorDescription
+        } else if newer > 0 {
+            outcome = String(localized:"Restored \(count) files; \(newer) changed since and were kept.")
+        }
+        if !problems.isEmpty { issue = problems.joined(separator:"\n") }
     }
 }
 private struct ChangePreview: View {
