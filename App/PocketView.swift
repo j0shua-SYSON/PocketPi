@@ -336,30 +336,67 @@ private struct ConversationView: View {
             Button("Delete",role:.destructive) { if let row = book.sessions.first(where:{ $0.id == book.sessionPath }) { book.removeSession(row) } }
         }
     }
-    private var routedNavigation:some View {
-        chatNavigation
-        .focusedSceneValue(\.pocketActions,SceneActions(newChat:book.canStartSession ? newChat : nil,settings:{ showSettings = true },focus:{
-            destination = .chat; compactChatOpen = true; column = .detail; writing = true
-        },stop:book.busy ? book.stop : nil,tab:{ destination = $0; column = .detail }))
-        .onOpenURL { url in
-            if url.isFileURL { receiveFile(PickedDocument(url,inPlace:true)) }
-            else if url.scheme == "pocketpi" && url.host == "chat" { destination = .chat; compactChatOpen = true; column = .detail }
-        }
-        .onContinueUserActivity(CSSearchableItemActionType) { activity in
-            if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String { AppRoutes.shared.append(.conversation(id)) }
+    private var sceneActions:SceneActions {
+        let start:(() -> Void)? = book.canStartSession ? { newChat() } : nil
+        let stop:(() -> Void)? = book.busy ? { book.stop() } : nil
+        return SceneActions(newChat:start,settings:{ showSettings = true },focus:{
+            destination = .chat
+            compactChatOpen = true
+            column = .detail
+            writing = true
+        },stop:stop,tab:{ (tab:Destination) in destination = tab; column = .detail })
+    }
+
+    private func openSceneURL(_ url:URL) {
+        if url.isFileURL { receiveFile(PickedDocument(url,inPlace:true)) }
+        else if url.scheme == "pocketpi" && url.host == "chat" {
+            destination = .chat
+            compactChatOpen = true
+            column = .detail
         }
     }
-    private var documentNavigation:some View {
-        routedNavigation
-        .onChange(of:AppRoutes.shared.pending.count,initial:true) { _,_ in handleSystemAction() }
-        .onChange(of:book.workspaceReady) { _,ready in if ready { handleSystemAction(); receiveShares() } }
-        .onChange(of:book.canConfigure) { _,_ in handleSystemAction() }
-        .onChange(of:book.canStartSession) { _,ready in if ready { handleSystemAction() } }
-        .sheet(item:$externalReader) { chat in SessionReader(session:chat,file:book.sessionFile(chat.id),stopTask:book.busy ? book.stop : nil) }
-        .confirmationDialog("Connect this folder to Pi?",isPresented:Binding(get:{ inboundFolder != nil },set:{ if !$0 { inboundFolder = nil } }),titleVisibility:.visible,presenting:inboundFolder) { doc in
-            Button("Connect " + doc.url.lastPathComponent) { book.rpc.editFolders { folders in try withExtendedLifetime(doc) { try folders.add(doc.url) } }; destination = .folders }
-            Button("Cancel",role:.cancel) {}
+
+    private func openSpotlightChat(_ activity:NSUserActivity) {
+        guard let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String else { return }
+        AppRoutes.shared.append(.conversation(id))
+    }
+
+    private var routedNavigation:some View {
+        chatNavigation
+            .focusedSceneValue(\.pocketActions,sceneActions)
+            .onOpenURL(perform:openSceneURL)
+            .onContinueUserActivity(CSSearchableItemActionType,perform:openSpotlightChat)
+    }
+
+    private var queuedNavigation:some View {
+        let pending:Int = AppRoutes.shared.pendingCount
+        return routedNavigation
+            .onChange(of:pending,initial:true) { handleSystemAction() }
+            .onChange(of:book.workspaceReady) { if book.workspaceReady { handleSystemAction(); receiveShares() } }
+            .onChange(of:book.canConfigure) { handleSystemAction() }
+            .onChange(of:book.canStartSession) { if book.canStartSession { handleSystemAction() } }
+    }
+
+    private func readExternalChat(_ chat:SavedSession) -> some View {
+        let stop:(() -> Void)? = book.busy ? { book.stop() } : nil
+        return SessionReader(session:chat,file:book.sessionFile(chat.id),stopTask:stop)
+    }
+
+    private func addIncomingFolder(_ document:PickedDocument) {
+        book.rpc.editFolders { folders in
+            try withExtendedLifetime(document) { try folders.add(document.url) }
         }
+        destination = .folders
+    }
+
+    private var documentNavigation:some View {
+        let presented = Binding<Bool>(get:{ inboundFolder != nil },set:{ if !$0 { inboundFolder = nil } })
+        return queuedNavigation
+            .sheet(item:$externalReader,content:readExternalChat)
+            .confirmationDialog("Connect this folder to Pi?",isPresented:presented,titleVisibility:.visible,presenting:inboundFolder) { (document:PickedDocument) in
+                Button("Connect " + document.url.lastPathComponent) { addIncomingFolder(document) }
+                Button("Cancel",role:.cancel) {}
+            }
     }
     private var sceneNavigation:some View {
         documentNavigation
@@ -372,16 +409,33 @@ private struct ConversationView: View {
         }
         .onChange(of:destination) { if destination != .chat { writing = false } else { unreadReply = false } }
     }
-    private var navigationWithState:some View {
+    private var chatFocusNavigation:some View {
         sceneNavigation
-        .onChange(of:book.busy) { was,busy in if was && !busy && destination != .chat { unreadReply = true } }
-        .onChange(of:book.composerID) { writing = destination == .chat && (usesSplitNavigation || GCKeyboard.coalesced != nil || book.creatingSession) }
-        .onChange(of:book.creatingSession) { was, creating in if was && !creating && destination == .chat { writing = true } }
-        .onAppear { if destination == .chat && (usesSplitNavigation || GCKeyboard.coalesced != nil) { writing = true } }
-        .onAppear { visibility = sidebarVisibility == "detail" ? .detailOnly : sidebarVisibility == "all" ? .all : .automatic }
-        .onChange(of:visibility) { _,value in sidebarVisibility = value == .detailOnly ? "detail" : value == .all ? "all" : "automatic" }
-        .onChange(of:book.transcriptIdentity) { matchIndex = 0; expandedActivities.removeAll(); disclosures.reset() }
-        .onChange(of:book.folders.map(\.id)) { _,folders in terminals.keepFolders(Set(folders)) }
+            .onChange(of:book.busy) { (was:Bool,busy:Bool) in
+                if was && !busy && destination != .chat { unreadReply = true }
+            }
+            .onChange(of:book.composerID) { writing = destination == .chat && (usesSplitNavigation || GCKeyboard.coalesced != nil || book.creatingSession) }
+            .onChange(of:book.creatingSession) { (was:Bool,creating:Bool) in
+                if was && !creating && destination == .chat { writing = true }
+            }
+            .onAppear { if destination == .chat && (usesSplitNavigation || GCKeyboard.coalesced != nil) { writing = true } }
+    }
+
+    private func restoreSidebar() {
+        switch sidebarVisibility {
+        case "detail": visibility = .detailOnly
+        case "all": visibility = .all
+        default: visibility = .automatic
+        }
+    }
+
+    private var navigationWithState:some View {
+        let folderIDs:[UUID] = book.folders.map(\.id)
+        return chatFocusNavigation
+            .onAppear(perform:restoreSidebar)
+            .onChange(of:visibility) { sidebarVisibility = visibility == .detailOnly ? "detail" : visibility == .all ? "all" : "automatic" }
+            .onChange(of:book.transcriptIdentity) { matchIndex = 0; expandedActivities.removeAll(); disclosures.reset() }
+            .onChange(of:folderIDs) { terminals.keepFolders(Set(folderIDs)) }
     }
     private var navigation: some View {
         Group {

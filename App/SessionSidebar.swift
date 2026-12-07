@@ -128,18 +128,22 @@ struct SessionSidebar: View {
         } message: { item in Text("“" + item.name + "” and its draft will be deleted from this device.") }
         .navigationTitle(showsDestinations ? "PocketPi" : "Chats")
         .toolbarTitleDisplayMode(showsDestinations ? .inlineLarge : .large)
-        .toolbar {
-            ToolbarItem(placement:.primaryAction) {
-                Menu {
-                    Picker("Chats",selection:$book.browseAllFolders) {
-                        Text("Working folder").tag(false)
-                        Text("All folders").tag(true)
-                    }
-                } label: { Label("Chat folders",systemImage:"line.3.horizontal.decrease") }
+        .toolbar { folderFilter }
+    }
 
+    private var folderFilter:some ToolbarContent {
+        ToolbarItem(placement:.primaryAction) {
+            Menu {
+                Picker("Chats",selection:$book.browseAllFolders) {
+                    Text("Working folder").tag(false)
+                    Text("All folders").tag(true)
+                }
+            } label: {
+                Label("Chat folders",systemImage:"line.3.horizontal.decrease")
             }
         }
     }
+
     var body:some View {
         chatListActions.safeAreaInset(edge:.bottom,alignment:.trailing) {
             HStack {

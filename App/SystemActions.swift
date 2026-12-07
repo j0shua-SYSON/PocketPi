@@ -9,6 +9,7 @@ import Observation
     enum Action { case newChat, ask(String), conversation(String) }
     static let shared = AppRoutes()
     private(set) var pending:[Action] = []
+    var pendingCount:Int { pending.count }
     func append(_ action:Action) { pending.append(action) }
     func take() -> Action? { pending.isEmpty ? nil : pending.removeFirst() }
 }
