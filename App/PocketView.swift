@@ -162,7 +162,7 @@ private struct ConversationView: View {
     @State private var writing = false
     @State private var focusNextComposer = false
     @State private var showPalette = false
-    private enum ToolSheet: String, Identifiable { case sourceControl, secrets; var id: String { rawValue } }
+    private enum ToolSheet: String, Identifiable { case sourceControl, secrets, usage; var id: String { rawValue } }
     @State private var toolSheet: ToolSheet?
     // Haptic triggers: each change plays its feedback once.
     @State private var sentMessages = 0
@@ -285,6 +285,7 @@ private struct ConversationView: View {
                     switch sheet {
                     case .sourceControl: SourceControlView(book:book)
                     case .secrets: SecretsView(book:book)
+                    case .usage: UsageView(book:book)
                     }
                 }
                 .toolbar { ToolbarItem(placement:.cancellationAction) { SheetClose { toolSheet = nil } } }
@@ -471,6 +472,7 @@ private struct ConversationView: View {
         items.append(PaletteEntry(id:"providers",kind:.action,title:String(localized:"Manage Providers"),symbol:"key",keywords:"api key sign in account") { showProviders = true })
         items.append(PaletteEntry(id:"packages",kind:.action,title:String(localized:"Packages"),symbol:"shippingbox",keywords:"install extensions skills gallery") { showPackages = true })
         items.append(PaletteEntry(id:"source-control",kind:.action,title:String(localized:"Source Control"),symbol:"arrow.triangle.branch",keywords:"git commit push pull branch diff") { toolSheet = .sourceControl })
+        items.append(PaletteEntry(id:"usage",kind:.action,title:String(localized:"Usage and Cost"),symbol:"chart.bar",keywords:"tokens spend money billing") { toolSheet = .usage })
         items.append(PaletteEntry(id:"secrets",kind:.action,title:String(localized:"Secrets"),symbol:"key.horizontal",keywords:"environment variables token api key env") { toolSheet = .secrets })
         items.append(PaletteEntry(id:"settings",kind:.action,title:String(localized:"Settings"),symbol:"gearshape",keywords:"preferences options") { showSettings = true })
         for place in Destination.allCases {

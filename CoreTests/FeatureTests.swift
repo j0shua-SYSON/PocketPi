@@ -83,6 +83,28 @@ final class FeatureTests: XCTestCase {
         XCTAssertEqual(diff.removed, 1)
     }
 
+    func testUsageLedgerReadsRepliesAndUsageEntries() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("usage-" + UUID().uuidString, isDirectory:true)
+        try FileManager.default.createDirectory(at:dir, withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:dir) }
+        let lines = [
+            #"{"type":"session","id":"s","cwd":"/mnt/abc"}"#,
+            #"{"type":"message","id":"1","timestamp":"2026-12-07T01:02:03.000Z","message":{"role":"user","content":"hi"}}"#,
+            #"{"type":"message","id":"2","timestamp":"2026-12-07T01:02:04.000Z","message":{"role":"assistant","provider":"anthropic","model":"m1","usage":{"input":10,"output":5,"cacheRead":3,"cacheWrite":2,"cost":{"total":0.25}}}}"#,
+            #"{"type":"usage","timestamp":"2026-12-07T02:00:00Z","provider":"openai","model":"m2","usage":{"input":1,"output":1,"cost":{"total":0.5}}}"#
+        ]
+        try Data((lines.joined(separator:"\n") + "\n").utf8).write(to:dir.appendingPathComponent("a.jsonl"))
+        let records = UsageLedger.load(sessions:dir, since:nil)
+        XCTAssertEqual(records.count, 2)
+        XCTAssertEqual(records[0].project, "/mnt/abc")
+        XCTAssertEqual(records[0].provider, "anthropic")
+        XCTAssertEqual(records[0].tokens, 20)
+        XCTAssertEqual(records[0].cost, 0.25, accuracy:0.0001)
+        XCTAssertEqual(records[1].model, "m2")
+        XCTAssertEqual(records[1].cost, 0.5, accuracy:0.0001)
+        XCTAssertTrue(UsageLedger.load(sessions:dir, since:Date(timeIntervalSince1970:4_102_444_800)).isEmpty)
+    }
+
     func testProjectTemplatesCreateFilesAndAvoidNameClashes() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("templates-" + UUID().uuidString, isDirectory:true)
         try FileManager.default.createDirectory(at:root, withIntermediateDirectories:true)
