@@ -222,7 +222,7 @@ final class PocketTerminalDisplay:TerminalView, TerminalViewDelegate {
     func iTermContent(source:TerminalView,content:ArraySlice<UInt8>) {}
 }
 
-private final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
+final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
     var enableInputClicksWhenVisible:Bool { true }
     private let feedback = UISelectionFeedbackGenerator()
     private weak var display:PocketTerminalDisplay?
@@ -255,6 +255,7 @@ private final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
             let labels = ["Esc":"Escape","Tab":"Tab","Ctrl":"Control","←":"Left arrow","↑":"Up arrow","↓":"Down arrow","→":"Right arrow","/":"Slash","|":"Pipe","-":"Hyphen","~":"Tilde","_":"Underscore","\\":"Backslash"]
             button.accessibilityLabel = labels[name]
             button.accessibilityIdentifier = "terminal-key-" + (labels[name] ?? name)
+            row.addArrangedSubview(button)
             button.widthAnchor.constraint(greaterThanOrEqualToConstant:44).isActive = true
             button.heightAnchor.constraint(equalTo:row.heightAnchor,constant:-4).isActive = true
             button.addAction(UIAction { _ in UIDevice.current.playInputClick() },for:.touchDown)
@@ -272,7 +273,6 @@ private final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
                 },for:.touchDown)
                 button.addAction(UIAction { [weak self] _ in self?.endRepeat() },for:[.touchUpInside,.touchUpOutside,.touchCancel,.touchDragExit])
             } else { button.addAction(UIAction { [weak self] _ in self?.press(name) },for:.touchUpInside) }
-            row.addArrangedSubview(button)
         }
         let hide = UIButton(type:.system)
         hide.setImage(UIImage(systemName:"keyboard.chevron.compact.down"),for:.normal)

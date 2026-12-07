@@ -11,7 +11,17 @@ struct WorkstationArchive {
 
     let workspace: Workspace
     private let fm = FileManager.default
-    private let defaults = UserDefaults.standard
+    let defaults: UserDefaults
+    let resetCredentials: () throws -> Void
+    let domain: String
+    init(workspace:Workspace,defaults:UserDefaults = .standard,domain:String = Bundle.main.bundleIdentifier ?? "com.j0shua.PocketPi",
+         resetCredentials:@escaping () throws -> Void = {
+            try DeviceSecret.set(nil,account:"pi.provider.credentials")
+            // The Brave key is bound to the same fixed service on this device.
+         }) {
+        self.workspace = workspace; self.defaults = defaults; self.domain = domain
+        self.resetCredentials = resetCredentials
+    }
     private static let currentRoot = "Linux-1.8.0-v1"
     private static let legacyRoot = "Linux-1.0.2-v3"
     private let sections = ["Documents", "Pi", "Drafts", "DraftMedia", "WebSearch.json"]
@@ -75,6 +85,7 @@ struct WorkstationArchive {
         try fm.createDirectory(at:target,withIntermediateDirectories:false)
         guard exists(workspace.state) else { return }
         for file in try fm.contentsOfDirectory(at:workspace.state,includingPropertiesForKeys:nil) {
+            try Task.checkCancellation()
             let name = file.lastPathComponent
             guard !excludedState(name) else { continue }
             let out = target.appendingPathComponent(name)
@@ -96,6 +107,7 @@ struct WorkstationArchive {
         func field(_ s: String) { hash.update(data:Data(s.utf8)); hash.update(data:Data([0])) }
         func visit(_ dir: URL, _ prefix: String) throws {
             for item in try fm.contentsOfDirectory(at:dir,includingPropertiesForKeys:nil).sorted(by:{ $0.lastPathComponent < $1.lastPathComponent }) {
+                try Task.checkCancellation()
                 let path = prefix + item.lastPathComponent
                 if path == "manifest.json" { continue }
                 let info = try item.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.isRegularFileKey])
@@ -113,7 +125,7 @@ struct WorkstationArchive {
                     let handle = try FileHandle(forReadingFrom:item)
                     defer { try? handle.close() }
                     var content = SHA256()
-                    while let bytes = try handle.read(upToCount:256 * 1024), !bytes.isEmpty { content.update(data:bytes) }
+                    while let bytes = try handle.read(upToCount:256 * 1024), !bytes.isEmpty { try Task.checkCancellation(); content.update(data:bytes) }
                     field("file"); hash.update(data:Data(content.finalize()))
                 }
             }
@@ -127,10 +139,45 @@ struct WorkstationArchive {
         guard operation(a.path,b.path,&message,1024) == 0 else { throw PocketError(String(cString:message)) }
     }
 
-    func create(at output: URL, linux: Bool, skipChecksum: String? = nil) throws -> String {
+    private func portableFolders(in stage: URL, backupFolder: URL?) throws -> [MountedFolder] {
+        let selected = Set(defaults.stringArray(forKey:"backupIncludedFolderIDs") ?? [])
+        var entries = Folders.savedEntries(in:defaults)
+        for i in entries.indices {
+            let entry = entries[i]
+            entries[i].bookmark = nil
+            guard selected.contains(entry.id.uuidString), entry.workspacePath == nil else { continue }
+            guard let bookmark = entry.bookmark else { throw PocketError("Reconnect " + entry.name + " before backing up its files.") }
+            var stale = false
+            let url = try URL(resolvingBookmarkData:bookmark,options:.withoutUI,relativeTo:nil,bookmarkDataIsStale:&stale)
+            let grant = PickedDocument(url,inPlace:true)
+            try withExtendedLifetime(grant) {
+                if Folders.workspacePath(stage,root:url) != nil || backupFolder.map({ Folders.workspacePath($0,root:url) != nil }) == true {
+                    throw PocketError("Choose a backup destination outside " + entry.name + " to include that folder.")
+                }
+                let docs = stage.appendingPathComponent("Documents")
+                let name = (entry.name as NSString).lastPathComponent
+                let display = ["",".","..","/"].contains(name) ? "Project" : name
+                var path = "Restored Folders/" + entry.id.uuidString + "/" + display
+                var suffix = 1
+                while exists(docs.appendingPathComponent(path)) {
+                    suffix += 1
+                    path = "Restored Folders/" + entry.id.uuidString + "-" + String(suffix) + "/" + display
+                }
+                let dest = docs.appendingPathComponent(path)
+                guard Folders.workspacePath(dest,root:docs) == path else { throw PocketError("The restored folder destination is unavailable.") }
+                try fm.createDirectory(at:dest.deletingLastPathComponent(),withIntermediateDirectories:true)
+                try WorkstationBackups.coordinate(url,write:false) { try fm.copyItem(at:$0,to:dest) }
+                entries[i].workspacePath = path
+            }
+        }
+        return entries
+    }
+
+    func create(at output: URL, linux: Bool, skipChecksum: String? = nil, backupFolder: URL? = nil) throws -> String {
         let stage = try newFolder()
         defer { try? fm.removeItem(at:stage) }
         for name in sections {
+            try Task.checkCancellation()
             let source = location(name), out = stage.appendingPathComponent(name)
             if name == "Pi" { try copyState(to:out) }
             else if name == "WebSearch.json", exists(source) {
@@ -141,15 +188,16 @@ struct WorkstationArchive {
             } else if exists(source) { try fm.copyItem(at:source,to:out) }
             else if name != "WebSearch.json" { try fm.createDirectory(at:out,withIntermediateDirectories:false) }
         }
-        var prefs = defaults.persistentDomain(forName:Bundle.main.bundleIdentifier ?? "")?.filter { portablePreference($0.key) } ?? [:]
+        var prefs = defaults.persistentDomain(forName:domain)?.filter { portablePreference($0.key) } ?? [:]
         if let auth = try? JSONSerialization.jsonObject(with:Data(contentsOf:workspace.state.appendingPathComponent("auth.json"))) as? [String:Any] {
             let previous = defaults.stringArray(forKey:"restoreProviderIDs") ?? []
             prefs["restoreProviderIDs"] = Set(previous + Array(auth.keys)).sorted()
         } else if let previous = defaults.stringArray(forKey:"restoreProviderIDs") { prefs["restoreProviderIDs"] = previous }
-        var folders = Folders.savedEntries()
-        for i in folders.indices { folders[i].bookmark = nil }
-        prefs["folderBookmarks"] = try JSONEncoder().encode(folders)
-        try PropertyListSerialization.data(fromPropertyList:prefs,format:.binary,options:0).write(to:stage.appendingPathComponent("preferences.plist"))
+        let folders = try portableFolders(in:stage,backupFolder:backupFolder)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        prefs["folderBookmarks"] = try encoder.encode(folders)
+        try PropertyListSerialization.data(fromPropertyList:prefs,format:.xml,options:0).write(to:stage.appendingPathComponent("preferences.plist"))
         var root: String?
         if linux {
             let installed = exists(location(Self.currentRoot)) ? Self.currentRoot : Self.legacyRoot
@@ -214,7 +262,6 @@ struct WorkstationArchive {
 
     // Runs before creating Notebook or mounting Linux. Each rename is recoverable
     // after termination. Source and previous locations are on the same volume.
-    private var domain: String { Bundle.main.bundleIdentifier ?? "com.j0shua.PocketPi" }
     private func backupPreferences(to old: URL) throws {
         let file = old.appendingPathComponent(".original-preferences")
         if !exists(file) {
@@ -237,7 +284,7 @@ struct WorkstationArchive {
             }
         }
         if exists(prefs), let original = try PropertyListSerialization.propertyList(from:Data(contentsOf:prefs),format:nil) as? [String:Any] {
-            try DeviceSecret.set(nil,account:"pi.provider.credentials")
+            try resetCredentials()
             for key in defaults.dictionaryRepresentation().keys where portablePreference(key) || ["folderBookmarks","detachedFolderIDs"].contains(key) { defaults.removeObject(forKey:key) }
             for (key,value) in original where portablePreference(key) || ["folderBookmarks","detachedFolderIDs"].contains(key) { defaults.set(value,forKey:key) }
             defaults.synchronize()
@@ -269,8 +316,7 @@ struct WorkstationArchive {
                 if exists(src) { try fm.moveItem(at:src,to:dest) }
                 try Data().write(to:done,options:.atomic)
             }
-            try DeviceSecret.set(nil,account:"pi.provider.credentials")
-            try DeviceSecret.set(nil,account:"web-search.brave")
+            try resetCredentials()
             for key in defaults.dictionaryRepresentation().keys where portablePreference(key) || key == "detachedFolderIDs" { defaults.removeObject(forKey:key) }
             for (key,value) in prefs where portablePreference(key) || key == "folderBookmarks" { defaults.set(value,forKey:key) }
             defaults.synchronize()

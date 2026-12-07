@@ -5,6 +5,7 @@ struct PocketPiApp: App {
     @UIApplicationDelegateAdaptor(PocketAppDelegate.self) private var delegate
     init() {
         _ = BackgroundActivity.shared
+        WorkstationBackups.shared.registerBackgroundDelivery()
         #if DEBUG && targetEnvironment(simulator)
         FileHandle.standardError.write(Data("PocketPi entered SwiftUI\n".utf8))
         #endif

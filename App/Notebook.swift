@@ -334,6 +334,7 @@ final class Notebook {
     func start() {
         guard !started else { return }
         started = true
+        WorkstationBackups.shared.workstationBusy = { [weak self] in self?.busy == true || self?.packageOperation != nil }
         let restoredFolder = currentFolder
         if let path = UserDefaults.standard.string(forKey:"lastSession." + (restoredFolder?.uuidString ?? "workspace")), let file = sessionFile(path) {
             Task {

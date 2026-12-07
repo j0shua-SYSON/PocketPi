@@ -24,7 +24,7 @@ struct LiveCanvas: View {
             } }
             .onChange(of:directory,initial:true) { _,url in pending = nil; issue = nil; watch.start(url) }
             .onChange(of:book.composerID) { pending = nil }
-            .onDisappear { watch.stop() }
+            .onDisappear { if !fullscreen { watch.stop() } }
             .onAppear { watch.start(directory) }
             .fullScreenCover(isPresented:$fullscreen) {
                 NavigationStack { panel.navigationTitle("Canvas").navigationBarTitleDisplayMode(.inline)

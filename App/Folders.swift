@@ -23,8 +23,8 @@ final class Folders {
     private var scopes: [UUID: (url:URL, scoped:Bool)] = [:]
     var cwd: String { entries.first(where: { $0.id == active })?.point ?? "/workspace" }
 
-    static func savedEntries() -> [MountedFolder] {
-        UserDefaults.standard.data(forKey:"folderBookmarks").flatMap { try? JSONDecoder().decode([MountedFolder].self,from:$0) } ?? []
+    static func savedEntries(in defaults:UserDefaults = .standard) -> [MountedFolder] {
+        defaults.data(forKey:"folderBookmarks").flatMap { try? JSONDecoder().decode([MountedFolder].self,from:$0) } ?? []
     }
     private var attempts:[UUID:UUID] = [:]
     func restoreSelection() {

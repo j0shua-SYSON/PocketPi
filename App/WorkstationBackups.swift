@@ -1,3 +1,4 @@
+import BackgroundTasks
 import Foundation
 import SwiftUI
 
@@ -5,17 +6,108 @@ import SwiftUI
     static let shared = WorkstationBackups()
     private let store = WorkstationArchive(workspace:Workspace())
     private let defaults = UserDefaults.standard
+    private static let taskID = "com.j0shua.PocketPi.backup"
+    private var registered = false
+    var workstationBusy: () -> Bool = { false }
     private let bookmarkKey = "backupDirectoryBookmark"
     private(set) var working = false
     private(set) var message: String?
     private(set) var folderName = UserDefaults.standard.string(forKey:"backupDirectoryName")
     private(set) var lastBackup = UserDefaults.standard.object(forKey:"backupWritten") as? Date
+    struct Snapshot: Identifiable {
+        let url: URL
+        let source: String
+        let date: Date
+        var id: URL { url }
+    }
+    private(set) var snapshots = [Snapshot]()
+    private(set) var included = Set(UserDefaults.standard.stringArray(forKey:"backupIncludedFolderIDs") ?? [])
+    func include(_ id:String,_ value:Bool) {
+        if value { included.insert(id) } else { included.remove(id) }
+        defaults.set(included.sorted(),forKey:"backupIncludedFolderIDs")
+        defaults.removeObject(forKey:"backupChecksum"); lastAttempt = .distantPast
+    }
+    private func resolveFolder() throws -> PickedDocument {
+        guard let data = defaults.data(forKey:bookmarkKey) else { throw PocketError("Choose your backup folder first.") }
+        var stale = false
+        let url = try URL(resolvingBookmarkData:data,options:.withoutUI,relativeTo:nil,bookmarkDataIsStale:&stale)
+        let grant = PickedDocument(url,inPlace:true)
+        if stale { try connect(url) }
+        return grant
+    }
+    func loadSnapshots() async {
+        guard folderName != nil else { snapshots = []; return }
+        do {
+            let grant = try resolveFolder()
+            let rows: [Snapshot] = try await Task.detached(priority:.utility) {
+                try withExtendedLifetime(grant) {
+                    var rows = [Snapshot]()
+                    try Self.coordinate(grant.url,write:false) { folder in
+                        let child = folder.appendingPathComponent("PocketPi Backups")
+                        guard FileManager.default.fileExists(atPath:child.path) else { return }
+                        for url in try FileManager.default.contentsOfDirectory(at:child,includingPropertiesForKeys:nil) {
+                            let name = url.lastPathComponent
+                            guard name.hasPrefix("PocketPi-"), name.hasSuffix(".tar.gz") else { continue }
+                            let parts = name.dropFirst("PocketPi-".count).dropLast(7)
+                            guard let split = parts.lastIndex(of:"-"), let device = UUID(uuidString:String(parts[..<split])),
+                                  let stamp = UInt64(parts[parts.index(after:split)...]) else { continue }
+                            rows.append(Snapshot(url:url,source:device.uuidString,date:Date(timeIntervalSince1970:Double(stamp)/1000)))
+                        }
+                    }
+                    return rows.sorted { $0.date > $1.date }
+                }
+            }.value
+            snapshots = rows
+        } catch { message = error.localizedDescription }
+    }
+    func restoreSnapshot(_ snapshot:Snapshot) async {
+        do {
+            let grant = try resolveFolder()
+            guard Folders.workspacePath(snapshot.url,root:grant.url)?.hasPrefix("PocketPi Backups/") == true else { throw PocketError("Choose the backup folder again.") }
+            await restore(PickedDocument(snapshot.url,inPlace:true))
+            withExtendedLifetime(grant) {}
+        } catch { message = error.localizedDescription }
+    }
+    func sourceName(_ snapshot: Snapshot) -> String {
+        snapshot.source == defaults.string(forKey:"backupSourceID") ? "This device" : "Device " + String(snapshot.source.prefix(6))
+    }
     private var lastAttempt = Date.distantPast
     private(set) var pending = false
     private(set) var hasExport = false
     private(set) var canUndo = false
     var exportURL: URL { store.exported }
 
+    func registerBackgroundDelivery() {
+        registered = BGTaskScheduler.shared.register(forTaskWithIdentifier:Self.taskID,using:.main) { [weak self] task in
+            MainActor.assumeIsolated {
+                guard let self else { task.setTaskCompleted(success:false); return }
+                self.schedule()
+                self.refresh()
+                var finished = false
+                let finish: @MainActor (Bool) -> Void = { success in
+                    guard !finished else { return }
+                    finished = true; task.expirationHandler = nil
+                    task.setTaskCompleted(success:success)
+                }
+                let operation = Task { @MainActor in
+                    guard !self.pending, !self.working, !self.workstationBusy() else { finish(false); return }
+                    await self.backup()
+                    if !Task.isCancelled { finish(self.message == nil) }
+                }
+                task.expirationHandler = {
+                    Task { @MainActor in operation.cancel(); finish(false) }
+                }
+            }
+        }
+        schedule()
+    }
+    private func schedule() {
+        guard registered, defaults.data(forKey:bookmarkKey) != nil else { return }
+        let request = BGProcessingTaskRequest(identifier:Self.taskID)
+        request.requiresExternalPower = true
+        request.earliestBeginDate = Date().addingTimeInterval(6 * 3600)
+        try? BGTaskScheduler.shared.submit(request)
+    }
     func refresh() {
         pending = FileManager.default.fileExists(atPath:store.pending.path) || FileManager.default.fileExists(atPath:store.exportRequest.path)
         pending = pending || FileManager.default.fileExists(atPath:store.undoRequest.path)
@@ -36,13 +128,15 @@ import SwiftUI
         defaults.removeObject(forKey:"backupChecksum")
         message = nil
         lastAttempt = .distantPast
+        schedule()
     }
     func disconnect() {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:Self.taskID)
         defaults.removeObject(forKey:bookmarkKey)
         defaults.removeObject(forKey:"backupDirectoryName")
         defaults.removeObject(forKey:"backupChecksum")
         defaults.removeObject(forKey:"backupWritten")
-        folderName = nil; lastBackup = nil; message = nil
+        folderName = nil; lastBackup = nil; snapshots = []; message = nil
     }
     func backup(force: Bool = false) async {
         guard !working, !pending, let data = defaults.data(forKey:bookmarkKey),
@@ -58,14 +152,24 @@ import SwiftUI
             let grant = PickedDocument(folder,inPlace:true)
             if stale { try connect(folder) }
             let store = self.store
-            let checksum = try await Task.detached(priority:.utility) {
+            let operation = Task.detached(priority:.utility) {
                 try withExtendedLifetime(grant) {
                     try store.prepare()
                     let fm = FileManager.default
                     let temp = store.directory.appendingPathComponent(UUID().uuidString)
                     defer { try? fm.removeItem(at:temp) }
                     let prefix = "PocketPi-" + id + "-"
-                    let checksum = try store.create(at:temp,linux:false,skipChecksum:force ? nil : previous)
+                    var stillPresent = false
+                    if !force, previous != nil {
+                        try Self.coordinate(folder,write:false) { accessible in
+                            let dir = accessible.appendingPathComponent("PocketPi Backups")
+                            if fm.fileExists(atPath:dir.path) {
+                                stillPresent = try fm.contentsOfDirectory(atPath:dir.path).contains { $0.hasPrefix(prefix) && $0.hasSuffix(".tar.gz") }
+                            }
+                        }
+                    }
+                    let checksum = try store.create(at:temp,linux:false,skipChecksum:stillPresent ? previous : nil,backupFolder:folder)
+                    try Task.checkCancellation()
                     guard fm.fileExists(atPath:temp.path) else { return checksum }
                     try Self.coordinate(folder,write:true) { accessible in
                         let backupFolder = accessible.appendingPathComponent("PocketPi Backups")
@@ -75,6 +179,7 @@ import SwiftUI
                         try fm.copyItem(at:temp,to:staging)
                         let stamp = UInt64(Date().timeIntervalSince1970 * 1000)
                         let file = backupFolder.appendingPathComponent(prefix + String(stamp) + ".tar.gz")
+                        try Task.checkCancellation()
                         try fm.moveItem(at:staging,to:file)
                         let snapshots = try fm.contentsOfDirectory(at:backupFolder,includingPropertiesForKeys:nil).filter {
                             let name = $0.lastPathComponent
@@ -85,7 +190,8 @@ import SwiftUI
                     }
                     return checksum
                 }
-            }.value
+            }
+            let checksum = try await withTaskCancellationHandler(operation:{ try await operation.value },onCancel:{ operation.cancel() })
             if checksum != previous || force || lastBackup == nil {
                 lastBackup = Date(); defaults.set(lastBackup,forKey:"backupWritten")
             }
@@ -140,6 +246,7 @@ struct BackupSettings: View {
     @State private var confirmRestore = false
     @State private var undo = false
     @State private var chosen: PickedDocument?
+    @State private var selectedSnapshot: WorkstationBackups.Snapshot?
     @State private var error: String?
     var body: some View {
         List {
@@ -151,7 +258,27 @@ struct BackupSettings: View {
                     Button("Turn Off Automatic Backups",role:.destructive) { backups.disconnect() }
                 } else { Button("Choose iCloud Drive Folder") { chooseFolder = true } }
             } header: { Text("Automatic workstation backups") } footer: {
-                Text("Choose a folder in iCloud Drive to share backups across your devices. PocketPi saves changed projects, chats, memory and configuration while open. Each device keeps its three most recent snapshots.")
+                Text("Choose a folder in iCloud Drive to share backups across your devices. PocketPi saves changed projects, chats, memory and configuration while open and when iOS grants background time on power. Each device keeps its three most recent snapshots.")
+            }
+            let external = Folders.savedEntries().filter { $0.workspacePath == nil }
+            if !external.isEmpty {
+                Section {
+                    ForEach(external) { row in
+                        Toggle(row.name,isOn:Binding(get:{ backups.included.contains(row.id.uuidString) },set:{ backups.include(row.id.uuidString,$0) }))
+                    }
+                } header: { Text("Include connected folders") } footer: {
+                    Text("Selected folders are copied into your backup and restored as local projects. Other external folders can be reconnected in Files.")
+                }
+            }
+            if backups.folderName != nil {
+                Section("Available snapshots") {
+                    Button("Refresh Snapshots") { Task { await backups.loadSnapshots() } }
+                    ForEach(backups.snapshots) { snapshot in
+                        Button { chosen = nil; selectedSnapshot = snapshot; confirmRestore = true } label: {
+                            LabeledContent(backups.sourceName(snapshot)) { Text(snapshot.date,format:.dateTime.month().day().hour().minute()) }
+                        }.disabled(backups.pending)
+                    }
+                }
             }
             Section {
                 Button("Prepare Full System Archive") { backups.requestExport() }.disabled(backups.pending)
@@ -172,16 +299,18 @@ struct BackupSettings: View {
         .disabled(backups.working)
         .navigationTitle("Backup and Restore")
         .onAppear { backups.refresh() }
+        .task(id:backups.lastBackup) { await backups.loadSnapshots() }
         .workspacePicker(isPresented:$chooseFolder,kind:.folder,root:Workspace().documents) { item in
             do { try backups.connect(item.url); error = nil; Task { await backups.backup(force:true) } }
             catch { self.error = error.localizedDescription }
         }
         .workspacePicker(isPresented:$chooseArchive,kind:.archive,root:Workspace().documents) { item in
-            chosen = item; confirmRestore = true
+            selectedSnapshot = nil; chosen = item; confirmRestore = true
         }
         .confirmationDialog("Replace the workstation on this device?",isPresented:$confirmRestore,titleVisibility:.visible) {
             Button("Restore Workstation",role:.destructive) {
-                if let chosen { Task { await backups.restore(chosen) } }
+                if let selectedSnapshot { Task { await backups.restoreSnapshot(selectedSnapshot) } }
+                else if let chosen { Task { await backups.restore(chosen) } }
             }
             Button("Cancel",role:.cancel) { chosen = nil }
         } message: { Text("This replaces local projects, settings and chats on the next launch. A full system archive also replaces Linux. Only restore files from a source you trust.") }
@@ -230,10 +359,11 @@ struct WorkstationLaunch: View {
             do {
                 try await Task.detached { try WorkstationArchive(workspace:Workspace()).performPending() }.value
                 let workspace = Workspace()
-                let existing = workspace.hasConfiguration || ["Linux-1.8.0-v1","Linux-1.0.2-v3"].contains {
+                let configured = workspace.hasConfiguration
+                let existing = configured || ["Linux-1.8.0-v1","Linux-1.0.2-v3"].contains {
                     FileManager.default.fileExists(atPath:workspace.support.appendingPathComponent($0).path)
                 }
-                showWelcome = !UserDefaults.standard.bool(forKey:"completedWelcome") && (!existing || UserDefaults.standard.bool(forKey:"welcomePending") && !workspace.hasConfiguration)
+                showWelcome = !UserDefaults.standard.bool(forKey:"completedWelcome") && (!existing || UserDefaults.standard.bool(forKey:"welcomePending") && !configured)
                 if showWelcome { UserDefaults.standard.set(true,forKey:"welcomePending") }
                 notebook = Notebook(); WorkstationBackups.shared.refresh()
             } catch { issue = error.localizedDescription }

@@ -45,7 +45,7 @@ targets:
             UIApplicationShortcutItemIconSymbolName: square.and.pencil
         UIFileSharingEnabled: true
         UIBackgroundModes: [processing]
-        BGTaskSchedulerPermittedIdentifiers: ["com.j0shua.PocketPi.turn"]
+        BGTaskSchedulerPermittedIdentifiers: ["com.j0shua.PocketPi.turn","com.j0shua.PocketPi.backup"]
         NSSupportsLiveActivities: true
         CFBundleURLTypes:
           - CFBundleURLSchemes: [pocketpi]
@@ -148,6 +148,17 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+  PocketPiCoreTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [CoreTests]
+    dependencies:
+      - target: PocketPi
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.j0shua.PocketPi.CoreTests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_OBJC_BRIDGING_HEADER: App/Guest.h
   PocketPiTests:
     type: bundle.ui-testing
     platform: iOS
@@ -168,4 +179,4 @@ schemes:
       targets:
         PocketPi: all
     test:
-      targets: [PocketPiTests]
+      targets: [PocketPiCoreTests, PocketPiTests]

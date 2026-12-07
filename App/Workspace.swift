@@ -30,8 +30,13 @@ struct Workspace {
         var errorDescription:String? { String(localized:"The workspace could not start. Swipe PocketPi away in the App Switcher, then open it again.") }
     }
     let files = FileManager.default
-    var documents: URL { files.urls(for: .documentDirectory, in: .userDomainMask)[0] }
-    var support: URL { files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0] }
+    let documents: URL
+    let support: URL
+    init(documents: URL = FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0],
+         support: URL = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]) {
+        self.documents = documents
+        self.support = support
+    }
     var state: URL { support.appendingPathComponent("Pi") }
     var hasConfiguration: Bool {
         if let data = try? Data(contentsOf:state.appendingPathComponent("models.json")),
