@@ -204,13 +204,14 @@ static int start_process(int input, int output, int error, const char *cwd, enum
     int pid = child->pid;
     const int descriptors[] = {input, output, error};
     for (int i=0; i<3 && !err; i++) err = install_pipe(descriptors[i], i);
-    static const char argv[] = "sh\0-c\0cd \"$1\" && shift && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs "
+    // Bun caches its transpiled copy of Pi's large bundle here, so later launches skip transpiling it under emulation.
+    static const char argv[] = "sh\0-c\0mkdir -p /root/.cache/bun-transpiler 2>/dev/null; cd \"$1\" && shift && exec /usr/local/bin/bun --preload /opt/pi/stdio.mjs "
         "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --mode rpc --offline "
         "-e /opt/pi/browser/pi.mjs -e /opt/pi/browser/memory.mjs --session-dir /state/sessions \"$@\"\0pocketpi\0";
     static const char env[] = "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0HOME=/root\0"
         "PI_CODING_AGENT_DIR=/state\0PI_OFFLINE=1\0DO_NOT_TRACK=1\0TMPDIR=/tmp\0"
         "BUN_JSC_useJIT=0\0BUN_JSC_numberOfGCMarkers=1\0BUN_JSC_useConcurrentGC=0\0"
-        "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0\0";
+        "BUN_RUNTIME_TRANSPILER_CACHE_PATH=/root/.cache/bun-transpiler\0";
     const char *arguments = argv;
 #if DEBUG && TARGET_OS_SIMULATOR
     if (getenv("POCKETPI_TRACE_START")) {
@@ -405,7 +406,7 @@ int pp_pty_start_env(const char *cwd, int columns, int rows, struct pp_pty **out
     static const char environment[] = "TERM=xterm-256color\0COLORTERM=truecolor\0ENV=/root/.profile\0HOME=/root\0LANG=C.UTF-8\0"
         "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0PI_CODING_AGENT_DIR=/state\0"
         "PI_OFFLINE=1\0DO_NOT_TRACK=1\0BUN_JSC_useJIT=0\0BUN_JSC_numberOfGCMarkers=1\0"
-        "BUN_JSC_useConcurrentGC=0\0BUN_RUNTIME_TRANSPILER_CACHE_PATH=0\0";
+        "BUN_JSC_useConcurrentGC=0\0BUN_RUNTIME_TRANSPILER_CACHE_PATH=/root/.cache/bun-transpiler\0";
     char argv[2048];
     size_t size = strlen(cwd) + 1;
     if (sizeof(shell) + size > sizeof(argv)) err = _E2BIG;
