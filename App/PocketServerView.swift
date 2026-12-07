@@ -7,7 +7,7 @@ struct QRCodeView: View {
     var body: some View {
         if let image = Self.image(text) {
             Image(uiImage:image).interpolation(.none).resizable().scaledToFit()
-                .padding(10).background(Color.white,in:RoundedRectangle(cornerRadius:12,style:.continuous))
+                .padding(PocketSpacing.small).background(Color.white,in:RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous))
                 .accessibilityLabel("QR code")
                 .accessibilityValue(text)
         }
@@ -31,6 +31,7 @@ struct PocketServerView: View {
     @State private var keyText = ""
     @State private var qrServer: GuestServer?
     @State private var copied = 0
+    @State private var removingKey: String?
 
     var body: some View {
         List {
@@ -67,6 +68,11 @@ struct PocketServerView: View {
             }
         }
         .haptic(.success,trigger:copied)
+        .confirmationDialog("Remove this key?",isPresented:Binding(get:{ removingKey != nil },set:{ if !$0 { removingKey = nil } }),titleVisibility:.visible) {
+            Button("Remove Key",role:.destructive) {
+                if let key = removingKey { Task { await server.saveKeys(server.keys.filter { $0 != key }) } }
+            }
+        } message: { Text("The computer with this key can no longer sign in with SSH.") }
     }
 
     private func webSection(link:String,web:String) -> some View {
@@ -89,11 +95,11 @@ struct PocketServerView: View {
         Section {
             switch server.ssh {
             case .unknown:
-                HStack { ProgressView(); Text("Checking…").foregroundStyle(.secondary) }
+                DelayedProgress("Checking…",inline:true).foregroundStyle(.secondary)
             case .notInstalled:
                 Button("Install SSH Server",systemImage:"arrow.down.circle") { Task { await server.installSSH() } }
             case .installing:
-                HStack { ProgressView(); Text("Installing Dropbear…").foregroundStyle(.secondary) }
+                DelayedProgress("Installing Dropbear…",inline:true).foregroundStyle(.secondary)
             case .stopped, .starting, .running, .failed:
                 Toggle("SSH Server",isOn:Binding(get:{ [.running,.starting].contains(server.ssh) },set:{ on in
                     if on { Task { await server.startSSH() } } else { server.stopSSH() }
@@ -104,7 +110,7 @@ struct PocketServerView: View {
                     HStack {
                         Text(verbatim:command).font(.callout.monospaced()).textSelection(.enabled)
                         Spacer()
-                        Button("Copy",systemImage:"doc.on.doc") { UIPasteboard.general.string = command; copied += 1 }.labelStyle(.iconOnly)
+                        CopyButton("Copy",text:command,iconOnly:true)
                     }
                 }
             }
@@ -114,7 +120,7 @@ struct PocketServerView: View {
                         Text(verbatim:String(key.split(separator:" ").first ?? "")).font(.caption.weight(.semibold))
                         Text(verbatim:keySummary(key)).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     }
-                    .swipeActions { Button("Remove",systemImage:"trash") { Task { await server.saveKeys(server.keys.filter { $0 != key }) } }.tint(.red) }
+                    .swipeActions(edge:.trailing,allowsFullSwipe:false) { Button("Remove",systemImage:"minus.circle") { removingKey = key }.tint(.red) }
                 }
                 Button("Add Public Key…",systemImage:"key") { keyText = ""; addingKey = true }
             }
@@ -126,7 +132,7 @@ struct PocketServerView: View {
     private var serversSection: some View {
         Section {
             if ports.servers.isEmpty {
-                Text("No servers are running. Ask Pi to start one, or run one in Terminal.").foregroundStyle(.secondary)
+                PlaceholderRow("No servers are running. Ask Pi to start one, or run one in Terminal.")
             }
             ForEach(ports.servers) { item in
                 if item.shared, let address = server.address {
@@ -163,7 +169,7 @@ struct PocketServerView: View {
                 } footer: {
                     let key = keyText.trimmingCharacters(in:.whitespacesAndNewlines)
                     if !key.isEmpty && !PocketServer.validKey(key) {
-                        Label("That doesn’t look like an SSH public key. It starts with ssh-ed25519, ssh-rsa or ecdsa-sha2.",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+                        IssueLabel(String(localized:"That doesn’t look like an SSH public key. It starts with ssh-ed25519, ssh-rsa or ecdsa-sha2."),warning:true)
                     } else { Text("Paste one public key, such as the contents of ~/.ssh/id_ed25519.pub.") }
                 }
             }

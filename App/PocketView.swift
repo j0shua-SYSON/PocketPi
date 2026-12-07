@@ -297,7 +297,7 @@ private struct ConversationView: View {
                     case .pocketServer: PocketServerView(book:book)
                     }
                 }
-                .toolbar { ToolbarItem(placement:.cancellationAction) { SheetClose { toolSheet = nil } } }
+                .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { toolSheet = nil } } }
             }
         }
         .sheet(isPresented:$showPalette,onDismiss:{ let action = paletteAction; paletteAction = nil; action?() }) {
@@ -440,8 +440,8 @@ private struct ConversationView: View {
             }
         }
         .confirmationDialog("Delete this chat?",isPresented:$deleteChat,titleVisibility:.visible) {
-            Button("Delete",role:.destructive) { if let row = book.sessions.first(where:{ $0.id == book.sessionPath }) { book.removeSession(row) } }
-        }
+            Button("Delete Chat",role:.destructive) { if let row = book.sessions.first(where:{ $0.id == book.sessionPath }) { book.removeSession(row) } }
+        } message: { Text("“\(book.activeTitle)” and its draft will be deleted from this device.") }
     }
     private var sceneActions:SceneActions {
         let start:(() -> Void)? = book.canOpenNewChat ? { newChat() } : nil
@@ -801,10 +801,10 @@ private struct ConversationView: View {
             VStack(spacing:PocketSpacing.control) {
                 Text(verbatim:session.name).font(.headline).multilineTextAlignment(.center).adaptiveLines(2)
                 DelayedProgress("Opening Chat…")
-            }.padding(24).frame(maxWidth:440).accessibilityElement(children:.combine)
+            }.padding(PocketSpacing.page).frame(maxWidth:440).accessibilityElement(children:.combine)
         } else if let error = book.history.error {
             ContentUnavailableView {
-                Label("Chat unavailable",systemImage:"text.bubble")
+                Label("Chat Unavailable",systemImage:"text.bubble")
             } description: { Text(error) } actions: {
                 if book.history.isRetrying { DelayedProgress("Loading history…") }
                 else { Button("Try Again") { book.retryHistory() }.disabled(!book.ready) }
@@ -1595,13 +1595,13 @@ private struct ConversationInfo:View {
                 if let model = book.model { LabeledContent("Model",value:model.name) }
                 let stats = book.sessionStats
                 if let tokens = stats["tokens"] as? [String:Int] {
-                    LabeledContent("Input tokens",value:(tokens["input"] ?? 0).formatted())
-                    LabeledContent("Output tokens",value:(tokens["output"] ?? 0).formatted())
+                    LabeledContent("Input Tokens",value:(tokens["input"] ?? 0).formatted())
+                    LabeledContent("Output Tokens",value:(tokens["output"] ?? 0).formatted())
                 }
-                if let cost = stats["cost"] as? Double { LabeledContent("Estimated cost",value:cost.formatted(.currency(code:"USD").precision(.fractionLength(2...6)))) }
-                if let used = (stats["contextUsage"] as? [String:Any])?["percent"] as? Double { LabeledContent("Context used",value:(used/100).formatted(.percent)) }
+                if let cost = stats["cost"] as? Double { LabeledContent("Estimated Cost",value:cost.formatted(.currency(code:"USD").precision(.fractionLength(2...6)))) }
+                if let used = (stats["contextUsage"] as? [String:Any])?["percent"] as? Double { LabeledContent("Context Used",value:(used/100).formatted(.percent)) }
                 if !book.fileChanges.isEmpty {
-                    Section("File history") {
+                    Section("File History") {
                         ForEach(book.fileChanges) { report in
                             NavigationLink {
                                 TurnChangesView(report:report,folders:book.folders)
@@ -1617,7 +1617,7 @@ private struct ConversationInfo:View {
                     }
                 }
                 Button("Compact Now") { book.send("compact"); dismiss() }.disabled(!book.ready || book.busy || book.lines.isEmpty)
-            }.navigationTitle("Chat Info").toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
+            }.navigationTitle("Chat Info").navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
         }
     }
 }

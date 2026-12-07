@@ -206,7 +206,7 @@ private struct ProviderModelsView:View {
             }
             if !showMore && !more.isEmpty && query.isEmpty {
                 NavigationLink(value:ProviderRoute.more(provider)) {
-                    LabeledContent("More models",value:String(more.count))
+                    LabeledContent("More Models",value:String(more.count))
                 }.accessibilityIdentifier("more-models")
             }
             if !showMore && query.isEmpty {
@@ -346,7 +346,7 @@ private struct ProvidersView: View {
                 !book.configuredProviders.contains(id) && book.providers.presets.contains { $0.id == id }
             }
             if !missing.isEmpty {
-                Section("Reconnect after restore") {
+                Section("Reconnect After Restore") {
                     ForEach(missing,id:\.self) { id in
                         Button(book.providers.name(id)) { path.append(.preset(id)) }.disabled(!book.canEditProviders)
                     }
@@ -358,7 +358,7 @@ private struct ProvidersView: View {
                         NavigationLink(value:book.customProviderIDs.contains(id) ? ProviderRoute.endpoint(id,true) : .preset(id)) {
                             PocketRow(title:book.providers.name(id),detail:book.providerStatus[id] ?? "")
                         }.accessibilityIdentifier("provider-" + id)
-                         .swipeActions { Button("Remove",role:.destructive) { removing = id } }
+                         .swipeActions(edge:.trailing,allowsFullSwipe:false) { Button("Remove",systemImage:"minus.circle") { removing = id }.tint(.red) }
                          .contextMenu { Button("Remove Provider",role:.destructive) { removing = id } }
                     }
                 }
@@ -396,17 +396,17 @@ private struct AddProviderView: View {
             let otherProviders = choices.filter { !common.contains($0.id) }
             let customEndpoints = endpoints.filter { matches($0.1) }
             if !commonProviders.isEmpty {
-                Section("Common providers") { ForEach(commonProviders) { preset in row(preset) } }
+                Section("Common Providers") { ForEach(commonProviders) { preset in row(preset) } }
             }
             if !customEndpoints.isEmpty {
-                Section("Custom endpoints") {
+                Section("Custom Endpoints") {
                     ForEach(customEndpoints,id:\.0) { entry in
                         NavigationLink(entry.1,value:ProviderRoute.endpoint(entry.0,false))
                     }
                 }
             }
             if !otherProviders.isEmpty {
-                Section("More Pi providers") { ForEach(otherProviders) { preset in row(preset) } }
+                Section("More Pi Providers") { ForEach(otherProviders) { preset in row(preset) } }
             }
             if !query.isEmpty && choices.isEmpty && customEndpoints.isEmpty {
                 ContentUnavailableView.search(text:query).accessibilityIdentifier("provider-no-matches")
@@ -611,7 +611,7 @@ private struct ProviderEditor: View {
                         }
                     }
                     if let field = preset.fields.first(where:{ $0.secret }) {
-                        HStack { Toggle("Show credentials",isOn:$reveal); PasteButton(payloadType:String.self) { if let key = $0.first { values[field.key] = key } }.labelStyle(.iconOnly).accessibilityLabel("Paste " + field.label) }
+                        HStack { Toggle("Show Credentials",isOn:$reveal); PasteButton(payloadType:String.self) { if let key = $0.first { values[field.key] = key } }.labelStyle(.iconOnly).accessibilityLabel("Paste " + field.label) }
                     }
                     if let page = preset.keyPage.flatMap(URL.init(string:)) { Link("Get an API key",destination:page) }
                 } footer: { Text("Pi sends chats and tool results to the model provider you select.") } }
@@ -624,16 +624,16 @@ private struct ProviderEditor: View {
                     }
                 }
                 Section {
-                    LabeledContent("Provider name") { TextField("Name",text:$draft.name).textInputAutocapitalization(.words).onChange(of:draft.name) { old,new in if !existing && (draft.id.isEmpty || draft.id == Self.identifier(old)) { draft.id = Self.identifier(new) } } }
+                    LabeledContent("Provider Name") { TextField("Name",text:$draft.name).textInputAutocapitalization(.words).onChange(of:draft.name) { old,new in if !existing && (draft.id.isEmpty || draft.id == Self.identifier(old)) { draft.id = Self.identifier(new) } } }
                     LabeledContent("Provider ID") { TextField("Identifier",text:$draft.id).disabled(existing).focused($focused,equals:"endpoint-id").submitLabel(.next).onSubmit { focused = "endpoint-url" }.accessibilityIdentifier("endpoint-id") }
                     LabeledContent("Base URL") { TextField("https://",text:$draft.baseURL).keyboardType(.URL).focused($focused,equals:"endpoint-url").submitLabel(.next).onSubmit { focused = "endpoint-key" }.accessibilityIdentifier("endpoint-base-url") }
                     Picker("Protocol",selection:$draft.api) {
                         ForEach(Array(Set(["openai-completions","openai-responses","anthropic-messages",draft.api])).sorted(),id:\.self) { Text(["openai-completions":"OpenAI Chat Completions","openai-responses":"OpenAI Responses","anthropic-messages":"Anthropic Messages"][$0] ?? $0).tag($0) }
                     }
-                    LabeledContent("API key") {
+                    LabeledContent("API Key") {
                         if reveal { TextField("New API key",text:binding("key")) } else { SecureField("New API key",text:binding("key")).focused($focused,equals:"endpoint-key").submitLabel(.done).onSubmit { focused = nil }.accessibilityIdentifier("endpoint-key") }
                     }
-                    HStack { Toggle("Show API key",isOn:$reveal); PasteButton(payloadType:String.self) { if let key = $0.first { values["key"] = key } }.labelStyle(.iconOnly).accessibilityLabel("Paste API Key") }
+                    HStack { Toggle("Show API Key",isOn:$reveal); PasteButton(payloadType:String.self) { if let key = $0.first { values["key"] = key } }.labelStyle(.iconOnly).accessibilityLabel("Paste API Key") }
                 } header: { Text("Endpoint") } footer: { Text(draft.id == "ollama" ? "Use your server’s address, for example http://192.168.1.10:11434/v1." : draft.id == "lm-studio" ? "Use your server’s address, for example http://192.168.1.10:1234/v1." : draft.id == "cliproxyapi" ? "Use your server’s address, for example http://192.168.1.10:8317/v1, and one of the api-keys from its config.yaml." : "Enter the base URL used by your model server.") }
                 Section {
                     LocalServerFinder { server in

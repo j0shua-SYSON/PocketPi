@@ -121,7 +121,7 @@ struct ProviderSignInView: View {
                     }
                 } else {
                     if let code = flow.code {
-                        Section("Verification code") {
+                        Section("Verification Code") {
                             Text(verbatim:code).font(.title2.monospaced().weight(.semibold)).textSelection(.enabled)
                                 .speechSpellsOutCharacters().accessibilityFocused($focus,equals:.code)
                             if flow.canCopy, flow.address == nil { Button("Copy Code",systemImage:"doc.on.doc") { UIPasteboard.general.setItems([["public.utf8-plain-text":code]],options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(120)]) } }

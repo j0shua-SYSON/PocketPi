@@ -1,5 +1,21 @@
 import SwiftUI
 
+/// A changed file, shown the same way in Source Control and Parallel Pi: its name, what changed and where,
+/// and the change's symbol.
+struct ChangedFileLabel: View {
+    let change: GitRepository.Change
+    let staged: Bool
+    var body: some View {
+        Label {
+            VStack(alignment:.leading,spacing:2) {
+                Text(verbatim:change.name).foregroundStyle(Color.primary).lineLimit(1)
+                Text(verbatim:change.kind(staged:staged) + (change.folder.isEmpty ? "" : " · " + change.folder))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
+        } icon: { Image(systemName:change.symbol(staged:staged)).foregroundStyle(change.tint(staged:staged)) }
+    }
+}
+
 /// The working folder's Git repository, using real git in the Linux guest.
 struct GitRepository: Equatable {
     struct Change: Identifiable, Equatable {
@@ -177,7 +193,7 @@ struct SourceControlView: View {
     @ViewBuilder private var content: some View {
         switch state {
         case .loading:
-            HStack { Spacer(); ProgressView("Reading the repository…"); Spacer() }.listRowBackground(Color.clear)
+            LoadingRow("Reading the repository…")
         case .failed(let problem):
             Section {
                 IssueLabel(problem)
@@ -290,15 +306,7 @@ struct SourceControlView: View {
     private func changeRow(_ change:GitRepository.Change,staged:Bool) -> some View {
         NavigationLink {
             GitDiffView(book:book,change:change,staged:staged)
-        } label: {
-            Label {
-                VStack(alignment:.leading,spacing:2) {
-                    Text(verbatim:change.name).foregroundStyle(Color.primary).lineLimit(1)
-                    Text(verbatim:change.kind(staged:staged) + (change.folder.isEmpty ? "" : " · " + change.folder))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                }
-            } icon: { Image(systemName:change.symbol(staged:staged)).foregroundStyle(change.tint(staged:staged)) }
-        }
+        } label: { ChangedFileLabel(change:change,staged:staged) }
         .swipeActions(edge:.leading,allowsFullSwipe:true) {
             if staged { Button("Unstage",systemImage:"minus") { Task { await run(String(localized:"Unstaging"),"git restore --staged -- \(Shell.quote(change.path))") } }.tint(.orange) }
             else { Button("Stage",systemImage:"plus") { Task { await run(String(localized:"Staging"),"git add -- \(Shell.quote(change.path))") } }.tint(.green) }
@@ -423,9 +431,8 @@ private struct GitDiffView: View {
                     Text(verbatim:note ?? String(localized:"No line changes to show.")).foregroundStyle(.secondary).padding()
                 } else if !rows.isEmpty {
                     HStack(spacing:PocketSpacing.small) {
-                        Text(verbatim:"+\(counts.added)").foregroundStyle(.green)
-                        Text(verbatim:"−\(counts.removed)").foregroundStyle(.red)
-                    }.font(.caption.monospacedDigit().weight(.semibold)).padding(.horizontal)
+                        DiffCounts(added:counts.added,removed:counts.removed)
+                    }.padding(.horizontal)
                     LazyVStack(alignment:.leading,spacing:0) { ForEach(rows.prefix(3000)) { DiffRow(row:$0) } }
                 }
             }.padding(.vertical)
@@ -458,7 +465,7 @@ private struct CommandOutputView: View {
             }
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } }
                 ToolbarItem(placement:.secondaryAction) { Button("Copy",systemImage:"doc.on.doc") { UIPasteboard.general.string = text } }
             }
         }

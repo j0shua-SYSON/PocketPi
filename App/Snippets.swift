@@ -54,7 +54,10 @@ struct SnippetsView: View {
                         .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                     }
                     .accessibilityHint("Inserts this text into your message")
-                    .swipeActions(edge:.leading) { Button("Edit",systemImage:"pencil") { editing = snippet }.tint(.blue) }
+                    .swipeActions(edge:.trailing) {
+                        Button("Delete",systemImage:"trash") { store.items.removeAll { $0.id == snippet.id } }.tint(.red)
+                        Button("Edit",systemImage:"pencil") { editing = snippet }
+                    }
                     .contextMenu {
                         Button("Edit",systemImage:"pencil") { editing = snippet }
                         Button("Delete",systemImage:"trash",role:.destructive) { store.items.removeAll { $0.id == snippet.id } }
@@ -101,14 +104,13 @@ private struct SnippetEditor: View {
             .navigationTitle("Snippet").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement:.topBarTrailing) {
+                ToolbarItem(placement:.confirmationAction) {
                     Button("Save") {
                         var item = snippet
                         item.title = item.title.trimmingCharacters(in:.whitespacesAndNewlines)
                         if item.title.isEmpty { item.title = String(item.text.prefix(40)) }
                         save(item); dismiss()
                     }
-                    .fontWeight(.semibold)
                     .disabled(snippet.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }

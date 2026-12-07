@@ -305,6 +305,7 @@ struct NightShiftView: View {
     @State private var shift = NightShift.shared
     @State private var draft = ""
     @State private var repeats: NightTask.Repeat?
+    @State private var confirmClear = false
     @FocusState private var writing: Bool
     private var folderName: String { book.folders.first { $0.id == book.currentFolder }?.name ?? String(localized:"PocketPi Files") }
 
@@ -368,12 +369,15 @@ struct NightShiftView: View {
                 Section {
                     ForEach(shift.reports.filter { $0.id != shift.current }) { task in report(task) }
                 } header: {
-                    HStack { Text("Results"); Spacer(); Button("Clear") { shift.clearReports() }.font(.footnote) }
+                    HStack { Text("Results"); Spacer(); Button("Clear") { confirmClear = true }.font(.footnote) }
                 }
             }
         }
         .navigationTitle("Night Shift").navigationBarTitleDisplayMode(.inline)
         .toolbar { if !shift.queued.isEmpty { EditButton() } }
+        .confirmationDialog("Clear all results?",isPresented:$confirmClear,titleVisibility:.visible) {
+            Button("Clear Results",role:.destructive) { shift.clearReports() }
+        } message: { Text("Their chats and branches are kept.") }
     }
 
     /// The folder, and for a repeating task how often it runs and when it next can.
@@ -396,15 +400,14 @@ struct NightShiftView: View {
     private func report(_ task:NightTask) -> some View {
         VStack(alignment:.leading,spacing:6) {
             HStack(alignment:.firstTextBaseline) {
-                Image(systemName:task.state == .done ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(task.state == .done ? Color.green : Color.orange)
+                StatusIcon(task.state == .done ? .success : .warning)
                 Text(verbatim:task.title).font(.headline).lineLimit(2)
             }
             Text(verbatim:[task.folderName,task.finished?.formatted(date:.abbreviated,time:.shortened),
                            task.filesChanged > 0 ? String(localized:"\(task.filesChanged) file changes") : nil,
                            task.branch].compactMap { $0 }.joined(separator:" · "))
                 .font(.caption).foregroundStyle(.secondary)
-            if let problem = task.problem { Text(verbatim:problem).font(.footnote).foregroundStyle(.orange) }
+            if let problem = task.problem { IssueLabel(problem,warning:true).font(.footnote) }
             if !task.summary.isEmpty { Text(verbatim:task.summary).font(.footnote).lineLimit(6) }
             HStack {
                 if let session = task.session, task.folder == book.currentFolder,

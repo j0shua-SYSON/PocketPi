@@ -115,7 +115,7 @@ struct FolderView: View {
                     .disabled(!book.canChangeConfiguration).accessibilityIdentifier("add-folder")
             }
         }
-        .confirmationDialog("Remove This Folder?",isPresented:Binding(get:{ removing != nil },set:{ if !$0 { removing = nil } }),titleVisibility:.visible,presenting:removing) { entry in
+        .confirmationDialog("Remove this folder?",isPresented:Binding(get:{ removing != nil },set:{ if !$0 { removing = nil } }),titleVisibility:.visible,presenting:removing) { entry in
             Button("Remove Folder",role:.destructive) { terminals.close(entry.id) { book.rpc.editFolders { try $0.remove(entry.id) } } }
             Button("Cancel",role:.cancel) {}
         } message: { entry in Text("Files in “\(entry.name)” stay where they are. Connect the same folder again to reopen its chats.") }

@@ -102,7 +102,7 @@ struct CommandPalette: View {
             .searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"Search actions, chats, folders and models")
             .onSubmit(of:.search) { if let best { pick(best) } }
             .navigationTitle("Go To").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } } }
+            .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
         }
     }
 

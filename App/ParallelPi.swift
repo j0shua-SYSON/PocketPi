@@ -148,9 +148,15 @@ struct ParallelView: View {
             .navigationTitle("Parallel Pi").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {
-                    Button(run?.running == true ? "Stop" : "Close") {
-                        if let run, run.running { task?.cancel(); book.rpc.stopParallelAttempts() }
-                        dismiss()
+                    if run == nil { Button("Cancel") { dismiss() } }
+                    else if run?.running == true {
+                        Button("Stop",role:.destructive) { task?.cancel(); book.rpc.stopParallelAttempts(); dismiss() }
+                    } else { SheetClose { dismiss() } }
+                }
+                if run == nil {
+                    ToolbarItem(placement:.confirmationAction) {
+                        Button("Start") { start() }
+                            .disabled(chosen.count < 2 || prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !book.workspaceReady)
                     }
                 }
             }
@@ -192,10 +198,6 @@ struct ParallelView: View {
             } header: { Text("Models (\(chosen.count) of 3)") } footer: {
                 Text("Each model works in its own copy of the repository, starting from your last commit, so uncommitted changes aren’t included. Every attempt is a separate Pi on this iPhone; three at once can be slow.")
             }
-            Section {
-                Button("Start \(chosen.count) Attempts",systemImage:"square.split.2x1") { start() }
-                    .disabled(chosen.count < 2 || prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || !book.workspaceReady)
-            }
         }
     }
 
@@ -211,34 +213,27 @@ struct ParallelView: View {
             if let problem = run.problem { Section { IssueLabel(problem) } }
             if let merged = run.merged, let attempt = run.attempts.first(where:{ $0.id == merged }) {
                 Section {
-                    Label("\(attempt.model.name)’s changes are in your working tree, ready to review and commit in Source Control.",systemImage:"checkmark.circle.fill")
-                        .foregroundStyle(.green)
+                    StatusLabel(String(localized:"\(attempt.model.name)’s changes are in your working tree, ready to review and commit in Source Control."),status:.success)
                 }
             }
             Section("Task") { Text(verbatim:run.prompt).font(.callout) }
             ForEach(run.attempts) { attempt in
                 Section {
                     HStack {
-                        switch attempt.state {
-                        case .waiting, .running: ProgressView()
-                        case .done: Image(systemName:"checkmark.circle.fill").foregroundStyle(.green)
-                        case .failed: Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
-                        }
+                        StatusIcon(attempt.state == .done ? .success : attempt.state == .failed ? .warning : .running)
                         Text(verbatim:attempt.model.name).font(.headline)
                         Spacer()
                         if attempt.state == .done || attempt.state == .failed {
-                            Text(verbatim:"+\(attempt.added) −\(attempt.removed)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            DiffCounts(added:attempt.added,removed:attempt.removed)
                         }
                     }
-                    if let problem = attempt.problem { Text(verbatim:problem).font(.footnote).foregroundStyle(.orange) }
+                    if let problem = attempt.problem { IssueLabel(problem,warning:true).font(.footnote) }
                     if !attempt.output.isEmpty { Text(verbatim:attempt.output).font(.footnote).lineLimit(8).textSelection(.enabled) }
                     ForEach(attempt.files,id:\.self) { file in
                         NavigationLink {
                             AttemptDiffView(book:book,folder:run.folder,base:run.base,branch:attempt.branch,path:file.path)
                         } label: {
-                            Label { Text(verbatim:file.path).font(.footnote.monospaced()).lineLimit(1).truncationMode(.middle) } icon: {
-                                Text(verbatim:file.status.prefix(1).description).font(.caption.monospaced().weight(.bold)).foregroundStyle(.secondary)
-                            }
+                            ChangedFileLabel(change:GitRepository.Change(path:file.path,original:nil,index:file.status.first ?? "M",worktree:" "),staged:true)
                         }
                     }
                     if attempt.state == .done && run.merged == nil && !run.running {
@@ -269,7 +264,7 @@ private struct AttemptDiffView: View {
         ScrollView {
             LazyVStack(alignment:.leading,spacing:0) { ForEach(rows.prefix(3000)) { DiffRow(row:$0) } }.padding(.vertical)
         }
-        .overlay { if !loaded { ProgressView() } else if rows.isEmpty { Text("No line changes to show.").foregroundStyle(.secondary) } }
+        .overlay { if !loaded { DelayedProgress("Loading Changes…") } else if rows.isEmpty { PlaceholderRow("No line changes to show.") } }
         .navigationTitle((path as NSString).lastPathComponent).navigationBarTitleDisplayMode(.inline)
         .task {
             let result = try? await book.rpc.run("git diff --no-color " + Shell.quote(base) + " " + Shell.quote(branch) + " -- " + Shell.quote(path),

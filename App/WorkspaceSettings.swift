@@ -90,7 +90,7 @@ struct StorageSettings:View {
                     }
                 } message: { Text("You will no longer be able to undo these file changes. Your working files stay in their folders.") }
             Button("Clear Website Data",role:.destructive) { confirmClear = true }
-        }.navigationTitle("Storage")
+        }.navigationTitle("Storage").navigationBarTitleDisplayMode(.inline)
          .task(id:revision) {
              let folders = ["File History":[workspace.state.appendingPathComponent("changes")],"Chats":[workspace.state.appendingPathComponent("sessions")],
                             "Attachments":[workspace.documents.appendingPathComponent("Attachments")],
@@ -138,6 +138,6 @@ struct PocketAbout:View {
                     }
                 }
             }
-        }.navigationTitle("About PocketPi")
+        }.navigationTitle("About PocketPi").navigationBarTitleDisplayMode(.inline)
     }
 }

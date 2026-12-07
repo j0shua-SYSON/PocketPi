@@ -22,7 +22,7 @@ struct PackageGallery: View {
                 if book.packageOperation != nil { PackageProgress(book:book) }
                 if let error = book.packageError { PackageProblem(book:book,error:error) }
                 if let error = book.packageReadError {
-                    Section("Couldn’t read installed packages") { IssueLabel(error); Button("Try Again",action:book.refreshPackages) }
+                    Section("Couldn’t Read Installed Packages") { IssueLabel(error); Button("Try Again",action:book.refreshPackages) }
                 }
                 if tab == .discover { discovery } else { installed }
         }
@@ -57,7 +57,7 @@ struct PackageGallery: View {
     }
 
     private var tabPicker: some View {
-        Picker("Package list",selection:$tab) {
+        Picker("Package List",selection:$tab) {
             Text("Discover").tag(Tab.discover)
             Text("Installed").tag(Tab.installed)
         }
@@ -180,16 +180,16 @@ private struct PackageDetails: View {
                 }.padding(.vertical,6)
                 if let source = installedSource {
                     Label { Text("Installed") } icon: { Image(systemName:"checkmark.circle.fill").foregroundStyle(.green) }
-                    if let version = GalleryPackage.npmIdentity(source)?.specification { LabeledContent("Installed version",value:version) }
+                    if let version = GalleryPackage.npmIdentity(source)?.specification { LabeledContent("Installed Version",value:version) }
                 }
                 if let item {
-                    LabeledContent("Latest version", value:item.version)
+                    LabeledContent("Latest Version", value:item.version)
                     if let publisher = item.publisher { LabeledContent("Publisher",value:publisher) }
                     if let published = item.published {
                         let date = (try? Date(published,strategy:.iso8601)) ?? ISO8601DateFormatter().date(from:String(published.prefix(19)) + "Z")
                         LabeledContent("Published",value:date.map { $0.formatted(date:.abbreviated,time:.omitted) } ?? String(published.prefix(10)))
                     }
-                    if let downloads = item.downloads { LabeledContent("Weekly downloads",value:downloads.formatted()) }
+                    if let downloads = item.downloads { LabeledContent("Weekly Downloads",value:downloads.formatted()) }
                 }
             }
             Section("Source") {
@@ -204,7 +204,7 @@ private struct PackageDetails: View {
                     Button(installedSource == nil ? String(localized:"Install Package") : String(localized:"Update to \(item.version)")) { confirmInstall = true }
                         .disabled(!book.canChangeConfiguration).accessibilityIdentifier("gallery-install")
                         .confirmationDialog("Install " + item.id + "?",isPresented:$confirmInstall,titleVisibility:.visible) {
-                            Button("Install version " + item.version) {
+                            Button("Install Version " + item.version) {
                                 change = .install; book.clearPackageError(); book.installPackage(item)
                             }.accessibilityIdentifier("confirm-gallery-install")
                             Button("Cancel",role:.cancel) {}

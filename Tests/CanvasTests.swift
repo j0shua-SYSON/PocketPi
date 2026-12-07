@@ -21,7 +21,7 @@ final class CanvasTests: XCTestCase {
         XCTAssertTrue(follow.waitForExistence(timeout:100),"The live WKWebView did not load the file written by Pi.")
         follow.tap()
         XCTAssertTrue(send.waitForExistence(timeout:8)); send.tap()
-        app.buttons["Return to chat"].firstMatch.tap()
+        app.buttons["Return to Chat"].firstMatch.tap()
         let output = app.descendants(matching:.any).matching(NSPredicate(format:"identifier == 'assistant-output' AND (value CONTAINS %@ OR label CONTAINS %@)","Canvas callback reached Pi.","Canvas callback reached Pi.")).firstMatch
         XCTAssertTrue(output.waitForExistence(timeout:90))
     }

@@ -689,10 +689,10 @@ struct BrowserView: View {
         .sheet(isPresented:$showHistory) {
             NavigationStack {
                 List(browser.visits,id:\.self) { address in Button(address) { navigate(address); showHistory = false }.foregroundStyle(.primary) }
-                .navigationTitle("History")
-                .overlay { if browser.visits.isEmpty { ContentUnavailableView("No browsing history",systemImage:"clock") } }
+                .navigationTitle("History").navigationBarTitleDisplayMode(.inline)
+                .overlay { if browser.visits.isEmpty { ContentUnavailableView("No Browsing History",systemImage:"clock") } }
                 .toolbar {
-                    ToolbarItem(placement:.cancellationAction) { Button("Clear",role:.destructive) { confirmClear = true }.disabled(browser.visits.isEmpty) }
+                    ToolbarItem(placement:.topBarLeading) { Button("Clear",role:.destructive) { confirmClear = true }.disabled(browser.visits.isEmpty) }
                     ToolbarItem(placement:.topBarTrailing) { SheetClose { showHistory = false } }
                 }
                 .confirmationDialog("Clear browsing history?",isPresented:$confirmClear,titleVisibility:.visible) {
@@ -822,7 +822,7 @@ struct BrowserView: View {
                 }
             }
         } label: {
-            if #available(iOS 26,*) { Label("Page actions",systemImage:"ellipsis") } else { Label("Page actions",systemImage:"ellipsis.circle") }
+            if #available(iOS 26,*) { Label("Page Actions",systemImage:"ellipsis") } else { Label("Page Actions",systemImage:"ellipsis.circle") }
         }
     }
     private var addressField: some View {

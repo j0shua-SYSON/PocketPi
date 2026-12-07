@@ -64,7 +64,7 @@ struct LiveCanvas: View {
                 // Inline, like Browser and Terminal: a large title over a web page only wastes space.
                 .navigationTitle("Canvas").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement:.primaryAction) { Button("Return to chat",systemImage:"bubble.left.and.bubble.right",action:chat) }
+                    ToolbarItem(placement:.primaryAction) { Button("Return to Chat",systemImage:"bubble.left.and.bubble.right",action:chat) }
                     if #available(iOS 26,*) { ToolbarSpacer(.fixed,placement:.primaryAction) }
                     ToolbarItem(placement:.primaryAction) { optionsMenu }
                 }
@@ -145,7 +145,7 @@ struct LiveCanvas: View {
                 }
             }
         } label: {
-            if #available(iOS 26,*) { Label("Canvas options",systemImage:"ellipsis") } else { Label("Canvas options",systemImage:"ellipsis.circle") }
+            if #available(iOS 26,*) { Label("Canvas Options",systemImage:"ellipsis") } else { Label("Canvas Options",systemImage:"ellipsis.circle") }
         }
     }
 
@@ -450,7 +450,7 @@ private struct CanvasConsole: View {
                             askPi(String(localized:"Here is the console output from the canvas (.pocketpi/canvas/index.html). Please look into any problems.") + "\n" + String(transcript.suffix(6000)))
                         }
                         Button("Clear",systemImage:"trash",role:.destructive,action:clear)
-                    } label: { Label("Console actions",systemImage:"ellipsis.circle") }
+                    } label: { Label("Console Actions",systemImage:"ellipsis.circle") }
                     .disabled(entries.isEmpty)
                 }
                 ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } }

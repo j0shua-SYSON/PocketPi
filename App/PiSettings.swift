@@ -38,28 +38,29 @@ struct PiSettingsView: View {
                             } message: { Text("The current settings file will be backed up. Your chats and providers are kept.") }
                     }
                 }
-                Section {
+                Section("Pi") {
+                    NavigationLink(value:ProviderRoute.providers) { Label("Providers",systemImage:"key") }
                     NavigationLink {
                         InstructionsEditor(directory:book.rpc.workspace.state,heading:String(localized:"Standing Instructions"),
                                            hint:String(localized:"Pi follows these instructions in every chat, in every folder."))
                     } label: { Label("Standing Instructions",systemImage:"text.badge.checkmark") }
+                    NavigationLink { MemorySettings(directory:book.rpc.workspace.state) } label: { Label("Memory and Persona",systemImage:"brain.head.profile") }
                     NavigationLink { PackageGallery(book:book) } label: { Label("Packages",systemImage:"shippingbox") }
-                    NavigationLink(value:ProviderRoute.providers) { Label("Providers",systemImage:"key") }
+                    NavigationLink { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty) } label: { Label("Web Search",systemImage:"globe") }
+                }
+                Section("Access") {
                     NavigationLink { PermissionSettings(controls:$controls) } label: {
                         LabeledContent { Text(verbatim:controls.level.title) } label: { Label("Permissions",systemImage:"hand.raised") }
                     }.accessibilityIdentifier("permissions")
                     NavigationLink { SecretsView(book:book) } label: { Label("Secrets",systemImage:"key.horizontal") }
-                    NavigationLink { UsageView(book:book) } label: { Label("Usage",systemImage:"chart.bar") }.accessibilityIdentifier("usage")
-                    NavigationLink { PiSetupView(book:book) } label: { Label("Pi Setup on Other Computers",systemImage:"laptopcomputer") }
-                    NavigationLink { PocketServerView(book:book) } label: { Label("Pocket Server",systemImage:"wifi") }
-                    NavigationLink { NightShiftView(book:book) } label: { Label("Night Shift",systemImage:"moon.zzz") }
+                    NavigationLink { DeviceBridgeSettings() } label: { Label("Device Bridge",systemImage:"folder.badge.gearshape") }
+                }
+                Section("Automation") {
                     NavigationLink { BackgroundSettings(activity:book.background) } label: { Label("Background Activity",systemImage:"hourglass") }
-                    NavigationLink { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty) } label: { Label("Web Search",systemImage:"globe") }
+                    NavigationLink { NightShiftView(book:book) } label: { Label("Night Shift",systemImage:"moon.zzz") }
+                    NavigationLink { PocketServerView(book:book) } label: { Label("Pocket Server",systemImage:"wifi") }
                 }
                 AppLockSettings()
-                Section {
-                    Toggle("Haptics",isOn:$haptics)
-                } footer: { Text("Taps and vibrations when you send, when Pi finishes, and for other actions.") }
                 Section {
                     Picker("Messages During a Task",selection:$duringTurn) {
                         Text("Add to the Task").tag("steer"); Text("Send After the Task").tag("followUp")
@@ -94,14 +95,19 @@ struct PiSettingsView: View {
                     Toggle("Resize Large Images",isOn:value("images.autoResize",false))
                 } header: { Text("Images") } footer: { Text("Blocking images can prevent the model from seeing photos and tool results. Resizing in Pi also applies to images opened by tools.") }
                  .disabled(!loaded)
-                Section {
-                    NavigationLink("Memory and Persona") { MemorySettings(directory:book.rpc.workspace.state) }
-                    NavigationLink("Device Bridge") { DeviceBridgeSettings() }
-                    NavigationLink("Backup and Restore") { BackupSettings() }
-                    NavigationLink("Storage") { StorageSettings(workspace:book.rpc.workspace,mayClearHistory:{ !book.busy && !book.changingSession }) }
-                    Button("Setup Guide") { welcome = true }
-                    NavigationLink("About PocketPi") { PocketAbout() }
+                Section("Data") {
+                    NavigationLink { UsageView(book:book) } label: { Label("Usage",systemImage:"chart.bar") }.accessibilityIdentifier("usage")
+                    NavigationLink { BackupSettings() } label: { Label("Backup and Restore",systemImage:"clock.arrow.circlepath") }
+                    NavigationLink { StorageSettings(workspace:book.rpc.workspace,mayClearHistory:{ !book.busy && !book.changingSession }) } label: {
+                        Label("Storage",systemImage:"internaldrive")
+                    }
+                    NavigationLink { PiSetupView(book:book) } label: { Label("Pi Setup on Other Computers",systemImage:"laptopcomputer") }
                 }
+                Section {
+                    Toggle(isOn:$haptics) { Label("Haptics",systemImage:"iphone.radiowaves.left.and.right") }
+                    Button { welcome = true } label: { Label("Setup Guide",systemImage:"sparkles") }
+                    NavigationLink { PocketAbout() } label: { Label("About PocketPi",systemImage:"info.circle") }
+                } header: { Text("General") } footer: { Text("Haptics are the taps and vibrations when you send, when Pi finishes, and for other actions.") }
                 if book.settingsNeedRestart {
                     // A footer under the last group, not a loose row: Pi restarts to apply these.
                     Section {} footer: {

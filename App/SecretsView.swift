@@ -11,6 +11,8 @@ struct SecretsView: View {
     @State private var problem: String?
     @State private var changed = false
     @State private var copied = 0
+    /// A secret waiting for confirmation before it's deleted; its value can't be recovered.
+    @State private var deleting: (name:String,everyProject:Bool)?
     private var folderName: String { book.folders.first { $0.id == book.currentFolder }?.name ?? String(localized:"PocketPi Files") }
 
     struct SecretDraft: Identifiable {
@@ -64,6 +66,9 @@ struct SecretsView: View {
         .sheet(isPresented:$importing) {
             SecretImport { pairs,everyProject in importPairs(pairs,everyProject:everyProject) }
         }
+        .confirmationDialog("Delete this secret?",isPresented:Binding(get:{ deleting != nil },set:{ if !$0 { deleting = nil } }),titleVisibility:.visible) {
+            Button("Delete Secret",role:.destructive) { if let deleting { remove(deleting.name,everyProject:deleting.everyProject) } }
+        } message: { Text("“\(deleting?.name ?? "")” is removed from this device’s Keychain. Its value can’t be recovered.") }
         .alert("Couldn’t save the secret",isPresented:Binding(get:{ problem != nil },set:{ if !$0 { problem = nil } })) {
             Button("OK",role:.cancel) {}
         } message: { Text(verbatim:problem ?? "") }
@@ -86,10 +91,10 @@ struct SecretsView: View {
         .contextMenu {
             Button("Copy Value",systemImage:"doc.on.doc") { UIPasteboard.general.string = value; copied += 1 }
             Button("Edit…",systemImage:"pencil") { editing = SecretDraft(everyProject:everyProject,original:name,name:name,value:value) }
-            Button("Delete",systemImage:"trash",role:.destructive) { remove(name,everyProject:everyProject) }
+            Button("Delete",systemImage:"trash",role:.destructive) { deleting = (name,everyProject) }
         }
         .swipeActions(edge:.trailing) {
-            Button("Delete",systemImage:"trash") { remove(name,everyProject:everyProject) }.tint(.red)
+            Button("Delete",systemImage:"trash") { deleting = (name,everyProject) }.tint(.red)
             Button("Edit",systemImage:"pencil") { editing = SecretDraft(everyProject:everyProject,original:name,name:name,value:value) }
         }
     }
@@ -161,7 +166,7 @@ private struct SecretEditor: View {
                     Toggle("Show Value",isOn:$reveal)
                     PasteButton(payloadType:String.self) { if let pasted = $0.first { value = pasted.trimmingCharacters(in:.whitespacesAndNewlines) } }
                 } footer: {
-                    if let issue { Label(issue,systemImage:"exclamationmark.triangle").foregroundStyle(.red) }
+                    if let issue { IssueLabel(issue) }
                     else { Text(draft.everyProject ? "Available in every project." : "Available in this folder only.") }
                 }
             }
@@ -210,7 +215,7 @@ private struct SecretImport: View {
                             HStack {
                                 Text(verbatim:pair.0).font(.body.monospaced())
                                 Spacer()
-                                if let issue { Image(systemName:"exclamationmark.triangle").foregroundStyle(.orange).accessibilityLabel(issue) }
+                                if let issue { Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(Color(uiColor:.systemOrange)).accessibilityLabel(issue) }
                                 else { Text(verbatim:SecretsView.masked(pair.1)).font(.caption.monospaced()).foregroundStyle(.secondary) }
                             }
                         }

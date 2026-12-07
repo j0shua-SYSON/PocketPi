@@ -153,7 +153,7 @@ struct UsageView: View {
                     .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             if !loaded {
-                HStack { Spacer(); ProgressView("Reading your chats…"); Spacer() }.listRowBackground(Color.clear)
+                LoadingRow("Reading your chats…")
             } else if records.isEmpty {
                 ContentUnavailableView("No Usage Yet",systemImage:"chart.bar",description:Text("Replies from Pi appear here with their tokens and estimated cost."))
                     .listRowBackground(Color.clear)
@@ -189,7 +189,7 @@ struct UsageView: View {
             Text(verbatim:value).font(.title2.weight(.semibold)).monospacedDigit().minimumScaleFactor(0.6).lineLimit(1)
             Text(verbatim:detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
-        .frame(maxWidth:.infinity,alignment:.leading).padding(12)
+        .frame(maxWidth:.infinity,alignment:.leading).padding(PocketSpacing.control)
         .background(PocketFill.inset,in:RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous))
         .accessibilityElement(children:.combine)
     }

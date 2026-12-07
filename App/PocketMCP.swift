@@ -254,10 +254,10 @@ struct PocketMCPSection: View {
             Toggle("MCP Server",isOn:$mcp.enabled)
             if mcp.enabled {
                 if let endpoint {
-                    LabeledContent("Address") { Text(verbatim:endpoint).font(.caption.monospaced()).textSelection(.enabled) }
+                    LabeledContent("Address") { Text(verbatim:endpoint).font(.callout.monospaced()).textSelection(.enabled) }
                 }
                 LabeledContent("Token") {
-                    Text(verbatim:reveal ? token : String(repeating:"•",count:12)).font(.caption.monospaced()).textSelection(.enabled)
+                    Text(verbatim:reveal ? token : String(repeating:"•",count:12)).font(.callout.monospaced()).textSelection(.enabled)
                 }
                 .onTapGesture { reveal.toggle() }
                 .accessibilityHint("Shows or hides the token")

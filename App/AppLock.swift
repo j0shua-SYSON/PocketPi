@@ -111,15 +111,17 @@ struct AppLockSettings: View {
     @State private var lock = AppLock.shared
     var body: some View {
         Section {
-            Toggle("Require \(AppLock.methodName)",isOn:Binding(get:{ lock.enabled },set:{ on in Task { await lock.setEnabled(on) } }))
+            Toggle(isOn:Binding(get:{ lock.enabled },set:{ on in Task { await lock.setEnabled(on) } })) {
+                Label("Require \(AppLock.methodName)",systemImage:"lock")
+            }
                 .disabled(!AppLock.available || lock.authenticating)
             if lock.enabled {
-                Picker("Lock After",selection:$lock.grace) {
+                Picker(selection:$lock.grace) {
                     Text("Immediately").tag(0)
                     Text("1 Minute").tag(60)
                     Text("5 Minutes").tag(300)
                     Text("15 Minutes").tag(900)
-                }
+                } label: { Label("Lock After",systemImage:"timer") }
             }
         } header: { Text("Privacy") } footer: {
             Text(AppLock.available

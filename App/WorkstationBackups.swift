@@ -252,8 +252,8 @@ struct BackupSettings: View {
         List {
             Section {
                 if let folder = backups.folderName {
-                    LabeledContent("Backup folder",value:folder)
-                    if let date = backups.lastBackup { LabeledContent("Last saved") { Text(date,format:.dateTime.month().day().hour().minute()) } }
+                    LabeledContent("Backup Folder",value:folder)
+                    if let date = backups.lastBackup { LabeledContent("Last Saved") { Text(date,format:.dateTime.month().day().hour().minute()) } }
                     Button("Back Up Now") { Task { await backups.backup(force:true) } }
                     Button("Turn Off Automatic Backups",role:.destructive) { backups.disconnect() }
                 } else { Button("Choose iCloud Drive Folder") { chooseFolder = true } }
@@ -271,7 +271,7 @@ struct BackupSettings: View {
                 }
             }
             if backups.folderName != nil {
-                Section("Available snapshots") {
+                Section("Available Snapshots") {
                     Button("Refresh Snapshots") { Task { await backups.loadSnapshots() } }
                     ForEach(backups.snapshots) { snapshot in
                         Button { chosen = nil; selectedSnapshot = snapshot; confirmRestore = true } label: {
@@ -297,7 +297,7 @@ struct BackupSettings: View {
             if let message = error ?? backups.message { Text(message).font(.callout) }
         }
         .disabled(backups.working)
-        .navigationTitle("Backup and Restore")
+        .navigationTitle("Backup and Restore").navigationBarTitleDisplayMode(.inline)
         .onAppear { backups.refresh() }
         .task(id:backups.lastBackup) { await backups.loadSnapshots() }
         .workspacePicker(isPresented:$chooseFolder,kind:.folder,root:Workspace().documents) { item in
@@ -336,7 +336,7 @@ struct WorkstationLaunch: View {
             }
             else if let issue {
                 ContentUnavailableView {
-                    Label("Workstation transfer paused",systemImage:"externaldrive.badge.exclamationmark")
+                    Label("Workstation Transfer Paused",systemImage:"externaldrive.badge.exclamationmark")
                 } description: { Text(issue) } actions: {
                     Button("Try Again") { self.issue = nil; attempt += 1 }
                     if FileManager.default.fileExists(atPath:WorkstationArchive(workspace:Workspace()).pending.path) {

@@ -53,7 +53,7 @@ struct ProjectSetupView: View {
                                 .foregroundStyle(result == 0 ? Color.green : Color.orange)
                         }
                         if !output.isEmpty {
-                            Text(verbatim:output).font(.caption.monospaced()).textSelection(.enabled)
+                            Text(verbatim:output).font(.footnote.monospaced()).textSelection(.enabled)
                                 .frame(maxWidth:.infinity,alignment:.leading)
                         }
                     } header: {
@@ -63,9 +63,11 @@ struct ProjectSetupView: View {
             }
             .navigationTitle("Project Setup").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button(result == nil ? "Cancel" : "Done") { dismiss() }.disabled(running) }
+                ToolbarItem(placement:.cancellationAction) {
+                    if result == nil { Button("Cancel") { dismiss() }.disabled(running) } else { SheetClose { dismiss() }.disabled(running) }
+                }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button(result == nil ? "Run" : "Run Again") { Task { await run() } }.disabled(running).fontWeight(.semibold)
+                    if running { ProgressView() } else { Button(result == nil ? "Run" : "Run Again") { Task { await run() } } }
                 }
             }
             .interactiveDismissDisabled(running)

@@ -70,7 +70,7 @@ struct TerminalScreen: View {
         .overlay {
             if !workspaceReady, let failure {
                 ContentUnavailableView {
-                    Label("Workspace unavailable",systemImage:"terminal")
+                    Label("Workspace Unavailable",systemImage:"terminal")
                 } description: {
                     Text(failure.message)
                 } actions: {
@@ -122,7 +122,7 @@ struct TerminalScreen: View {
                             }
                         }
                     } label: {
-                        if #available(iOS 26,*) { Label("Terminal actions",systemImage:"ellipsis") } else { Label("Terminal actions",systemImage:"ellipsis.circle") }
+                        if #available(iOS 26,*) { Label("Terminal Actions",systemImage:"ellipsis") } else { Label("Terminal Actions",systemImage:"ellipsis.circle") }
                     }
                 }
             }

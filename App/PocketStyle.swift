@@ -93,8 +93,115 @@ struct IssueLabel:View {
     init(_ text:String,warning:Bool = false) { self.text = text; self.warning = warning }
     var body:some View {
         Label { Text(verbatim:text).foregroundStyle(.primary) } icon: {
-            Image(systemName:warning ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill").foregroundStyle(warning ? Color(uiColor:.systemOrange) : Color(uiColor:.systemRed))
+            StatusIcon(warning ? .warning : .failure)
         }.accessibilityElement(children:.combine)
+    }
+}
+
+// MARK: - Interface rules
+//
+// Every screen follows these, so PocketPi feels like one app:
+// • Sheets that show something close with `SheetClose` at the top right (`.topBarTrailing`).
+// • Sheets that edit or create something put their dismiss at the top left (`.cancellationAction`): "Cancel"
+//   while closing would lose something, `SheetClose` once it wouldn't; and their verb (Save, Add, Create, Run,
+//   Start) at the top right (`.confirmationAction`), disabled until it can work, replaced by a spinner while
+//   it does.
+// • Every navigation title is inline.
+// • Labels, buttons, toggles, pickers, section headers and titles use title case; confirmation and alert
+//   titles are sentence-case questions ("Delete this chat?"); footers and messages are full sentences.
+// • Swipe actions are buttons with a red tint, not `role: .destructive` (which removes the row before a
+//   confirmation is answered): "Delete" with a trash can destroys something, "Remove" with a minus takes it out
+//   of a list. Deleting chats, secrets, keys, folders, providers or many things at once asks first.
+// • Outcomes use `StatusIcon`/`StatusLabel`, problems `IssueLabel`, line counts `DiffCounts`, empty sections
+//   `PlaceholderRow`, loading lists `LoadingRow`, copying `CopyButton`, and spacing, corners and fills the
+//   Pocket tokens above. Code, paths and commands are `.body.monospaced()` as a row's title or in a field,
+//   `.callout.monospaced()` as a row's value, and `.caption.monospaced()` when secondary; logs, scripts and command
+//   output are `.footnote.monospaced()`. Changed files use `ChangedFileLabel`.
+
+/// How something turned out.
+enum PocketStatus { case success, warning, failure, running, waiting }
+
+/// The one symbol and colour for each outcome, everywhere.
+struct StatusIcon:View {
+    let status:PocketStatus
+    init(_ status:PocketStatus) { self.status = status }
+    var body:some View {
+        switch status {
+        case .running: ProgressView().controlSize(.small).accessibilityHidden(true)
+        case .success: Image(systemName:"checkmark.circle.fill").foregroundStyle(Color(uiColor:.systemGreen)).accessibilityHidden(true)
+        case .warning: Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(Color(uiColor:.systemOrange)).accessibilityHidden(true)
+        case .failure: Image(systemName:"exclamationmark.circle.fill").foregroundStyle(Color(uiColor:.systemRed)).accessibilityHidden(true)
+        case .waiting: Image(systemName:"clock").foregroundStyle(.secondary).accessibilityHidden(true)
+        }
+    }
+}
+
+/// An outcome with its text, such as "3 passed" or "Merged".
+struct StatusLabel:View {
+    let text:String
+    let status:PocketStatus
+    init(_ text:String,status:PocketStatus) { self.text = text; self.status = status }
+    var body:some View {
+        Label { Text(verbatim:text).foregroundStyle(.primary) } icon: { StatusIcon(status) }
+            .accessibilityElement(children:.combine)
+    }
+}
+
+/// Lines added and removed, as "+12 −3".
+struct DiffCounts:View {
+    let added:Int
+    let removed:Int
+    var body:some View {
+        HStack(spacing:PocketSpacing.small) {
+            Text(verbatim:"+\(added)").foregroundStyle(Color(uiColor:.systemGreen))
+            Text(verbatim:"−\(removed)").foregroundStyle(Color(uiColor:.systemRed))
+        }
+        .font(.caption.monospacedDigit().weight(.semibold))
+        .accessibilityElement(children:.ignore)
+        .accessibilityLabel(String(localized:"\(added) lines added, \(removed) removed"))
+    }
+}
+
+/// The one line in an empty section, such as "No reviews yet."
+struct PlaceholderRow:View {
+    let text:LocalizedStringKey
+    init(_ text:LocalizedStringKey) { self.text = text }
+    var body:some View { Text(text).foregroundStyle(.secondary) }
+}
+
+/// A list that's still loading: a centred spinner with what's happening, after a short delay.
+struct LoadingRow:View {
+    let title:LocalizedStringKey
+    init(_ title:LocalizedStringKey) { self.title = title }
+    var body:some View {
+        DelayedProgress(title).frame(maxWidth:.infinity).listRowBackground(Color.clear)
+    }
+}
+
+/// Copies text with the same symbol, checkmark, haptic and VoiceOver confirmation everywhere.
+struct CopyButton:View {
+    let title:LocalizedStringKey
+    let text:String
+    var iconOnly = false
+    init(_ title:LocalizedStringKey,text:String,iconOnly:Bool = false) { self.title = title; self.text = text; self.iconOnly = iconOnly }
+    @State private var copies = 0
+    @State private var showsCheck = false
+    var body:some View {
+        let button = Button {
+            UIPasteboard.general.string = text
+            copies += 1
+            PocketFeedback.announce(String(localized:"Copied"))
+            withAnimation(.snappy(duration:0.2)) { showsCheck = true }
+        } label: {
+            Label(title,systemImage:showsCheck ? "checkmark" : "doc.on.doc").contentTransition(.symbolEffect(.replace))
+        }
+        .haptic(.success,trigger:copies)
+        .task(id:copies) {
+            guard copies > 0 else { return }
+            try? await Task.sleep(for:.seconds(1.5))
+            withAnimation(.snappy(duration:0.2)) { showsCheck = false }
+        }
+        if iconOnly { button.labelStyle(.iconOnly) } else { button }
     }
 }
 

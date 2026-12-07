@@ -194,12 +194,7 @@ private struct ChangePreview: View {
         Group {
             if let diff {
                 VStack(alignment:.leading,spacing:6) {
-                    HStack(spacing:PocketSpacing.small) {
-                        Text(verbatim:"+\(diff.added)").foregroundStyle(.green)
-                        Text(verbatim:"−\(diff.removed)").foregroundStyle(.red)
-                    }.font(.caption.monospacedDigit().weight(.semibold))
-                     .accessibilityElement(children:.ignore)
-                     .accessibilityLabel(String(localized:"\(diff.added) lines added, \(diff.removed) removed"))
+                    DiffCounts(added:diff.added,removed:diff.removed)
                     VStack(alignment:.leading,spacing:0) {
                         ForEach(diff.rows.prefix(Self.rowLimit)) { DiffRow(row:$0) }
                     }

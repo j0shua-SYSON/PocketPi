@@ -161,7 +161,7 @@ struct PullRequestsView: View {
     var body: some View {
         List {
             if loading {
-                HStack { Spacer(); ProgressView(); Spacer() }.listRowBackground(Color.clear)
+                LoadingRow("Loading pull requests…")
             } else if let problem {
                 Section { IssueLabel(problem); Button("Try Again") { Task { await load() } } }
             } else if client != nil {
@@ -175,7 +175,7 @@ struct PullRequestsView: View {
                     }
                 } header: { Text(verbatim:branch) }
                 Section("Open Pull Requests") {
-                    if pulls.isEmpty { Text("No open pull requests.").foregroundStyle(.secondary) }
+                    if pulls.isEmpty { PlaceholderRow("No open pull requests.") }
                     ForEach(pulls) { pull in
                         NavigationLink { PullRequestDetail(book:book,pull:pull,client:client!,changed:{ Task { await load() } }) } label: { row(pull) }
                     }
@@ -263,9 +263,9 @@ private struct CreatePullRequestView: View {
             .navigationTitle("New Pull Request").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement:.topBarTrailing) {
+                ToolbarItem(placement:.confirmationAction) {
                     if working { ProgressView() } else {
-                        Button("Create") { Task { await create() } }.fontWeight(.semibold)
+                        Button("Create") { Task { await create() } }
                             .disabled(title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || base.isEmpty)
                     }
                 }
@@ -317,25 +317,24 @@ private struct PullRequestDetail: View {
             }
             Section("Checks") {
                 if let checks {
-                    if checks.total == 0 { Text("No checks on the latest commit.").foregroundStyle(.secondary) }
-                    if checks.passed > 0 { Label("\(checks.passed) passed",systemImage:"checkmark.circle.fill").foregroundStyle(.green) }
-                    if checks.running > 0 { Label("\(checks.running) running",systemImage:"clock").foregroundStyle(.secondary) }
-                    ForEach(checks.failed,id:\.self) { name in Label(name,systemImage:"xmark.circle.fill").foregroundStyle(.red) }
+                    if checks.total == 0 { PlaceholderRow("No checks on the latest commit.") }
+                    if checks.passed > 0 { StatusLabel(String(localized:"\(checks.passed) Passed"),status:.success) }
+                    if checks.running > 0 { StatusLabel(String(localized:"\(checks.running) Running"),status:.running) }
+                    ForEach(checks.failed,id:\.self) { name in StatusLabel(name,status:.failure) }
                     if !checks.failed.isEmpty {
                         Button("Ask Pi to Fix the Failing Checks",systemImage:"bubble.left") {
                             AppRoutes.shared.append(.draft(String(localized:"Pull request #\(pull.number) (\(pull.title)) on branch \(pull.head.ref) has failing checks: \(checks.failed.joined(separator:", ")). Find out why they fail, fix the problems on that branch, run what you can locally, and commit.")))
                             dismiss()
                         }
                     }
-                } else { ProgressView() }
+                } else { StatusLabel(String(localized:"Checking…"),status:.running) }
             }
             Section("Reviews") {
-                if reviews.isEmpty { Text("No reviews yet.").foregroundStyle(.secondary) }
+                if reviews.isEmpty { PlaceholderRow("No reviews yet.") }
                 ForEach(reviews.keys.sorted(),id:\.self) { login in
                     let approved = reviews[login] == "APPROVED"
-                    Label(approved ? String(localized:"\(login) approved") : String(localized:"\(login) requested changes"),
-                          systemImage:approved ? "checkmark.seal.fill" : "exclamationmark.bubble.fill")
-                        .foregroundStyle(approved ? Color.green : Color.orange)
+                    StatusLabel(approved ? String(localized:"\(login) approved") : String(localized:"\(login) requested changes"),
+                                status:approved ? .success : .warning)
                 }
                 Button("Ask Pi to Review",systemImage:"text.magnifyingglass") {
                     AppRoutes.shared.append(.draft(String(localized:"Review pull request #\(pull.number) (\(pull.title)): fetch it with git fetch origin pull/\(pull.number)/head, compare it with \(pull.base.ref), and point out bugs, risky changes and anything missing, most important first.")))
@@ -345,7 +344,7 @@ private struct PullRequestDetail: View {
             if let problem { Section { IssueLabel(problem) } }
             Section {
                 if pull.merged == true {
-                    Label("Merged",systemImage:"arrow.triangle.merge").foregroundStyle(.purple)
+                    StatusLabel(String(localized:"Merged"),status:.success)
                 } else {
                     Picker("Merge Method",selection:$method) {
                         Text("Squash and Merge").tag("squash")

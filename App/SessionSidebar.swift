@@ -328,7 +328,7 @@ struct SessionSidebar: View {
     private var chatListActions:some View {
         sessionList
         .sheet(item:$reading) { item in SessionReader(session:item,file:book.sessionFile(item.id),stopTask:book.busy ? { book.stop() } : nil) }
-        .confirmationDialog("Delete Chat?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),titleVisibility:.visible,presenting:removing) { item in
+        .confirmationDialog("Delete this chat?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),titleVisibility:.visible,presenting:removing) { item in
             Button("Delete Chat",role:.destructive) { book.removeSession(item) }
         } message: { item in Text("“\(item.name)” and its draft will be deleted from this device.") }
         .navigationTitle(Text(showsDestinations ? "PocketPi" : "Chats"))
@@ -373,7 +373,7 @@ struct SessionSidebar: View {
                 if selected && book.busy { ProgressView().controlSize(.small).accessibilityLabel("Pi is working") }
             }
             .padding(.horizontal,12).frame(minHeight:44)
-            .background(selected ? PocketFill.selected : Color.clear,in:RoundedRectangle(cornerRadius:12,style:.continuous))
+            .background(selected ? PocketFill.selected : Color.clear,in:RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous))
             .contentShape(Rectangle())
         } else {
             classicRowLabel(session,selected:selected,pinned:pinned)

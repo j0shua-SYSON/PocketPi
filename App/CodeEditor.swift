@@ -137,7 +137,7 @@ struct CodeEditor: View {
         .navigationBarBackButtonHidden(dirty)
         .toolbar {
             ToolbarItem(placement:.cancellationAction) {
-                if dirty { Button("Cancel") { confirmDiscard = true } } else { Button("Done") { dismiss() } }
+                if dirty { Button("Cancel") { confirmDiscard = true } } else { SheetClose { dismiss() } }
             }
             ToolbarItemGroup(placement:.primaryAction) {
                 Menu("More",systemImage:"ellipsis.circle") {

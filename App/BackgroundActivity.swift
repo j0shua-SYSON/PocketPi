@@ -234,11 +234,11 @@ struct BackgroundSettings: View {
     var body:some View {
         Form {
             Section {
-                Toggle("Keep screen awake during tasks",isOn:$activity.keepAwake)
-                Toggle("Notify when Pi needs attention or finishes",isOn:Binding(get:{activity.notifications},set:activity.setNotifications))
+                Toggle("Keep Screen Awake During Tasks",isOn:$activity.keepAwake)
+                Toggle("Notify When Pi Needs Attention or Finishes",isOn:Binding(get:{activity.notifications},set:activity.setNotifications))
             }
             if #available(iOS 26,*) {
-                Section { Label("Background tasks",systemImage:"clock") } footer: {
+                Section { Label("Background Tasks",systemImage:"clock") } footer: {
                     Text("Your device manages active tasks when you leave PocketPi. You can follow or stop a task from the system activity.")
                 }
             }

@@ -113,10 +113,10 @@ struct DeviceBridgeSettings: View {
     var body: some View {
         Form {
             Section {
-                Picker("Device access",selection:$access) {
+                Picker("Device Access",selection:$access) {
                     ForEach(DeviceBridge.Access.allCases,id:\.rawValue) { mode in Text(mode.title).tag(mode.rawValue) }
                 }.pickerStyle(.inline)
             } footer: { Text("Pi can inspect the iOS version, list connected folders and read text files. Read and write also lets it create files or update content it has read. Changes take effect immediately.") }
-        }.navigationTitle("Device Bridge")
+        }.navigationTitle("Device Bridge").navigationBarTitleDisplayMode(.inline)
     }
 }
