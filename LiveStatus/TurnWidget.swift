@@ -2,7 +2,14 @@ import SwiftUI
 import WidgetKit
 import ActivityKit
 
-@main struct TurnWidget: Widget {
+@main struct PocketPiWidgets: WidgetBundle {
+    var body: some Widget {
+        TurnWidget()
+        QuickActionsWidget()
+    }
+}
+
+struct TurnWidget: Widget {
     private func stop(_ id:String) -> some View {
         Button(intent:StopPiTurn(id)) { Label("Stop",systemImage:"stop.fill") }
             .buttonStyle(.bordered).accessibilityLabel("Stop this Pi task")

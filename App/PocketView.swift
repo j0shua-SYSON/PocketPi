@@ -488,10 +488,20 @@ private struct ConversationView: View {
 
     private func openSceneURL(_ url:URL) {
         if url.isFileURL { receiveFile(PickedDocument(url,inPlace:true)) }
-        else if url.scheme == "pocketpi" && url.host == "chat" {
-            destination = .chat
-            compactChatOpen = true
-            column = .detail
+        else if url.scheme == "pocketpi", let host = url.host?.lowercased() {
+            // Home Screen widget and Live Activity links.
+            switch host {
+            case "new-chat":
+                destination = .chat; compactChatOpen = true; column = .detail
+                AppRoutes.shared.append(.newChat)
+                handleSystemAction()
+            case "palette":
+                showPalette = true
+            default:
+                guard let place = Destination.allCases.first(where:{ $0.rawValue.lowercased() == host }) else { return }
+                destination = place; column = .detail
+                if place == .chat { compactChatOpen = true }
+            }
         }
     }
 
