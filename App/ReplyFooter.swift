@@ -61,7 +61,7 @@ struct ReplyFooter:View {
                          List(reply.sources) { hit in
                              SourceButton(hit:hit) { url in showSources = false; openLink(url) }
                          }.navigationTitle("Search Sources").navigationBarTitleDisplayMode(.inline)
-                          .toolbar { if widthClass != .regular { ToolbarItem(placement:.confirmationAction) { SheetClose { showSources = false } } } }
+                          .toolbar { if widthClass != .regular { ToolbarItem(placement:.topBarTrailing) { SheetClose { showSources = false } } } }
                      }.frame(idealWidth:widthClass == .regular ? 380 : nil,idealHeight:widthClass == .regular ? 370 : nil)
                       .presentationCompactAdaptation(.sheet).presentationDetents(textSize.isAccessibilitySize ? [.large] : [.medium,.large])
                  }

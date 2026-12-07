@@ -80,7 +80,7 @@ struct ModelsView: View {
              .onChange(of:query) { _,_ in searchSelection = 0 }
              .onKeyPress(.downArrow) { moveResult(1) }
              .onKeyPress(.upArrow) { moveResult(-1) }
-             .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
+             .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
              .navigationDestination(for:ProviderRoute.self) { route in
                  switch route {
                  case let .models(provider): ProviderModelsView(book:book,provider:provider,photosOnly:photosOnly,showMore:false,choose:{ book.select($0); dismiss() })
@@ -304,7 +304,7 @@ struct ProviderManagement:View {
     var body:some View {
         NavigationStack(path:$path) {
             ProvidersView(book:book,path:$path)
-                .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
+                .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
                 .navigationDestination(for:ProviderRoute.self) { route in
                     switch route {
                     case .add: AddProviderView(book:book,path:$path)

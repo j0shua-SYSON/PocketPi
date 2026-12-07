@@ -31,9 +31,10 @@ private struct PiMark: View {
                 for (x,y) in columns { path.addRect(CGRect(x:CGFloat(x)*u,y:CGFloat(y)*u,width:u,height:u)) }
                 context.fill(path,with:.color(color))
             }
-            block(Color(red:0.94,green:0.56,blue:0.53),[(0,0),(1,0),(2,0),(2,1)])
-            block(Color(red:0.30,green:0.60,blue:0.75),[(0,1),(0,2),(1,2),(0,3)])
-            block(Color(red:0.95,green:0.75,blue:0.35),[(3,2),(3,3)])
+            // One ink in three strengths, so the mark matches the system in light and dark mode.
+            block(Color.primary,[(0,0),(1,0),(2,0),(2,1)])
+            block(Color.primary.opacity(0.55),[(0,1),(0,2),(1,2),(0,3)])
+            block(Color.primary.opacity(0.3),[(3,2),(3,3)])
         }.accessibilityHidden(true)
     }
 }
@@ -271,7 +272,7 @@ private struct ConversationView: View {
     }
     private var sheets: some View {
         navigationWithState
-        .sheet(item:$reviewingChanges) { report in NavigationStack { TurnChangesView(report:report,folders:book.folders).toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { reviewingChanges = nil } } } } }
+        .sheet(item:$reviewingChanges) { report in NavigationStack { TurnChangesView(report:report,folders:book.folders).toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { reviewingChanges = nil } } } } }
         .sheet(isPresented:$showModelSheet,onDismiss:{ photoModels = false; restoreFocus() }) { ModelsView(book:book,photosOnly:photoModels).presentationDetents([.large]) }
         .sheet(isPresented:$showChatInfo) { ConversationInfo(book:book) }
         // First run goes straight to provider setup instead of through an empty Models sheet.
@@ -294,7 +295,7 @@ private struct ConversationView: View {
         .sheet(isPresented:$showPalette,onDismiss:{ let action = paletteAction; paletteAction = nil; action?() }) {
             CommandPalette(entries:paletteEntries) { entry in paletteAction = entry.run }
         }
-        .sheet(isPresented:$searchSetup) { NavigationStack { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty).toolbar { if !searchSettingsDirty { ToolbarItem(placement:.confirmationAction) { SheetClose { searchSetup = false } } } } } }
+        .sheet(isPresented:$searchSetup) { NavigationStack { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty).toolbar { if !searchSettingsDirty { ToolbarItem(placement:.topBarTrailing) { SheetClose { searchSetup = false } } } } } }
         .sheet(isPresented:$showPackages) { NavigationStack { PackageGallery(book:book,close:{ showPackages = false }) } }
         .sheet(item:$photoRequest, onDismiss: restoreFocus) { request in
             let receive: ([NSItemProvider]) -> Void = { providers in
@@ -1569,7 +1570,7 @@ private struct ConversationInfo:View {
                     }
                 }
                 Button("Compact Now") { book.send("compact"); dismiss() }.disabled(!book.ready || book.busy || book.lines.isEmpty)
-            }.navigationTitle("Chat Info").toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
+            }.navigationTitle("Chat Info").toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
         }
     }
 }

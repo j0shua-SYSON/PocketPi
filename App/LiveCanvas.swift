@@ -453,7 +453,7 @@ private struct CanvasConsole: View {
                     } label: { Label("Console actions",systemImage:"ellipsis.circle") }
                     .disabled(entries.isEmpty)
                 }
-                ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } }
+                ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } }
             }
         }
     }
@@ -485,7 +485,7 @@ private struct CanvasSource: View {
                  ToolbarItem(placement:.topBarLeading) {
                      CopyAction(title:String(localized:"Copy source")) { UIPasteboard.general.string = source }.disabled(source.isEmpty)
                  }
-                 ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } }
+                 ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } }
              }
                 .task(id:path) {
                     let selected = path

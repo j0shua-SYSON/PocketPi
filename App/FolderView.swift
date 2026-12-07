@@ -90,7 +90,7 @@ struct FolderView: View {
                             WorkspaceDirectory(kind:.browse,url:url,root:root,copying:false,openFiles:{},paste:{ _ in },select:{ _ in },piRoot:piRoot,ask:askPi)
                                 .navigationTitle(url.lastPathComponent).navigationBarTitleDisplayMode(.inline)
                         }
-                        .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { browsing = false } } }
+                        .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { browsing = false } } }
                 }
             }
         }

@@ -104,7 +104,7 @@ struct PiSettingsView: View {
              .animation(.pocketLayout(reduceMotion),value:value("compaction.enabled",true).wrappedValue)
              .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
              .navigationDestination(for:ProviderRoute.self) { route in SettingsProviderRoute(route:route,book:book,path:$path) }
-             .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
+             .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
              .alert("Couldn’t save settings",isPresented:Binding(get:{ saveError != nil },set:{ if !$0 { saveError = nil } })) {
                  Button("OK",role:.cancel) {}
              } message: { Text(saveError ?? "") }

@@ -188,7 +188,7 @@ struct ProviderSignInView: View {
             .navigationTitle(flow.provider.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if flow.outcome == nil { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { confirmCancel = true }.keyboardShortcut(.cancelAction) } }
-                else { ToolbarItem(placement:.confirmationAction) { SheetClose(action:close) } }
+                else { ToolbarItem(placement:.topBarTrailing) { SheetClose(action:close) } }
             }
             .confirmationDialog("Cancel sign-in?",isPresented:$confirmCancel,titleVisibility:.visible) {
                 Button("End Sign-in",role:.destructive,action:close)

@@ -82,7 +82,7 @@ struct RuntimePresenter:UIViewRepresentable {
                         Text(verbatim:issue.message)
                         ErrorDetails(detail:detail)
                     }.navigationTitle(issue.title).navigationBarTitleDisplayMode(.inline)
-                     .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { if book.currentIssue?.id == issue.id { book.problem = nil } } } }
+                     .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { if book.currentIssue?.id == issue.id { book.problem = nil } } } }
                 })
                 form.modalPresentationStyle = .formSheet
                 form.isModalInPresentation = true

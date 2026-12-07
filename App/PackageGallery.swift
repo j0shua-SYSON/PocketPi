@@ -43,7 +43,7 @@ struct PackageGallery: View {
             ToolbarItem(placement:.principal) {
                 if typeSize.isAccessibilitySize { tabPicker.pickerStyle(.menu) } else { tabPicker.pickerStyle(.segmented) }
             }
-            if let close { ToolbarItem(placement:.confirmationAction) { SheetClose(action:close).accessibilityIdentifier("gallery-done") } }
+            if let close { ToolbarItem(placement:.topBarTrailing) { SheetClose(action:close).accessibilityIdentifier("gallery-done") } }
         }
         .pickerSearch(tab == .discover ? "Search Pi packages" : "Search installed packages",text:tab == .discover ? $query : $installedQuery)
         .task(id:searchTerm) {
@@ -230,7 +230,7 @@ private struct PackageDetails: View {
         .frame(maxWidth:760).frame(maxWidth:.infinity)
         .background(Color(uiColor:.systemGroupedBackground))
         .navigationTitle("Package Details").navigationBarTitleDisplayMode(.inline)
-        .toolbar { if let close { ToolbarItem(placement:.confirmationAction) { SheetClose(action:close).accessibilityIdentifier("gallery-done") } } }
+        .toolbar { if let close { ToolbarItem(placement:.topBarTrailing) { SheetClose(action:close).accessibilityIdentifier("gallery-done") } } }
         .onChange(of:book.packageError) { _,error in if change != nil && error != nil { errorFocused = true } }
         .onChange(of:installedSource) { old,new in
             if change == .install && old == nil && new != nil {

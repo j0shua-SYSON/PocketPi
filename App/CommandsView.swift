@@ -47,7 +47,7 @@ struct CommandsView: View {
             .onChange(of: search) { highlighted = nil }
             .onKeyPress(.downArrow) { move(1, rows: rows) }
             .onKeyPress(.upArrow) { move(-1, rows: rows) }
-            .toolbar { if !popover { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } } }
+            .toolbar { if !popover { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } } }
         }
     }
     private func move(_ offset: Int, rows: [PiCommand]) -> KeyPress.Result {

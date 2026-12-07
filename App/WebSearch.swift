@@ -242,7 +242,7 @@ struct WebSearchPanel:View {
             .navigationTitle("Web Search").navigationBarTitleDisplayMode(.inline)
             .pickerSearch("Search the web",text:$query).onSubmit(of:.search) { start(next:false) }
             .navigationDestination(isPresented:$settings) { SearchSettingsView(hasUnsavedChanges:$dirty) }
-            .toolbar { if !popover { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } } }
+            .toolbar { if !popover { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } } }
             .task(id:submission) {
                 guard submission != nil else { return }
                 do {

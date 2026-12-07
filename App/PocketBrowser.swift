@@ -691,7 +691,7 @@ struct BrowserView: View {
                 .overlay { if browser.visits.isEmpty { ContentUnavailableView("No browsing history",systemImage:"clock") } }
                 .toolbar {
                     ToolbarItem(placement:.cancellationAction) { Button("Clear",role:.destructive) { confirmClear = true }.disabled(browser.visits.isEmpty) }
-                    ToolbarItem(placement:.confirmationAction) { SheetClose { showHistory = false } }
+                    ToolbarItem(placement:.topBarTrailing) { SheetClose { showHistory = false } }
                 }
                 .confirmationDialog("Clear browsing history?",isPresented:$confirmClear,titleVisibility:.visible) {
                     Button("Clear History",role:.destructive,action:browser.clearHistory)
@@ -703,7 +703,7 @@ struct BrowserView: View {
                 NavigationStack {
                     WebPage(web:popup,editingAddress:false,dismissAddress:{})
                         .navigationTitle(popup.url?.host ?? "Website").navigationBarTitleDisplayMode(.inline)
-                        .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { browser.child = nil } } }
+                        .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { browser.child = nil } } }
                 }
             }
         }

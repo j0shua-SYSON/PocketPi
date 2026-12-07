@@ -49,7 +49,7 @@ struct WelcomeSetup: View {
             }
             .sheet(isPresented:$settings) { PiSettingsView(book:book) }
             .sheet(isPresented:$restore) {
-                NavigationStack { BackupSettings().toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { restore = false } } } }
+                NavigationStack { BackupSettings().toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { restore = false } } } }
             }
         }.interactiveDismissDisabled()
     }

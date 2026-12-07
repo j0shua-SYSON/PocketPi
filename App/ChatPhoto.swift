@@ -82,7 +82,7 @@ private struct PhotoPreview:View {
             .navigationTitle("Photo").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if let original { ToolbarItem(placement:.topBarLeading) { ShareLink(item:Image(uiImage:original),preview:SharePreview("Photo",image:Image(uiImage:original))) } }
-                ToolbarItem(placement:.confirmationAction) { SheetClose(action:close) }
+                ToolbarItem(placement:.topBarTrailing) { SheetClose(action:close) }
             }
             .task { original = await Task.detached(priority:.userInitiated) { UIImage(data:data) }.value }
         }

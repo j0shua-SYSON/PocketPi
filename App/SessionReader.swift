@@ -8,6 +8,8 @@ struct SessionReader:View {
     @Environment(\.openURL) private var openURL
     @State private var rows:[Line]?
     @State private var issue:String?
+    /// Pi writes a chat's file after its first reply, so a brand-new chat has nothing to read yet.
+    @State private var notSaved = false
     @State private var expanded = Set<Int>()
     var body:some View {
         NavigationStack {
@@ -22,22 +24,29 @@ struct SessionReader:View {
                             }
                         }.padding().frame(maxWidth:760)
                     }
-                } else if let issue { ContentUnavailableView("Couldn’t open chat",systemImage:"text.bubble",description:Text(issue)) }
+                } else if notSaved {
+                    ContentUnavailableView("Not Saved Yet",systemImage:"clock",
+                                           description:Text("Pi saves a chat after its first reply. Open it again once Pi has answered."))
+                } else if let issue { ContentUnavailableView("Couldn’t Open Chat",systemImage:"text.bubble",description:Text(issue)) }
                 else { DelayedProgress("Opening chat…") }
             }
             .navigationTitle(session.name).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
-            .safeAreaInset(edge:.bottom) {
-                VStack {
+            .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
+            // A system bottom bar spans the width and matches the platform, instead of a box around the words.
+            .toolbar {
+                ToolbarItemGroup(placement:.bottomBar) {
                     if let stopTask {
-                        Text("Pi is working in another chat.").font(.callout)
-                        Button("Stop Task",action:stopTask).buttonStyle(.bordered)
-                    } else { Text("Read-only chat").font(.footnote).foregroundStyle(.secondary) }
-                }.padding(8).background(.bar)
+                        Text("Pi is working in another chat.").font(.footnote).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Stop Task",action:stopTask)
+                    } else {
+                        Label("Read Only",systemImage:"lock").labelStyle(.titleAndIcon).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
             }
         }.task(id:session.id) {
             do {
-                guard let file else { throw PocketError(String(localized:"The saved chat is unavailable.")) }
+                guard let file else { notSaved = true; return }
                 rows = try await Task.detached(priority:.userInitiated) { try SavedTranscript.lines(file) }.value
             } catch { issue = error.localizedDescription }
         }

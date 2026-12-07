@@ -42,10 +42,10 @@ enum CanvasTheme {
         if a < 0.999 { return "rgba(\(byte(r)),\(byte(g)),\(byte(b)),\(String(format: "%.3f", a)))" }
         return String(format: "#%02X%02X%02X", byte(r), byte(g), byte(b))
     }
-    static var accentHex: String { css(UIColor(named: "AccentColor") ?? .systemBlue, dark: false) }
+    static var accentHex: String { css(UIColor.systemBlue, dark: false) }
     static var script: String {
         let tokens: [(String, UIColor)] = [
-            ("accent", UIColor(named: "AccentColor") ?? .systemBlue),
+            ("accent", UIColor.systemBlue),
             ("background", .systemBackground), ("secondary-background", .secondarySystemBackground),
             ("grouped-background", .systemGroupedBackground), ("text", .label), ("secondary-text", .secondaryLabel),
             ("tertiary-text", .tertiaryLabel), ("separator", .separator), ("fill", .tertiarySystemFill),

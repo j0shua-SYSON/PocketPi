@@ -465,7 +465,7 @@ private struct SelectionSheet:View {
             }.padding()
         }
             .navigationTitle("Select Text").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
+            .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
         }
     }
 }
