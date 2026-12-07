@@ -19,7 +19,12 @@ If **Open** stalls in Files, copy the folder in the Files app. In PocketPi, open
 | --- | --- |
 | Work on an existing directory | **Folders → +**. Open a PocketPi workspace folder and tap **Use This Folder**, or choose **Browse Files App…** for another location. Pi works directly in the selected folder. |
 | Change models | Tap the model beside the message field, then choose a provider. Recent choices and provider defaults appear first, followed by featured releases. **More Models** opens the rest of Pi’s catalog. Your choice is remembered across launches. |
-| Attach a photo or file | Tap **+** in the composer. **Attach File** lists your working folder and offers **Browse Files App…** for other locations. Choose a model that supports photos. |
+| Attach a photo or file | Tap **+** in the composer. **Attach File** lists your working folder and offers **Browse Files App…** for other locations. **Sketch** lets you draw with Apple Pencil or a finger, and **Attach and Build in Canvas** asks Pi to turn the drawing into a page. Choose a model that supports photos. |
+| Talk instead of typing | Tap the microphone in an empty composer and speak; your words appear in the draft. Recognition stays on the device when your language supports it. Tap the speaker under a reply to hear it read aloud. |
+| Start a project | **Folders → New Project…** creates a web page, Python, Node or notes project in PocketPi Files, with an `AGENTS.md` that tells Pi what it is, and opens it as the working folder. |
+| Review what Pi changed | When a task edits files, tap **files changed** at the end of the chat to see each file’s line-by-line diff. Revert one file or all of them. Files you changed afterwards are kept. |
+| Use a model on your network | **Manage Providers → Add Provider → Custom endpoints**. **Find on Network** looks for Ollama, LM Studio and CLIProxyAPI on your Wi-Fi and fills in the address. |
+| Export a chat | Touch and hold a chat, or open the chat menu, and choose **Export as Markdown…** for a readable copy or **Export Session File…** for Pi’s raw session. |
 | Search the web | Configure a search service in **Settings → Web Search**, then ask Pi to search or choose **+ → Search the Web** to add a link to your draft. |
 | Use a browser | Open **Browser → Pi’s Page** to see and interact with the page Pi controls. **My Page** and **Private Page** are for your own browsing. |
 | Run a shell command | Open **Terminal** for an interactive Linux shell in the current workspace. Esc, Tab, Ctrl, arrows and shell punctuation sit above the keyboard. Switching tabs keeps the shell and its scrollback. |

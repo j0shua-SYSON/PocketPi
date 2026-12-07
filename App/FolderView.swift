@@ -9,6 +9,7 @@ struct FolderView: View {
     @State private var browsing = false
     @State private var renewing: UUID?
     @State private var removing:MountedFolder?
+    @State private var creatingProject = false
     /// The open folder's files, or nil while it can't be reached (so Browse and Instructions never fall back to another folder).
     private var currentRoot:URL? {
         guard book.unavailableFolder == nil else { return nil }
@@ -36,6 +37,12 @@ struct FolderView: View {
                             }
                         }
                 }
+                Button { creatingProject = true } label: {
+                    Label { Text("New Project…").foregroundStyle(Color.primary) } icon: { Image(systemName:"plus.rectangle.on.folder") }
+                        .frame(minHeight:44).contentShape(Rectangle())
+                }
+                .disabled(!book.canChangeConfiguration || selectionPending != nil)
+                .accessibilityIdentifier("new-project")
             } header: { Text("Working Folder") } footer: {
                 Text("Pi reads and edits files in the folder you choose, and each folder keeps its own chats.")
             }
@@ -67,6 +74,16 @@ struct FolderView: View {
                                 .navigationTitle(url.lastPathComponent).navigationBarTitleDisplayMode(.inline)
                         }
                         .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { browsing = false } } }
+                }
+            }
+        }
+        .sheet(isPresented:$creatingProject) {
+            NewProjectView(root:book.rpc.workspace.documents) { folder in
+                // A project in PocketPi Files becomes the working folder right away.
+                selectionPending = folder.lastPathComponent
+                book.rpc.editFolders { folders in
+                    try folders.add(folder)
+                    DispatchQueue.main.async { selectionPending = nil }
                 }
             }
         }

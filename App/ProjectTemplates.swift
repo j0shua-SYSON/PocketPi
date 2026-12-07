@@ -1,0 +1,153 @@
+import SwiftUI
+
+/// Starter projects created in PocketPi Files, each with an AGENTS.md so Pi knows what it's working on.
+enum ProjectTemplate: String, CaseIterable, Identifiable {
+    case empty, webPage, python, node, notes
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .empty: String(localized:"Empty Project")
+        case .webPage: String(localized:"Web Page")
+        case .python: String(localized:"Python Script")
+        case .node: String(localized:"JavaScript (Node)")
+        case .notes: String(localized:"Notes")
+        }
+    }
+    var detail: String {
+        switch self {
+        case .empty: String(localized:"A folder with instructions for Pi.")
+        case .webPage: String(localized:"HTML, CSS and JavaScript you can preview in the Canvas.")
+        case .python: String(localized:"A Python 3 script with a README.")
+        case .node: String(localized:"A Node.js module with package.json.")
+        case .notes: String(localized:"Markdown notes Pi can organize and summarize.")
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .empty: "folder"
+        case .webPage: "globe"
+        case .python: "chevron.left.forwardslash.chevron.right"
+        case .node: "curlybraces"
+        case .notes: "note.text"
+        }
+    }
+
+    func files(named name: String) -> [String: String] {
+        let instructions = "# " + name + "\n\n"
+        switch self {
+        case .empty:
+            return ["AGENTS.md": instructions + "Describe this project here. Pi reads this file whenever it works in this folder.\n"]
+        case .webPage:
+            return [
+                "AGENTS.md": instructions + "A static web page: index.html, style.css and script.js. Keep it dependency-free and working offline. To preview it, copy or build it into .pocketpi/canvas/index.html so it shows in the Canvas tab.\n",
+                "index.html": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>\(name)</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n  <main>\n    <h1>\(name)</h1>\n    <p>Ask Pi to build something here.</p>\n  </main>\n  <script src=\"script.js\"></script>\n</body>\n</html>\n",
+                "style.css": ":root { color-scheme: light dark; font-family: -apple-system, system-ui, sans-serif; }\nbody { margin: 0; padding: 2rem; line-height: 1.5; }\n",
+                "script.js": "// Your JavaScript goes here.\n"
+            ]
+        case .python:
+            return [
+                "AGENTS.md": instructions + "A Python 3 project. Run it with `python3 main.py`. Prefer the standard library; add dependencies to requirements.txt.\n",
+                "main.py": "def main() -> None:\n    print(\"Hello from \(name)!\")\n\n\nif __name__ == \"__main__\":\n    main()\n",
+                "README.md": "# \(name)\n\nRun with `python3 main.py`.\n"
+            ]
+        case .node:
+            let package = name.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }.reduce(into:"") { $0.append($1) }
+            return [
+                "AGENTS.md": instructions + "A Node.js project using ES modules. Run it with `node index.mjs`. Keep dependencies minimal.\n",
+                "index.mjs": "console.log(\"Hello from \(name)!\");\n",
+                "package.json": "{\n  \"name\": \"\(package.isEmpty ? "project" : package)\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"start\": \"node index.mjs\" }\n}\n"
+            ]
+        case .notes:
+            return [
+                "AGENTS.md": instructions + "A folder of Markdown notes. Keep one topic per file, use clear headings, and update Index.md when notes are added or renamed.\n",
+                "Index.md": "# \(name)\n\n- [Welcome](Welcome.md)\n",
+                "Welcome.md": "# Welcome\n\nAsk Pi to summarize, organize or expand these notes.\n"
+            ]
+        }
+    }
+
+    /// Creates the project in PocketPi Files and returns its folder; the name gets a number if it's taken.
+    func create(named rawName: String, in root: URL) throws -> URL {
+        let name = rawName.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 80, !name.contains("/"), !name.hasPrefix("."), name != "Attachments" else {
+            throw PocketError(String(localized:"Choose a name without slashes that doesn’t start with a dot."))
+        }
+        let manager = FileManager.default
+        var folder = root.appendingPathComponent(name,isDirectory:true)
+        var counter = 2
+        while manager.fileExists(atPath:folder.path) {
+            folder = root.appendingPathComponent(name + " " + String(counter),isDirectory:true); counter += 1
+        }
+        try manager.createDirectory(at:folder,withIntermediateDirectories:false)
+        do {
+            for (path,contents) in files(named:folder.lastPathComponent) {
+                let file = folder.appendingPathComponent(path)
+                try manager.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+                try Data(contents.utf8).write(to:file,options:.atomic)
+            }
+        } catch {
+            try? manager.removeItem(at:folder)
+            throw error
+        }
+        return folder
+    }
+}
+
+struct NewProjectView: View {
+    let root: URL
+    let created: (URL) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var template = ProjectTemplate.empty
+    @State private var issue: String?
+    @State private var working = false
+    @FocusState private var naming: Bool
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Project Name",text:$name).focused($naming).submitLabel(.done)
+                        .textInputAutocapitalization(.words).autocorrectionDisabled().onSubmit(create)
+                } footer: { Text("Created in PocketPi Files and opened as the working folder.") }
+                Section("Template") {
+                    ForEach(ProjectTemplate.allCases) { item in
+                        Button { template = item } label: {
+                            HStack(spacing:PocketSpacing.control) {
+                                Image(systemName:item.symbol).font(.title3).foregroundStyle(.tint).frame(width:28)
+                                VStack(alignment:.leading,spacing:2) {
+                                    Text(verbatim:item.title).foregroundStyle(Color.primary)
+                                    Text(verbatim:item.detail).font(.caption).foregroundStyle(Color.secondary)
+                                }
+                                Spacer(minLength:0)
+                                if template == item { Image(systemName:"checkmark").fontWeight(.semibold).foregroundStyle(.tint) }
+                            }.frame(minHeight:44).contentShape(Rectangle())
+                        }
+                        .accessibilityAddTraits(template == item ? .isSelected : [])
+                    }
+                }
+                if let issue { Section { IssueLabel(issue) } }
+            }
+            .navigationTitle("New Project").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("Create",action:create).disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || working)
+                }
+            }
+            .onAppear { naming = true }
+        }
+    }
+    private func create() {
+        guard !working else { return }
+        working = true; issue = nil
+        let chosen = template, title = name, base = root
+        Task {
+            defer { working = false }
+            do {
+                let folder = try await Task.detached(priority:.userInitiated) { try chosen.create(named:title,in:base) }.value
+                created(folder)
+                dismiss()
+            } catch { issue = error.localizedDescription }
+        }
+    }
+}

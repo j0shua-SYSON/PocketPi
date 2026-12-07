@@ -76,6 +76,51 @@ struct FileChangeSet: Decodable, Identifiable {
     }
 }
 
+/// A unified line diff in file order, with a few lines of context around each change.
+struct LineDiff {
+    enum Kind { case context, added, removed, gap }
+    struct Row:Identifiable {
+        let id:Int
+        let kind:Kind
+        let text:String
+        let old:Int?
+        let new:Int?
+    }
+    let rows:[Row]
+    let added:Int
+    let removed:Int
+    static func make(old:[String],new:[String],context:Int = 3) -> LineDiff {
+        var removedOld = Set<Int>(), insertedNew = Set<Int>()
+        for change in new.difference(from:old) {
+            switch change {
+            case let .remove(offset,_,_): removedOld.insert(offset)
+            case let .insert(offset,_,_): insertedNew.insert(offset)
+            }
+        }
+        // Walk both files together so each removal sits just before the lines that replaced it.
+        var all:[(Kind,String,Int?,Int?)] = []
+        var i = 0, j = 0
+        while i < old.count || j < new.count {
+            if i < old.count, removedOld.contains(i) || j >= new.count { all.append((.removed,old[i],i+1,nil)); i += 1 }
+            else if j < new.count, insertedNew.contains(j) || i >= old.count { all.append((.added,new[j],nil,j+1)); j += 1 }
+            else { all.append((.context,new[j],i+1,j+1)); i += 1; j += 1 }
+        }
+        var keep = Set<Int>()
+        for index in all.indices where all[index].0 != .context {
+            for near in max(0,index-context)...min(all.count-1,index+context) { keep.insert(near) }
+        }
+        var rows:[Row] = [], last = -1
+        for index in all.indices where keep.contains(index) {
+            if index > last + 1 { rows.append(Row(id:rows.count,kind:.gap,text:"",old:nil,new:nil)) }
+            let entry = all[index]
+            rows.append(Row(id:rows.count,kind:entry.0,text:entry.1,old:entry.2,new:entry.3))
+            last = index
+        }
+        if last >= 0 && last < all.count - 1 { rows.append(Row(id:rows.count,kind:.gap,text:"",old:nil,new:nil)) }
+        return LineDiff(rows:rows,added:insertedNew.count,removed:removedOld.count)
+    }
+}
+
 struct TurnChangesView:View {
     let report:FileChangeSet
     let folders:[MountedFolder]
@@ -83,20 +128,48 @@ struct TurnChangesView:View {
     @State private var restored:Set<String> = []
     @State private var issue:String?
     @State private var working = false
+    private func symbol(_ file:FileChangeSet.Change) -> String {
+        restored.contains(file.path) ? "arrow.uturn.backward.circle.fill" : file.before == nil ? "plus.circle.fill" : file.after == nil ? "minus.circle.fill" : "pencil.circle.fill"
+    }
+    private func tint(_ file:FileChangeSet.Change) -> Color {
+        restored.contains(file.path) ? .secondary : file.before == nil ? .green : file.after == nil ? .red : .orange
+    }
+    private func status(_ file:FileChangeSet.Change) -> String {
+        restored.contains(file.path) ? String(localized:"Reverted") : file.before == nil ? String(localized:"Added") : file.after == nil ? String(localized:"Deleted") : String(localized:"Modified")
+    }
     var body:some View {
         List {
-            if let issue { IssueLabel(issue) }
-            ForEach(report.files) { file in
-                DisclosureGroup {
-                    ChangePreview(file:file,folders:folders)
-                    Button("Revert File",role:.destructive) { requested = [file] }.disabled(working || restored.contains(file.path))
-                } label: {
-                    Label((file.path as NSString).lastPathComponent,systemImage:restored.contains(file.path) ? "checkmark" : file.before == nil ? "plus" : file.after == nil ? "minus" : "pencil")
+            if let issue { Section { IssueLabel(issue) } }
+            Section {
+                ForEach(report.files) { file in
+                    DisclosureGroup {
+                        ChangePreview(file:file)
+                        Button("Revert This File",systemImage:"arrow.uturn.backward",role:.destructive) { requested = [file] }
+                            .disabled(working || restored.contains(file.path))
+                    } label: {
+                        Label {
+                            VStack(alignment:.leading,spacing:2) {
+                                Text(verbatim:(file.path as NSString).lastPathComponent).foregroundStyle(Color.primary)
+                                Text(verbatim:status(file) + " · " + (file.path as NSString).deletingLastPathComponent)
+                                    .font(.caption).foregroundStyle(Color.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                        } icon: { Image(systemName:symbol(file)).foregroundStyle(tint(file)) }
+                    }
+                    .swipeActions(edge:.trailing) {
+                        if !restored.contains(file.path) { Button("Revert",systemImage:"arrow.uturn.backward") { requested = [file] }.tint(.red) }
+                    }
                 }
+            } header: {
+                if let date = report.recordedAt { Text("From \(date.formatted(date:.abbreviated,time:.shortened))") }
+            } footer: {
+                Text("Reverting restores each file to how it was before this task. Files you changed afterwards are kept.")
             }
-            Button("Revert All Changes",role:.destructive) { requested = report.files.filter { !restored.contains($0.path) } }.disabled(working || restored.count == report.files.count)
+            Section {
+                Button("Revert All Changes",systemImage:"arrow.uturn.backward.circle",role:.destructive) { requested = report.files.filter { !restored.contains($0.path) } }
+                    .disabled(working || restored.count == report.files.count)
+            }
         }
-        .navigationTitle("Files Changed")
+        .navigationTitle("Files Changed").navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Restore files to their contents before this task?",isPresented:Binding(get:{ !requested.isEmpty },set:{ if !$0 { requested = [] } }),titleVisibility:.visible,presenting:requested) { items in
             Button("Revert",role:.destructive) {
                 working = true; issue = nil
@@ -113,25 +186,81 @@ struct TurnChangesView:View {
 }
 private struct ChangePreview: View {
     let file:FileChangeSet.Change
-    let folders:[MountedFolder]
-    @State private var preview = "Loading changes…"
+    @State private var diff:LineDiff?
+    @State private var note:String?
+    @State private var loaded = false
+    private static let rowLimit = 600
     var body:some View {
-        Text(verbatim:preview).font(.caption.monospaced()).textSelection(.enabled)
-            .task(id:file.path) {
-                preview = await Task.detached {
-                    func lines(_ url:URL?) -> [String]? {
-                        guard let url else { return [] }
-                        guard let handle = try? FileHandle(forReadingFrom:url) else { return nil }
-                        defer { try? handle.close() }
-                        guard let data = try? handle.read(upToCount:32000), let text = String(data:data,encoding:.utf8) else { return nil }
-                        return Array(text.components(separatedBy:"\n").prefix(400))
+        Group {
+            if let diff {
+                VStack(alignment:.leading,spacing:6) {
+                    HStack(spacing:PocketSpacing.small) {
+                        Text(verbatim:"+\(diff.added)").foregroundStyle(.green)
+                        Text(verbatim:"−\(diff.removed)").foregroundStyle(.red)
+                    }.font(.caption.monospacedDigit().weight(.semibold))
+                     .accessibilityElement(children:.ignore)
+                     .accessibilityLabel(String(localized:"\(diff.added) lines added, \(diff.removed) removed"))
+                    VStack(alignment:.leading,spacing:0) {
+                        ForEach(diff.rows.prefix(Self.rowLimit)) { DiffRow(row:$0) }
                     }
-                    let original = file.before.flatMap { try? FileChangeSet.blob($0) }
-                    guard let old = lines(original), let new = lines(file.after.flatMap { try? FileChangeSet.blob($0) }) else { return "Binary file changed." }
-                    return new.difference(from:old).prefix(150).map { change in
-                        switch change { case let .insert(_,line,_): return "+ " + line; case let .remove(_,line,_): return "− " + line }
-                    }.joined(separator:"\n")
-                }.value
+                    .clipShape(RoundedRectangle(cornerRadius:PocketCorner.thumbnail,style:.continuous))
+                    .background(PocketFill.inset,in:RoundedRectangle(cornerRadius:PocketCorner.thumbnail,style:.continuous))
+                    if diff.rows.count > Self.rowLimit { Text("Showing the first \(Self.rowLimit) lines of this change.").font(.caption).foregroundStyle(.secondary) }
+                    if let note { Text(verbatim:note).font(.caption).foregroundStyle(.secondary) }
+                }
+            } else if let note {
+                Text(verbatim:note).font(.caption).foregroundStyle(.secondary)
+            } else if !loaded {
+                ProgressView().frame(maxWidth:.infinity)
             }
+        }
+        .task(id:file.path) {
+            let item = file
+            let result = await Task.detached(priority:.userInitiated) { () -> (LineDiff?,String?) in
+                func lines(_ url:URL?) -> ([String],Bool)? {
+                    guard let url else { return ([],false) }
+                    guard let handle = try? FileHandle(forReadingFrom:url) else { return nil }
+                    defer { try? handle.close() }
+                    guard let data = try? handle.read(upToCount:262144), let text = String(data:data,encoding:.utf8) else { return nil }
+                    let all = text.components(separatedBy:"\n")
+                    return (Array(all.prefix(3000)),all.count > 3000 || data.count >= 262144)
+                }
+                guard let old = lines(item.before.flatMap { try? FileChangeSet.blob($0) }),
+                      let new = lines(item.after.flatMap { try? FileChangeSet.blob($0) }) else {
+                    return (nil,String(localized:"This is a binary file, so there’s no line-by-line view."))
+                }
+                let diff = LineDiff.make(old:old.0,new:new.0)
+                if diff.rows.isEmpty { return (nil,String(localized:"No text changes.")) }
+                return (diff,old.1 || new.1 ? String(localized:"Only the start of this large file is compared.") : nil)
+            }.value
+            diff = result.0; note = result.1; loaded = true
+        }
     }
+}
+
+private struct DiffRow: View {
+    let row:LineDiff.Row
+    @ScaledMetric(relativeTo:.caption) private var numberWidth:CGFloat = 30
+    var body:some View {
+        if row.kind == .gap {
+            Text(verbatim:"⋯").font(.caption.monospaced()).foregroundStyle(.secondary)
+                .frame(maxWidth:.infinity,minHeight:18).accessibilityLabel("Unchanged lines")
+        } else {
+            HStack(alignment:.firstTextBaseline,spacing:6) {
+                Text(verbatim:row.old.map { String($0) } ?? "").frame(width:numberWidth,alignment:.trailing).foregroundStyle(.tertiary)
+                Text(verbatim:row.new.map { String($0) } ?? "").frame(width:numberWidth,alignment:.trailing).foregroundStyle(.tertiary)
+                Text(verbatim:row.kind == .added ? "+" : row.kind == .removed ? "−" : " ").foregroundStyle(marker)
+                Text(verbatim:row.text.isEmpty ? " " : row.text).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+            }
+            .font(.caption.monospaced())
+            .padding(.horizontal,6).padding(.vertical,1)
+            .background(background)
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel(row.kind == .added ? String(localized:"Added line \(row.new ?? 0): \(row.text)")
+                                : row.kind == .removed ? String(localized:"Removed line \(row.old ?? 0): \(row.text)")
+                                : String(localized:"Line \(row.new ?? 0): \(row.text)"))
+        }
+    }
+    private var marker:Color { row.kind == .added ? .green : row.kind == .removed ? .red : .secondary }
+    private var background:Color { row.kind == .added ? Color.green.opacity(0.14) : row.kind == .removed ? Color.red.opacity(0.14) : .clear }
 }

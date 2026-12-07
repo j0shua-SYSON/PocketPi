@@ -219,7 +219,10 @@ struct SessionSidebar: View {
         .contextMenu {
             Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
             Button("Rename…",systemImage:"pencil") { renameTarget = session; proposedName = session.name; renaming = true }
-            if let file = book.sessionFile(session.id) { ShareLink(item:file) { Label("Export…",systemImage:"square.and.arrow.up") } }
+            if let file = book.sessionFile(session.id) {
+                ShareLink(item:ChatExport(title:session.name,file:file),preview:SharePreview(session.name)) { Label("Export as Markdown…",systemImage:"doc.richtext") }
+                ShareLink(item:file) { Label("Export Session File…",systemImage:"square.and.arrow.up") }
+            }
             Divider()
             Button("Delete…",systemImage:"trash",role:.destructive) { removing = session }
         }

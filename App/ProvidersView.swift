@@ -375,7 +375,7 @@ private struct AddProviderView: View {
     @Binding var path:[ProviderRoute]
     @State private var query = ""
     private let common = ["anthropic","openai","google","openrouter","deepseek"]
-    private let endpoints = [("compatible","OpenAI-compatible endpoint"),("ollama","Ollama"),("lm-studio","LM Studio")]
+    private let endpoints = [("compatible","OpenAI-compatible endpoint"),("ollama","Ollama"),("lm-studio","LM Studio"),("cliproxyapi","CLIProxyAPI")]
     var body: some View {
         List {
             let choices = book.providers.presets.filter { matches($0.name) || matches($0.id) || ($0.oauth.map(matches) ?? false) || ($0.families ?? []).contains(where:matches) || $0.fields.contains { matches($0.label) } }
@@ -447,7 +447,7 @@ private struct ProviderEditor: View {
         self.book = book; self.preset = preset; self.existing = existing; self.saved = saved; self.endpoint = endpoint
         let id = preset?.id ?? endpoint ?? ""
         let initial = EndpointDraft(id:!existing && endpoint == "compatible" ? "" : id,baseURL:"",api:"openai-completions",models:"",
-            name:endpoint == "ollama" ? "Ollama" : endpoint == "lm-studio" ? "LM Studio" : "")
+            name:endpoint == "ollama" ? "Ollama" : endpoint == "lm-studio" ? "LM Studio" : endpoint == "cliproxyapi" ? "CLIProxyAPI" : "")
         _original = State(initialValue:initial); _draft = State(initialValue:initial)
     }
     private func load() {
@@ -621,7 +621,16 @@ private struct ProviderEditor: View {
                         if reveal { TextField("New API key",text:binding("key")) } else { SecureField("New API key",text:binding("key")).focused($focused,equals:"endpoint-key").submitLabel(.done).onSubmit { focused = nil }.accessibilityIdentifier("endpoint-key") }
                     }
                     HStack { Toggle("Show API key",isOn:$reveal); PasteButton(payloadType:String.self) { if let key = $0.first { values["key"] = key } }.labelStyle(.iconOnly).accessibilityLabel("Paste API Key") }
-                } header: { Text("Endpoint") } footer: { Text(draft.id == "ollama" ? "Use your server’s address, for example http://192.168.1.10:11434/v1." : draft.id == "lm-studio" ? "Use your server’s address, for example http://192.168.1.10:1234/v1." : "Enter the base URL used by your model server.") }
+                } header: { Text("Endpoint") } footer: { Text(draft.id == "ollama" ? "Use your server’s address, for example http://192.168.1.10:11434/v1." : draft.id == "lm-studio" ? "Use your server’s address, for example http://192.168.1.10:1234/v1." : draft.id == "cliproxyapi" ? "Use your server’s address, for example http://192.168.1.10:8317/v1, and one of the api-keys from its config.yaml." : "Enter the base URL used by your model server.") }
+                Section {
+                    LocalServerFinder { server in
+                        draft.baseURL = server.baseURL
+                        if draft.name.isEmpty { draft.name = server.kind }
+                        draft.api = "openai-completions"
+                        // CLIProxyAPI lists its models only with one of its keys.
+                        if server.models == nil && !reveal { focused = "endpoint-key" }
+                    }
+                } footer: { Text("Looks for Ollama, LM Studio and CLIProxyAPI on the same Wi-Fi network.") }
                 Section("Model IDs") {
                     TextEditor(text:$draft.models).frame(minHeight:60).accessibilityLabel("Model IDs separated by spaces, commas or new lines")
                     ForEach(discovered,id:\.self) { id in

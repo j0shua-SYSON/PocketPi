@@ -53,7 +53,8 @@ targets:
         NSLocationWhenInUseUsageDescription: "Websites you visit in PocketPi can ask to use your location."
         NSLocalNetworkUsageDescription: "PocketPi connects to websites and model servers you choose on your local network."
         NSCameraUsageDescription: "Take photos and scan pages to attach to a chat. Websites can also ask to use your camera."
-        NSMicrophoneUsageDescription: "Websites you use in PocketPi can ask to record audio or join a call."
+        NSMicrophoneUsageDescription: "Dictate messages to Pi. Websites you use in PocketPi can also ask to record audio or join a call."
+        NSSpeechRecognitionUsageDescription: "PocketPi turns what you say into text for your message to Pi. Recognition stays on this device when it's supported."
         NSPhotoLibraryAddUsageDescription: "PocketPi saves images from websites to Photos when you choose Save Image."
         NSPhotoLibraryUsageDescription: "PocketPi uses the photos you choose to attach or upload to a website."
         UIApplicationSceneManifest:

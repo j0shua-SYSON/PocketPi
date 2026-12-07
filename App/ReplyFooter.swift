@@ -38,6 +38,12 @@ struct ReplyFooter:View {
             ShareLink(item:SharedReply(reply:reply),preview:SharePreview("Pi Reply")) {
                 Image(systemName:"square.and.arrow.up").pocketIconTarget()
             }.buttonStyle(PocketPress()).accessibilityLabel("Share reply")
+            let reading = ReadAloud.shared.speaking == reply.text
+            Button {
+                ReadAloud.shared.toggle(reply.text,text:ReplyMarkdown.render(reply.text,traits:UITraitCollection.current).string)
+            } label: {
+                Image(systemName:reading ? "stop.circle" : "speaker.wave.2").contentTransition(.symbolEffect(.replace)).pocketIconTarget()
+            }.buttonStyle(PocketPress()).accessibilityLabel(reading ? "Stop Reading" : "Read Aloud")
             if let regenerate {
                 // Pi retries by branching into a new chat, so the glyph and label say so.
                 Button(action:regenerate) { Image(systemName:"arrow.triangle.branch").pocketIconTarget() }

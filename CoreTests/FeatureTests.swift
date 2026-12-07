@@ -1,0 +1,68 @@
+import XCTest
+@testable import PocketPi
+
+/// Pure logic behind the change review, chat export and new-project features.
+final class FeatureTests: XCTestCase {
+    func testLineDiffKeepsFileOrderAndContext() {
+        let old = (1...12).map { "line \($0)" }
+        var new = old
+        new[5] = "changed 6"
+        new.insert("added", at:9)
+        let diff = LineDiff.make(old:old,new:new,context:1)
+        XCTAssertEqual(diff.added, 2)
+        XCTAssertEqual(diff.removed, 1)
+        let kinds = diff.rows.map(\.kind)
+        // A gap, then the replaced line with one line of context each side, then the insertion.
+        XCTAssertEqual(kinds.first, .gap)
+        let removed = diff.rows.firstIndex { $0.kind == .removed }!
+        XCTAssertEqual(diff.rows[removed].text, "line 6")
+        XCTAssertEqual(diff.rows[removed].old, 6)
+        XCTAssertEqual(diff.rows[removed + 1].kind, .added)
+        XCTAssertEqual(diff.rows[removed + 1].text, "changed 6")
+        XCTAssertEqual(diff.rows[removed + 1].new, 6)
+        XCTAssertEqual(diff.rows.last?.kind, .gap)
+        XCTAssertEqual(diff.rows.filter { $0.kind == .added }.map(\.text), ["changed 6","added"])
+    }
+
+    func testLineDiffOfIdenticalFilesIsEmptyAndNewFilesAreAllAdded() {
+        XCTAssertTrue(LineDiff.make(old:["a","b"],new:["a","b"]).rows.isEmpty)
+        let created = LineDiff.make(old:[],new:["a","b"])
+        XCTAssertEqual(created.rows.map(\.kind), [.added,.added])
+        XCTAssertEqual(created.rows.map(\.new), [1,2])
+    }
+
+    func testMarkdownExportReadsLikeAConversation() {
+        let lines = [
+            Line(id:0,kind:.user,text:"Fix the build",files:["/workspace/build.log"]),
+            Line(id:1,kind:.activity,text:"",steps:[ToolCall(id:nil,name:"bash",arguments:["command":"make `all`"])]),
+            Line(id:2,kind:.assistant,text:"Done. The **build** passes."),
+            Line(id:3,kind:.failure,text:"Network lost\nTry again")
+        ]
+        let markdown = ChatExport.markdown(title:"Build fix",lines:lines)
+        XCTAssertTrue(markdown.hasPrefix("# Build fix\n\n**You**\n\nFix the build"))
+        XCTAssertTrue(markdown.contains("📎 /workspace/build.log"))
+        XCTAssertTrue(markdown.contains("- Shell command: `make 'all'`"))
+        XCTAssertTrue(markdown.contains("**Pi**\n\nDone. The **build** passes."))
+        XCTAssertTrue(markdown.contains("> ⚠️ Network lost\n> Try again"))
+        XCTAssertEqual(ChatExport.filename("a/b: c?"), "a b  c")
+        XCTAssertEqual(ChatExport.filename("  "), "Chat")
+    }
+
+    func testProjectTemplatesCreateFilesAndAvoidNameClashes() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("templates-" + UUID().uuidString, isDirectory:true)
+        try FileManager.default.createDirectory(at:root, withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let first = try ProjectTemplate.webPage.create(named:"My Site", in:root)
+        XCTAssertEqual(first.lastPathComponent, "My Site")
+        for file in ["AGENTS.md","index.html","style.css","script.js"] {
+            XCTAssertTrue(FileManager.default.fileExists(atPath:first.appendingPathComponent(file).path), file)
+        }
+        let second = try ProjectTemplate.node.create(named:"My Site", in:root)
+        XCTAssertEqual(second.lastPathComponent, "My Site 2")
+        let package = try String(contentsOf:second.appendingPathComponent("package.json"), encoding:.utf8)
+        XCTAssertTrue(package.contains("\"name\": \"my-site-2\""))
+        for bad in ["", "a/b", ".hidden", "Attachments"] {
+            XCTAssertThrowsError(try ProjectTemplate.empty.create(named:bad, in:root), bad)
+        }
+    }
+}

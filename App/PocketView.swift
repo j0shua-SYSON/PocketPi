@@ -63,7 +63,7 @@ enum Destination: String, CaseIterable {
 private struct ConversationView: View {
     private struct PhotoRequest:Identifiable {
         let id:UUID
-        enum Source { case library, camera, scanner }
+        enum Source { case library, camera, scanner, sketch }
         let source: Source
     }
     @Bindable var book:Notebook
@@ -160,6 +160,8 @@ private struct ConversationView: View {
     @ScaledMetric(relativeTo: .body) private var controlSize: CGFloat = 36
     @State private var writing = false
     @State private var focusNextComposer = false
+    @State private var dictation = Dictation()
+    @State private var dictationBase = ""
     @FocusState private var findFocused:Bool
     @State private var completion = ComposerCompletion()
     @State private var composerFocus = ComposerFocus()
@@ -201,6 +203,7 @@ private struct ConversationView: View {
     private var canSend: Bool { blockingReason == nil && destination == .chat && hasContent }
     private func sendDraft(mode: String? = nil) {
         guard canSend, let model = book.model else { return }
+        if dictation.isActive { dictation.stop() }
         let origin = book.composerID
         let original = drafts[origin]
         var message = original
@@ -277,6 +280,12 @@ private struct ConversationView: View {
             case .library: PhotoPicker(picked: receive).ignoresSafeArea()
             case .camera: CameraInput(picked: receive).ignoresSafeArea()
             case .scanner: DocumentScanner(picked: receive) { error in attachmentIssue[request.id] = error.localizedDescription; photoRequest = nil }.ignoresSafeArea()
+            case .sketch:
+                SketchPad(picked: receive) {
+                    if drafts[request.id].text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                        drafts[request.id].text = String(localized:"Build this sketch as a working page in the Canvas.")
+                    }
+                }
             }
         }
         .workspacePicker(isPresented:$showFile,kind:.attachment,root:book.folders.first { $0.id == book.currentFolder }?.resolvedURL ?? book.rpc.workspace.documents, onDismiss: restoreFocus) { document in
@@ -958,7 +967,10 @@ private struct ConversationView: View {
                     Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
                     Button("Rename…",systemImage:"pencil") { proposedTitle = session.name; renameChat = true }
                     Button("Duplicate",systemImage:"plus.square.on.square") { book.send("clone") }.disabled(!book.canStartSession)
-                    if let url = book.sessionFile(session.id) { ShareLink(item:url) { Label("Export…",systemImage:"square.and.arrow.up") } }
+                    if let url = book.sessionFile(session.id) {
+                        ShareLink(item:ChatExport(title:session.name,file:url),preview:SharePreview(session.name)) { Label("Export as Markdown…",systemImage:"doc.richtext") }
+                        ShareLink(item:url) { Label("Export Session File…",systemImage:"square.and.arrow.up") }
+                    }
                 }
                 Button("Chat Info",systemImage:"info.circle") { book.send("get_session_stats"); showChatInfo = true }.disabled(!book.ready)
             }
@@ -1125,6 +1137,7 @@ private struct ConversationView: View {
                 if VNDocumentCameraViewController.isSupported {
                     Button("Scan Document", systemImage: "doc.viewfinder") { pickImage(.scanner) }
                 }
+                Button("Sketch",systemImage:"scribble.variable") { pickImage(.sketch) }
                 Button("Attach File",systemImage:"paperclip") { rememberFocus(); fileDestination = book.composerID; showFile = true }
             }
             Section {
@@ -1177,6 +1190,24 @@ private struct ConversationView: View {
                 .accessibilityInputLabels(["Send","Send message"])
                 .keyboardShortcut(.return,modifiers:.command).disabled(!canSend)
         }
+    }
+    /// Dictation: the words stream into the draft after whatever was already typed.
+    private var micButton:some View {
+        Button {
+            if dictation.isActive { dictation.stop() }
+            else { dictationBase = draft; dictation.toggle() }
+        } label: {
+            Image(systemName:dictation.isActive ? "waveform" : "mic")
+                .font(.body.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                .foregroundStyle(dictation.isActive ? Color.white : Color.primary)
+                .symbolEffect(.variableColor.iterative,isActive:dictation.phase == .listening && !reduceMotion)
+                .frame(width:circleSize,height:circleSize)
+                .background(dictation.isActive ? Color.red : controlSurface,in:Circle())
+                .frame(minWidth:44,minHeight:44).contentShape(Circle())
+        }.buttonStyle(PocketPress())
+         .accessibilityLabel(dictation.isActive ? "Stop Dictation" : "Dictate")
+         .accessibilityInputLabels(["Dictate","Microphone"])
+         .accessibilityIdentifier("dictate")
     }
     private var stopButton:some View {
         Button { book.stop() } label: {
@@ -1234,9 +1265,13 @@ private struct ConversationView: View {
                 addMenu
                 if !typeSize.isAccessibilitySize { modelChip }
                 Spacer(minLength:0)
+                // The mic stands in for Send until there's something to send, as in Messages.
+                if dictation.isActive || (!hasContent && !book.busy) { micButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
                 if book.busy { stopButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
-                if !book.busy || hasContent { sendButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
+                if hasContent { sendButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
             }
+            .animation(.pocketLayout(reduceMotion),value:hasContent)
+            .animation(.pocketLayout(reduceMotion),value:dictation.isActive)
             // A downward swipe on the controls puts the keyboard away; the text view handles its own area.
             .dismissKeyboardOnDownwardSwipe(while:writing) { writing = false }
         }.padding(.horizontal,PocketSpacing.control).padding(.vertical,PocketSpacing.small)
@@ -1244,6 +1279,13 @@ private struct ConversationView: View {
         .overlay { composerOutline }
         .contentShape(RoundedRectangle(cornerRadius:PocketCorner.panel,style:.continuous))
         .task(id:completionToken?.value) { await updateFileSuggestions() }
+        .onChange(of:dictation.transcript) { _,heard in
+            guard !heard.isEmpty else { return }
+            draft = dictationBase.isEmpty ? heard : dictationBase + (dictationBase.hasSuffix(" ") || dictationBase.hasSuffix("\n") ? "" : " ") + heard
+        }
+        .onChange(of:dictation.problem) { _,problem in if let problem { attachmentIssue[book.composerID] = problem } }
+        .onChange(of:book.composerID) { if dictation.isActive { dictation.stop() } }
+        .sensoryFeedback(.impact(weight:.light),trigger:dictation.isActive)
         .sensoryFeedback(.impact, trigger: book.stopping) { _,new in new }
         .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.bottom,8)
         .animation(.pocketLayout(reduceMotion),value:attachments.count)

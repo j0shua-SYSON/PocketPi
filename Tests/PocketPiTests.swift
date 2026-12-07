@@ -32,7 +32,9 @@ final class PocketPiTests: XCTestCase {
             start.tap()
             let editor = app.textViews["composer"].firstMatch
             let empty = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-                start.isEnabled && editor.exists && (editor.value as? String ?? "").isEmpty && !app.buttons["Send message"].isEnabled
+                // An empty draft shows Dictate in place of Send.
+                let send = app.buttons["Send message"].firstMatch
+                return start.isEnabled && editor.exists && (editor.value as? String ?? "").isEmpty && !(send.exists && send.isEnabled)
             },object:nil)
             XCTAssertEqual(XCTWaiter.wait(for:[empty],timeout:30),.completed,app.debugDescription)
         }
@@ -570,7 +572,9 @@ final class PocketPiTests: XCTestCase {
         confirmation.buttons["Continue"].tap()
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:newChat)],timeout:30),.completed)
         XCTAssertFalse((composer.value as? String ?? "").contains(original))
-        XCTAssertFalse(app.buttons["Send message"].isEnabled)
+        let send = app.buttons["Send message"].firstMatch
+        XCTAssertFalse(send.exists && send.isEnabled)
+        XCTAssertTrue(app.buttons["dictate"].exists)
     }
 
     private func pickPhoto(in app:XCUIApplication) {
