@@ -161,6 +161,9 @@ private struct ConversationView: View {
     @ScaledMetric(relativeTo: .body) private var controlSize: CGFloat = 36
     @State private var writing = false
     @State private var focusNextComposer = false
+    @State private var showPalette = false
+    /// What the palette chose, run once it has closed so the action can present its own sheet.
+    @State private var paletteAction:(() -> Void)?
     @State private var dictation = Dictation()
     @State private var dictationBase = ""
     @FocusState private var findFocused:Bool
@@ -270,6 +273,9 @@ private struct ConversationView: View {
             ProviderManagement(book:book) { _ in showProviders = false }
         }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
+        .sheet(isPresented:$showPalette,onDismiss:{ let action = paletteAction; paletteAction = nil; action?() }) {
+            CommandPalette(entries:paletteEntries) { entry in paletteAction = entry.run }
+        }
         .sheet(isPresented:$searchSetup) { NavigationStack { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty).toolbar { if !searchSettingsDirty { ToolbarItem(placement:.confirmationAction) { SheetClose { searchSetup = false } } } } } }
         .sheet(isPresented:$showPackages) { NavigationStack { PackageGallery(book:book,close:{ showPackages = false }) } }
         .sheet(item:$photoRequest, onDismiss: restoreFocus) { request in
@@ -395,7 +401,89 @@ private struct ConversationView: View {
             compactChatOpen = true
             column = .detail
             writing = true
-        },stop:stop,tab:{ (tab:Destination) in destination = tab; column = .detail })
+        },stop:stop,tab:{ (tab:Destination) in destination = tab; column = .detail },palette:{ showPalette = true })
+    }
+
+    // MARK: Command palette
+
+    private func openChat(_ session:SavedSession) {
+        destination = .chat
+        column = .detail
+        compactChatOpen = true
+        if !session.id.isEmpty && session.id != (book.openingSession?.id ?? book.sessionPath) {
+            writing = false
+            book.openSession(session)
+        }
+    }
+    private func selectFolder(_ id:UUID?) {
+        guard book.canChangeConfiguration else {
+            book.noticeText = String(localized:"You can change folders when Pi finishes this task.")
+            return
+        }
+        if let id, book.folders.first(where:{ $0.id == id })?.needsAccess == true { destination = .folders; column = .detail; return }
+        book.rpc.editFolders { try $0.select(id) }
+    }
+    private var paletteEntries:[PaletteEntry] {
+        var items:[PaletteEntry] = []
+        if book.canOpenNewChat {
+            items.append(PaletteEntry(id:"new-chat",kind:.action,title:String(localized:"New Chat"),symbol:"square.and.pencil",keywords:"start conversation") { newChat() })
+        }
+        if book.busy {
+            items.append(PaletteEntry(id:"stop",kind:.action,title:String(localized:"Stop Task"),symbol:"stop.circle",keywords:"cancel halt") { book.stop() })
+        }
+        items.append(PaletteEntry(id:"write",kind:.action,title:String(localized:"Write a Message"),symbol:"text.cursor",keywords:"composer type ask focus") {
+            destination = .chat; compactChatOpen = true; column = .detail; writing = true
+        })
+        if let report = book.fileChanges.first, !book.busy {
+            items.append(PaletteEntry(id:"review",kind:.action,title:String(localized:"Review Files Changed"),symbol:"doc.badge.clock",keywords:"diff revert undo") { reviewingChanges = report })
+        }
+        if usesSplitNavigation {
+            items.append(PaletteEntry(id:"canvas-panel",kind:.action,title:showsCanvasPanel ? String(localized:"Hide Canvas Beside Chat") : String(localized:"Show Canvas Beside Chat"),
+                                      symbol:"sidebar.right",keywords:"panel split") {
+                if canvasPanelFits { withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel.toggle() } } else { destination = .canvas; column = .detail }
+            })
+        }
+        items.append(PaletteEntry(id:"models",kind:.action,title:String(localized:"Choose Model"),symbol:"cpu",keywords:"provider") { showModelSheet = true })
+        items.append(PaletteEntry(id:"providers",kind:.action,title:String(localized:"Manage Providers"),symbol:"key",keywords:"api key sign in account") { showProviders = true })
+        items.append(PaletteEntry(id:"packages",kind:.action,title:String(localized:"Packages"),symbol:"shippingbox",keywords:"install extensions skills gallery") { showPackages = true })
+        items.append(PaletteEntry(id:"settings",kind:.action,title:String(localized:"Settings"),symbol:"gearshape",keywords:"preferences options") { showSettings = true })
+        for place in Destination.allCases {
+            items.append(PaletteEntry(id:"place-" + place.rawValue,kind:.place,title:String(localized:place.title),symbol:place.symbol,current:destination == place) {
+                destination = place; column = .detail
+                if place == .chat { compactChatOpen = true }
+            })
+        }
+        for session in book.sessions.prefix(60) {
+            items.append(PaletteEntry(id:"chat-" + session.id,kind:.chat,title:session.name,detail:session.date.formatted(.relative(presentation:.named)),
+                                      symbol:"bubble.left",current:session.id == book.sessionPath) { openChat(session) })
+        }
+        items.append(PaletteEntry(id:"folder-files",kind:.folder,title:String(localized:"PocketPi Files"),detail:String(localized:"On this device"),symbol:"internaldrive",
+                                  current:book.currentFolder == nil) { selectFolder(nil) })
+        for folder in book.folders {
+            items.append(PaletteEntry(id:"folder-" + folder.id.uuidString,kind:.folder,title:folder.name,detail:folder.point,symbol:folder.needsAccess ? "folder.badge.questionmark" : "folder",
+                                      current:book.currentFolder == folder.id) { selectFolder(folder.id) })
+        }
+        for choice in book.models {
+            items.append(PaletteEntry(id:"model-" + choice.id,kind:.model,title:choice.name,detail:book.providers.name(choice.provider),symbol:"cpu",
+                                      keywords:choice.model,current:book.displayedModel?.id == choice.id) {
+                if book.ready && !book.busy { book.select(choice) }
+                else { book.noticeText = String(localized:"You can change models when Pi finishes this task.") }
+            })
+        }
+        for command in book.commands {
+            items.append(PaletteEntry(id:"command-" + command.name,kind:.command,title:"/" + command.name,detail:command.detail,symbol:"command") {
+                destination = .chat; compactChatOpen = true; column = .detail
+                composerFocus.insert("/" + command.name + " ",fallback:draftBinding,prefix:true)
+                writing = true
+            })
+        }
+        for server in GuestPorts.shared.servers {
+            items.append(PaletteEntry(id:"server-" + String(server.port),kind:.server,title:server.title,detail:String(localized:"Open in Browser"),symbol:"network") {
+                do { try book.openSource(server.url); destination = .browser; column = .detail }
+                catch { book.problem = error.localizedDescription }
+            })
+        }
+        return items
     }
 
     private func openSceneURL(_ url:URL) {
@@ -454,6 +542,10 @@ private struct ConversationView: View {
         .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in drafts.releaseCachedDrafts() }
         .onChange(of:scenePhase) { book.background.sceneChanged(scenePhase)
             if scenePhase != .active { drafts.flush(); saveReadingPosition(); book.browser.saveInteraction(); book.personalBrowser.saveInteraction() } else { book.rpc.retryFolders(); receiveShares() } }
+        // Watch for servers in the guest only while PocketPi is on screen.
+        .onChange(of:scenePhase,initial:true) { _,phase in
+            if phase == .active { GuestPorts.shared.start() } else { GuestPorts.shared.stop() }
+        }
         .onReceive(NotificationCenter.default.publisher(for:.webSearchChanged)) { _ in
             webSearchEnabled = AgentControls.load().webSearch
             book.searchServiceChanged()
@@ -593,15 +685,7 @@ private struct ConversationView: View {
         .large
     }
     private var sidebar: some View {
-        SessionSidebar(book:book,destination:Binding(get:{ destination },set:{ destination = $0; column = .detail }),open:{ session in
-            destination = .chat
-            column = .detail
-            compactChatOpen = true
-            if !session.id.isEmpty && session.id != (book.openingSession?.id ?? book.sessionPath) {
-                writing = false
-                book.openSession(session)
-            }
-        },newChat:newChat,settings:{ showSettings = true },showsDestinations:usesSplitNavigation)
+        SessionSidebar(book:book,destination:Binding(get:{ destination },set:{ destination = $0; column = .detail }),open:openChat,newChat:newChat,settings:{ showSettings = true },showsDestinations:usesSplitNavigation)
     }
     @ViewBuilder private var chatContents:some View {
         // A folder that is only reconnecting at launch keeps the cached chat on screen; only a folder that needs
@@ -862,6 +946,13 @@ private struct ConversationView: View {
                     .background(PocketFill.inset,in:Capsule()).frame(minHeight:44).contentShape(Capsule())
             }.buttonStyle(.plain).foregroundStyle(Color.primary).accessibilityHint("Review the files Pi changed")
         }
+        // Servers started in the guest (by Pi or the terminal) open in the Browser tab.
+        if !GuestPorts.shared.servers.isEmpty {
+            GuestServerStrip(servers:GuestPorts.shared.servers) { server in
+                do { try book.openSource(server.url); destination = .browser }
+                catch { book.problem = error.localizedDescription }
+            }
+        }
         // Reasoning comes before the answer it leads to; its own view keeps per-token updates out of every row.
         LiveReasoningRow(book:book,expanded:disclosures.binding("live-reasoning"))
         if streaming {
@@ -984,6 +1075,7 @@ private struct ConversationView: View {
             Section {
                 Button("Change Working Folder",systemImage:"folder") { returnAfterFolderChange = true; destination = .folders }
                 Button("Models",systemImage:"cpu") { showModelSheet = true }
+                Button("Go To…",systemImage:"magnifyingglass") { showPalette = true }.accessibilityIdentifier("command-palette")
                 Button("Packages",systemImage:"shippingbox") { showPackages = true }
                     .accessibilityIdentifier("package-gallery")
                 Button("Settings",systemImage:"gearshape") { showSettings = true }

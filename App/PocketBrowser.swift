@@ -787,6 +787,15 @@ struct BrowserView: View {
                 // No shortcut: Command-period stops Pi's task app-wide; the Reload/Stop button keeps Command-R.
                 if browser.loading { Button("Stop Loading",systemImage:"xmark") { browser.web.stopLoading() } }
             }
+            // Servers running in PocketPi's Linux guest, such as a dev server Pi started.
+            let servers = GuestPorts.shared.servers
+            if !servers.isEmpty {
+                Section("Running on This Device") {
+                    ForEach(servers) { server in
+                        Button { navigate(server.url.absoluteString) } label: { Label { Text(verbatim:server.title) } icon: { Image(systemName:"network") } }
+                    }
+                }
+            }
             if let url = browser.web.url {
                 Section {
                     ShareLink(item:url)

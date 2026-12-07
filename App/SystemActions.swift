@@ -103,6 +103,7 @@ struct SceneActions {
     let focus:() -> Void
     let stop:(() -> Void)?
     let tab:(Destination) -> Void
+    let palette:() -> Void
 }
 private struct PocketSceneKey:FocusedValueKey { typealias Value = SceneActions }
 extension FocusedValues {
@@ -121,6 +122,7 @@ struct PocketCommands:Commands {
             Button("Settings…") { actions?.settings() }.keyboardShortcut(",").disabled(actions == nil)
         }
         CommandMenu("PocketPi") {
+            Button("Go To…") { actions?.palette() }.keyboardShortcut("k").disabled(actions == nil)
             Button("Focus Composer") { actions?.focus() }.keyboardShortcut("i")
             // Command-period, not a bare Escape: a global Escape stole the key from vim in Terminal and from search fields.
             Button("Stop Task") { actions?.stop?() }.keyboardShortcut(".",modifiers:.command).disabled(actions?.stop == nil)
