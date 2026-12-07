@@ -85,6 +85,8 @@ Open **Night Shift** to queue tasks for tonight, optionally repeating every nigh
 
 PocketPi has no account of its own. Your projects, chats and the Linux workstation are stored on your device. Pi sends prompts, attachments and tool results to the model provider you select, and web searches to the search service you configure. Commands Pi runs, such as installing packages, connect to the services they use. Backups go only to the iCloud Drive folder you choose. Pocket Server and the MCP server are off by default, work only on your local Wi-Fi, and require pairing or a token.
 
+iOS keeps an app's saved sign-ins after the app is deleted. To remove everything PocketPi has stored, including provider sign-ins, API keys and secrets, use **Settings → Storage → Erase All PocketPi Data** before deleting the app.
+
 ## Help
 
 - **Open does nothing in the Files picker.** Choose **Copy a Folder from Files…** in Folders to work on a copy instead.

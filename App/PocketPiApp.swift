@@ -5,6 +5,8 @@ import UserNotifications
 struct PocketPiApp: App {
     @UIApplicationDelegateAdaptor(PocketAppDelegate.self) private var delegate
     init() {
+        // Before anything reads settings or files: finish an Erase All PocketPi Data.
+        EraseAll.performIfPending()
         _ = BackgroundActivity.shared
         UNUserNotificationCenter.current().delegate = NotificationRouter.shared
         WorkstationBackups.shared.registerBackgroundDelivery()

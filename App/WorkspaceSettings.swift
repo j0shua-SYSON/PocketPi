@@ -65,6 +65,7 @@ struct StorageSettings:View {
     @State private var issue:String?
     @State private var sizes:[String:Int64] = [:]
     @State private var confirmClear = false
+    @State private var confirmErase = false
     var body:some View {
         List {
             ForEach(sizes.keys.sorted(),id:\.self) { title in
@@ -90,7 +91,15 @@ struct StorageSettings:View {
                     }
                 } message: { Text("You will no longer be able to undo these file changes. Your working files stay in their folders.") }
             Button("Clear Website Data",role:.destructive) { confirmClear = true }
+            Section {
+                Button("Erase All PocketPi Data",role:.destructive) { confirmErase = true }
+            } footer: {
+                Text("Removes your chats, PocketPi Files, the Linux workstation and all settings, plus the provider sign-ins, API keys and secrets that iOS otherwise keeps even after the app is deleted. Folders you opened from other locations and backups in iCloud Drive aren’t touched. PocketPi closes to finish.")
+            }
         }.navigationTitle("Storage").navigationBarTitleDisplayMode(.inline)
+         .confirmationDialog("Erase all PocketPi data?",isPresented:$confirmErase,titleVisibility:.visible) {
+             Button("Erase Everything",role:.destructive) { Task { await EraseAll.begin() } }
+         } message: { Text("This can’t be undone. PocketPi will close, and opens fresh next time.") }
          .task(id:revision) {
              let folders = ["File History":[workspace.state.appendingPathComponent("changes")],"Chats":[workspace.state.appendingPathComponent("sessions")],
                             "Attachments":[workspace.documents.appendingPathComponent("Attachments")],
