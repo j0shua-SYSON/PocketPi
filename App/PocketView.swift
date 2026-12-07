@@ -544,6 +544,9 @@ private struct ConversationView: View {
                 handleSystemAction()
             case "palette":
                 showPalette = true
+            case "shortcut":
+                // A Shortcut Pi ran is returning its output.
+                PhoneTools.shortcutReturned(url)
             default:
                 guard let place = Destination.allCases.first(where:{ $0.rawValue.lowercased() == host }) else { return }
                 destination = place; column = .detail

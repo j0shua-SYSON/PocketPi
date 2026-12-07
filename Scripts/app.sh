@@ -43,6 +43,7 @@ register({registerTool:tool=>tools.set(tool.name,tool), on:(event,fn)=>hooks.set
 assert(tools.get("ios_device").parameters.properties.action.enum.includes("write"));
 assert.match(hooks.get("before_agent_start")({systemPrompt:"Pi"}).systemPrompt, /\.pocketpi\/canvas\/index\.html/);
 assert(tools.get("canvas").parameters.properties.appearance.enum.includes("dark"));
+assert(tools.get("phone").parameters.properties.action.enum.includes("calendar_events"));
 assert.match(hooks.get("before_agent_start")({systemPrompt:"Pi"}).systemPrompt, /\/_pocketpi\/chart\.js/);
 memory({registerFlag(){}, registerCommand:name=>commands.add(name), on(){}});
 assert(commands.has("memory"));

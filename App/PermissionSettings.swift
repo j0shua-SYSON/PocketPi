@@ -35,6 +35,7 @@ struct PermissionSettings: View {
                 policy("Shell Commands",symbol:"terminal",key:\.commands)
                 policy("File Changes",symbol:"doc.badge.gearshape",key:\.fileChanges)
                 policy("Browser Clicks and Form Input",symbol:"cursorarrow.click",key:\.browserChanges)
+                policy("iPhone Data and Shortcuts",symbol:"iphone",key:\.phone)
             } header: { Text("Each Kind of Action") } footer: {
                 Text("Ask First shows each action for your approval before Pi runs it. Never Allow blocks it and tells Pi why. Reading and searching files is always allowed. Changes apply to the next action, without restarting Pi.")
             }

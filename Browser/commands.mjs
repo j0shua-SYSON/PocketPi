@@ -27,11 +27,11 @@ export function searchCommand(args,signal) {
   return nativeCommand("web_search",args,signal);
 }
 
-async function nativeCommand(tool,args,signal) {
+async function nativeCommand(tool,args,signal,timeout=35000) {
   const dir = process.env.POCKETPI_BROWSER_DIR || "/state/browser-ipc";
   const epoch = (await readFile(join(dir,"epoch"),"utf8")).trim();
   const base = join(dir,randomUUID());
-  const deadline = Date.now()+35000;
+  const deadline = Date.now()+timeout;
   try {
     await writeFile(base+".tmp",JSON.stringify({epoch,deadline,tool,args}),{mode:0o600});
     await rename(base+".tmp",base+".request");
@@ -43,7 +43,8 @@ async function nativeCommand(tool,args,signal) {
         if (r.error) throw Error(r.error);
         const content = [];
         if (r.image) content.push({type:"image",mimeType:"image/jpeg",data:r.image});
-        if (r.result !== undefined || !r.image) content.push({type:"text",text:JSON.stringify(r.result)});
+        for (const image of Array.isArray(r.images) ? r.images : []) content.push({type:"image",mimeType:"image/jpeg",data:image});
+        if (r.result !== undefined || (!r.image && !r.images)) content.push({type:"text",text:JSON.stringify(r.result)});
         return content;
       } catch(e) { if(e.code!=="ENOENT") throw e; }
       await delay(interval,undefined,{signal});
@@ -77,4 +78,32 @@ export const deviceSchema = {type:"object",properties:{
 export function deviceCommand(args,signal) {
   if(!deviceSchema.properties.action.enum.includes(args.action)) throw Error("Unknown iOS device action");
   return nativeCommand("ios_device",args,signal);
+}
+
+export const phoneDescription = "Use the person's iPhone data and apps, with their permission: read and add calendar events; read, add and complete reminders; look up contacts; look at recent photos (returned as images); get the current location; schedule a notification; and run one of their Shortcuts with text input (returns its text output). Dates are ISO 8601. iOS asks the person for access the first time each kind of data is used; if access is refused, say so and continue without it.";
+export const phoneSchema = {type:"object",properties:{
+  action:{type:"string",enum:["calendar_events","calendar_create","reminders","reminder_create","reminder_complete","contacts","photos","location","notify","shortcut"]},
+  from:{type:"string",description:"ISO 8601 start (calendar_events, photos); defaults to now (calendar) or no limit (photos)"},
+  days:{type:"integer",minimum:1,maximum:62,description:"How many days from `from` to list (calendar_events, default 7)"},
+  title:{type:"string",maxLength:500},
+  start:{type:"string",description:"ISO 8601 event start (calendar_create)"},
+  end:{type:"string",description:"ISO 8601 event end (calendar_create; default one hour after start)"},
+  allDay:{type:"boolean"},
+  due:{type:"string",description:"ISO 8601 due date (reminder_create)"},
+  notes:{type:"string",maxLength:4000},
+  location:{type:"string",maxLength:500,description:"Event location (calendar_create)"},
+  list:{type:"string",description:"Reminder list name (reminders, reminder_create)"},
+  id:{type:"string",description:"Reminder id (reminder_complete)"},
+  query:{type:"string",maxLength:200,description:"Name to search for (contacts)"},
+  count:{type:"integer",minimum:1,maximum:6,description:"How many recent photos (photos, default 3)"},
+  body:{type:"string",maxLength:1000,description:"Notification text (notify)"},
+  at:{type:"string",description:"ISO 8601 time to notify (notify); or use seconds"},
+  seconds:{type:"integer",minimum:1,maximum:2592000,description:"Notify after this many seconds (notify)"},
+  name:{type:"string",maxLength:200,description:"Shortcut name (shortcut)"},
+  input:{type:"string",maxLength:20000,description:"Text passed to the Shortcut (shortcut)"}
+},required:["action"],additionalProperties:false};
+export function phoneCommand(args,signal) {
+  if(!phoneSchema.properties.action.enum.includes(args?.action)) throw Error("Unknown phone action");
+  // Running a Shortcut switches to the Shortcuts app and back, which can take a while.
+  return nativeCommand("phone",args,signal,args.action === "shortcut" ? 150000 : 60000);
 }

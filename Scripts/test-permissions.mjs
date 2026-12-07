@@ -44,4 +44,16 @@ await configure({});
 assert.equal(await authorize(command,{...ctx,hasUI:false}),undefined);
 assert.equal(await authorize(edit,{...ctx,hasUI:false}),undefined);
 assert.equal(prompts.length,1);
-console.log("PASS: Pi enforces Ask, Allow, Deny, separate command and edit settings, and full access by default.");
+// The phone tool has its own setting.
+const phone = {toolName:"phone",input:{action:"contacts",query:"Ada"}};
+assert.equal(await authorize(phone,{...ctx,hasUI:false}),undefined);
+await configure({version:2,phone:"deny"});
+assert.equal((await authorize(phone,ctx)).block,true);
+await configure({version:2,phone:"ask"});
+answer = true;
+assert.equal(await authorize(phone,ctx),undefined);
+assert.deepEqual(prompts.pop(),["Use your phone?","pocketpi.approval.v1\ncontacts: Ada"]);
+answer = false;
+assert.equal((await authorize(phone,ctx)).block,true);
+assert(tools.has("phone"));
+console.log("PASS: Pi enforces Ask, Allow, Deny, separate command, edit and phone settings, and full access by default.");

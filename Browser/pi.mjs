@@ -1,5 +1,5 @@
 import {readFileSync} from "node:fs";
-import {browserCommand,description,schema,searchCommand,searchDescription,searchSchema,deviceCommand,deviceDescription,deviceSchema,canvasCommand,canvasDescription,canvasSchema} from "./commands.mjs";
+import {browserCommand,description,schema,searchCommand,searchDescription,searchSchema,deviceCommand,deviceDescription,deviceSchema,canvasCommand,canvasDescription,canvasSchema,phoneCommand,phoneDescription,phoneSchema} from "./commands.mjs";
 import {checkpoints} from "./checkpoints.mjs";
 export default function(pi) {
   const state = process.env.PI_CODING_AGENT_DIR || "/state";
@@ -23,6 +23,14 @@ export default function(pi) {
     if (event.toolName === "web_search" && !options.webSearch) {
       return {block:true,reason:"Web search is off in PocketPi settings."};
     }
+    if (event.toolName === "phone") {
+      // Calendar, reminders, contacts, photos, location, notifications and Shortcuts: one setting in PocketPi.
+      const access = options.phone ?? "allow";
+      if (access === "deny" || (access !== "allow" && !ctx.hasUI)) return {block:true,reason:"Phone access is off in PocketPi settings."};
+      const detail = [event.input?.action,event.input?.title ?? event.input?.name ?? event.input?.query].filter(Boolean).join(": ");
+      if (access !== "allow" && !(await ctx.ui.confirm("Use your phone?","pocketpi.approval.v1\n"+detail))) return {block:true,reason:"You declined this action."};
+      return;
+    }
     const writing = ["bash","write","edit"].includes(event.toolName);
     if (!writing) return;
     // Commands and file changes are set separately in PocketPi; anything unset means full access.
@@ -41,6 +49,9 @@ export default function(pi) {
   });
   pi.registerTool({name:"canvas",label:"Canvas",description:canvasDescription,parameters:canvasSchema,
     async execute(_id,args,signal) { return {content:await canvasCommand(args,signal),details:{width:args?.width ?? 390,appearance:args?.appearance ?? "light"}}; }
+  });
+  pi.registerTool({name:"phone",label:"iPhone",description:phoneDescription,parameters:phoneSchema,
+    async execute(_id,args,signal) { return {content:await phoneCommand(args,signal),details:{action:args.action}}; }
   });
   pi.registerTool({name:"ios_device",label:"iOS device",description:deviceDescription,parameters:deviceSchema,
     async execute(_id,args,signal) { return {content:await deviceCommand(args,signal),details:{action:args.action}}; }

@@ -10,6 +10,8 @@ struct AgentControls:Codable,Equatable {
     var fileChanges = "allow"
     /// Clicks and form input on Pi's browser page.
     var browserChanges = "allow"
+    /// Pi's phone tool: calendar, reminders, contacts, photos, location, notifications and Shortcuts.
+    var phone = "allow"
     /// 1: one setting for commands and edits, "ask" written by default. 2: separate settings, full access by default.
     var version = 2
 
@@ -17,6 +19,7 @@ struct AgentControls:Codable,Equatable {
     init(from decoder:Decoder) throws {
         let values = try decoder.container(keyedBy:CodingKeys.self)
         webSearch = try values.decodeIfPresent(Bool.self,forKey:.webSearch) ?? false
+        phone = try values.decodeIfPresent(String.self,forKey:.phone) ?? "allow"
         let saved = try values.decodeIfPresent(Int.self,forKey:.version) ?? 1
         let files = try values.decodeIfPresent(String.self,forKey:.fileChanges)
         let browser = try values.decodeIfPresent(String.self,forKey:.browserChanges)
@@ -66,9 +69,9 @@ struct AgentControls:Codable,Equatable {
         }
         var detail:String {
             switch self {
-            case .full: String(localized:"Pi runs commands, changes files and uses its browser page without asking.")
-            case .ask: String(localized:"Pi asks before each command, file change and browser action.")
-            case .readOnly: String(localized:"Pi can read and search files, but can’t run commands, change files or click in its browser page.")
+            case .full: String(localized:"Pi runs commands, changes files, uses its browser page and your iPhone’s data and Shortcuts without asking.")
+            case .ask: String(localized:"Pi asks before each command, file change, browser action and use of your iPhone’s data.")
+            case .readOnly: String(localized:"Pi can read and search files, but can’t run commands, change files, click in its browser page or use your iPhone’s data.")
             case .custom: String(localized:"Set each kind of action below.")
             }
         }
@@ -77,12 +80,12 @@ struct AgentControls:Codable,Equatable {
         }
     }
     var level:Level {
-        let all = Set([commands,fileChanges,browserChanges])
+        let all = Set([commands,fileChanges,browserChanges,phone])
         guard all.count == 1, let only = all.first else { return .custom }
         return Level.allCases.first { $0.policy == only } ?? .custom
     }
     mutating func apply(_ level:Level) {
         guard let policy = level.policy else { return }
-        commands = policy; fileChanges = policy; browserChanges = policy
+        commands = policy; fileChanges = policy; browserChanges = policy; phone = policy
     }
 }

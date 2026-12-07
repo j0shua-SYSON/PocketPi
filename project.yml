@@ -50,13 +50,18 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLSchemes: [pocketpi]
         NSLocationDefaultAccuracyReduced: true
-        NSLocationWhenInUseUsageDescription: "Websites you visit in PocketPi can ask to use your location."
+        NSLocationWhenInUseUsageDescription: "Pi can use your location when you ask it to, and websites you visit in PocketPi can ask for it."
+        NSCalendarsFullAccessUsageDescription: "Pi can read and add events to your calendars when you ask it to."
+        NSCalendarsUsageDescription: "Pi can read and add events to your calendars when you ask it to."
+        NSRemindersFullAccessUsageDescription: "Pi can read, add and complete your reminders when you ask it to."
+        NSRemindersUsageDescription: "Pi can read, add and complete your reminders when you ask it to."
+        NSContactsUsageDescription: "Pi can look up a contact's details when you ask it to."
         NSLocalNetworkUsageDescription: "PocketPi connects to websites and model servers you choose on your local network."
         NSCameraUsageDescription: "Take photos and scan pages to attach to a chat. Websites can also ask to use your camera."
         NSMicrophoneUsageDescription: "Dictate messages to Pi. Websites you use in PocketPi can also ask to record audio or join a call."
         NSSpeechRecognitionUsageDescription: "PocketPi turns what you say into text for your message to Pi. Recognition stays on this device when it's supported."
         NSPhotoLibraryAddUsageDescription: "PocketPi saves images from websites to Photos when you choose Save Image."
-        NSPhotoLibraryUsageDescription: "PocketPi uses the photos you choose to attach or upload to a website."
+        NSPhotoLibraryUsageDescription: "PocketPi uses the photos you choose to attach or upload to a website, and Pi can look at your recent photos when you ask it to."
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         NSAppTransportSecurity:
