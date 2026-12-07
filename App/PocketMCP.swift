@@ -1,8 +1,8 @@
 import SwiftUI
 import Security
 
-/// Pocket Server's MCP endpoint (http://<iPhone>:8765/mcp): desktop agents such as Claude Code, Cursor
-/// or VS Code on the same Wi-Fi can use this iPhone's calendar, reminders, contacts, photos, location and
+/// Pocket Server's MCP endpoint (http://<iPhone>:8765/mcp): AI tools on a computer on the same Wi-Fi, such as
+/// Claude Code or Cursor, can use this iPhone's calendar, reminders, contacts, photos, location and
 /// notifications, files in PocketPi Files, and Pi itself. Streamable HTTP with JSON responses; every request
 /// needs the bearer token shown in Pocket Server.
 @MainActor @Observable final class PocketMCP {
@@ -263,7 +263,7 @@ struct PocketMCPSection: View {
                 .accessibilityHint("Shows or hides the token")
                 Menu("Copy Setup",systemImage:"doc.on.doc") {
                     Button("Claude Code Command") { copy(claudeCode) }
-                    Button("JSON for Cursor, VS Code and Others") { copy(json) }
+                    Button("JSON for Cursor and Other Clients") { copy(json) }
                     Button("Token Only") { copy(token) }
                 }
                 Button("New Token",systemImage:"arrow.clockwise") { token = mcp.newToken(); reveal = false }
@@ -280,7 +280,7 @@ struct PocketMCPSection: View {
                 }
             }
         } header: { Text("MCP for Desktop Agents") } footer: {
-            Text("Lets agents on your computer, such as Claude Code, Cursor or VS Code, use this iPhone’s calendar, reminders, contacts, photos, location and notifications, PocketPi Files, and Pi. They need the token; a new token disconnects them. iPhone Data uses the same iOS permissions as Pi.")
+            Text("Lets AI tools on your computer, such as Claude Code or Cursor, use this iPhone’s calendar, reminders, contacts, photos, location and notifications, PocketPi Files, and Pi. They need the token; a new token disconnects them. iPhone Data uses the same iOS permissions as Pi.")
         }
         .task(id:mcp.enabled) { if mcp.enabled { token = mcp.token } }
         .haptic(.success,trigger:copied)

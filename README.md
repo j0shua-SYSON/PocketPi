@@ -1,70 +1,102 @@
 # PocketPi
 
-PocketPi runs the Pi coding agent on iPhone and iPad. It saves files and chat history and runs shell commands on your device. Pi sends prompts, attachments and tool results to the model provider you choose. You can also connect to your own model server.
+**A coding agent and a real Linux workstation, on your iPhone and iPad.**
 
-## Get started
+PocketPi puts [Pi](https://github.com/earendil-works/pi), the open-source coding agent, on your device alongside a full Alpine Linux environment, a terminal, Git and your files. Connect the model you prefer, describe what you want built, and watch Pi write, run and test the code in front of you.
 
-1. Open a successful [GitHub Actions build](https://github.com/j0shua-SYSON/PocketPi/actions/workflows/build.yml) and download the unsigned IPA artifact while signed in to GitHub. Sign and sideload it on a device running iOS or iPadOS 17 or later.
-2. Tap **Connect a Provider** in the empty chat (or the model button beside the message field), then **Add Provider**. Choose a service and sign in or enter its API key. Follow the provider’s instructions in the system sign-in window. For Ollama, LM Studio or a compatible endpoint, enter the server address and model IDs.
-3. Pick a model and ask Pi to work. Try “Create a hello.txt file in this folder.” Find the result in **Files → On My iPhone/iPad → PocketPi**.
+Your files, chats and workstation stay on your device. Pi sends prompts, attachments and tool results only to the model provider you choose.
 
-If Files stops working after re-signing, open **Settings → About PocketPi → Signing Check** on the device to see whether the signed App ID and App Group still match the app, or run `python3 Scripts/check_signing.py PocketPi-signed.ipa` on macOS or `py Scripts/check_signing.py PocketPi-signed.ipa` on Windows to check the app and extension identities against their embedded profiles offline. The main app and share extension need the same App Group, `group.com.j0shua.PocketPi`, for sharing into a draft.
-macOS also inspects the executable’s signed App ID, and Windows can do the same with `--ldid path/to/ldid.exe` if you already have a local copy. [Apple’s App ID troubleshooting guide](https://developer.apple.com/library/archive/qa/qa1879/_index.html)
+## Features
 
-## Everyday use
+**An agent that does the work**
+- Pi reads your project, edits files, runs commands and checks its own results.
+- Works with Anthropic, OpenAI, Google, OpenRouter and other providers, or a model server on your own network such as Ollama or LM Studio.
+- Skills, prompt templates and packages extend what Pi can do.
 
-If **Open** does nothing in Files when adding a folder, choose **Copy a Folder from Files…** instead (or copy the folder in the Files app and choose **Paste a Copied Folder**). Pi edits that separate copy in PocketPi Files. **Browse Files App…** mounts the original folder for shared edits. Attached files are always copied in.
+**A complete workstation**
+- An Alpine Linux shell with a native terminal and package manager, and a shell for each project that keeps its history as you move around the app.
+- Git with diffs, branches and commits, plus GitHub pull requests: open them, follow checks and reviews, merge, and have Pi fix failing checks.
+- Servers you start open in the built-in browser, and Pi can test them itself.
+- Live Canvas: Pi builds interactive dashboards, charts and forms that update as it works, beside the chat on iPad.
 
-| To… | Open… |
-| --- | --- |
-| Switch chats | On iPhone, tap the menu button at the top left of the chat, or swipe from the left edge, to slide out your chats. Pinned chats stay at the top; the folder name at the top switches working folders. On iPad, chats are in the sidebar. **⌘K** (or **Go To…** in the chat menu) searches chats, folders, models, commands and actions. Searching the chat list also looks inside chats and shows the matching words. |
-| Work on an existing directory | **Folders → +**. Open a PocketPi workspace folder and tap **Use This Folder**, or choose **Browse Files App…** for another location. Pi works directly in the selected folder. |
-| Change models | Tap the model beside the message field, then choose a provider. Recent choices and provider defaults appear first, followed by featured releases. **More Models** opens the rest of Pi’s catalog. Your choice is remembered across launches. |
-| Attach a photo or file | Tap **+** in the composer. **Attach File** lists your working folder and offers **Browse Files App…** for other locations. **Sketch** lets you draw with Apple Pencil or a finger, and **Attach and Build in Canvas** asks Pi to turn the drawing into a page. Choose a model that supports photos. |
-| Talk instead of typing | Tap the microphone in an empty composer and speak; your words appear in the draft. Recognition stays on the device when your language supports it. Tap the speaker under a reply to hear it read aloud. |
-| Start a project | **Folders → New Project…** creates a web page, Python, Node or notes project in PocketPi Files, with an `AGENTS.md` that tells Pi what it is, and opens it as the working folder. |
-| Review what Pi changed | When a task edits files, tap **files changed** at the end of the chat to see each file’s line-by-line diff. Revert one file or all of them. Files you changed afterwards are kept. |
-| Use a model on your network | **Manage Providers → Add Provider → Custom Endpoints**. **Find on Network** looks for Ollama, LM Studio and CLIProxyAPI on your Wi-Fi and fills in the address. |
-| Edit a file | **Folders → Browse Files**, then tap a text or code file to edit it with syntax colouring, Find and Replace and line numbers. **Ask Pi About This** sends the selection, with its path and lines, to a new message. |
-| Use Git | **Folders → Source Control** installs Git in the Linux workstation if needed, then shows changes and diffs, stages, commits, switches branches, pushes and pulls, and clones repositories into new projects. **Ask Pi to Commit** drafts the request for Pi. For GitHub repositories, **Pull Requests** (with a `GITHUB_TOKEN` secret) lists open pull requests, pushes the branch and opens a new one, shows checks and reviews, merges, and can ask Pi to fix failing checks or review a pull request. |
-| Keep API keys out of files | **Folders → Secrets** (or **Settings → Secrets**) stores environment variables in the device Keychain for this folder or all projects. Pi, its commands and terminals see them; they never enter the workspace, chats or backups. A `GITHUB_TOKEN` secret signs Git in to HTTPS remotes. |
-| Set up a project | Add `.pocketpi/setup.sh` to install what a project needs (Pi does this when it installs tools). **Folders → Run Setup Script** shows it and runs it with live output, for example after a restore or on another device. |
-| Preview a server | Servers started in the workstation (by Pi or in Terminal) appear as **localhost:PORT** at the end of the chat and in the browser's page menu; tap one to open it. Pi checks them with its browser tool. |
-| Continue on a computer | Choose **Continue on a Computer…** from a chat's menu. The .zip holds the chat, a copy of its project folder (without dependencies or Git data) and the commands to pick it up with `pi --fork` in Pi on a computer. **Settings → Pi Setup on Other Computers** exports or imports skills, prompt templates, extensions and settings, never keys or sign-ins. |
-| Undo back to a message | Touch and hold one of your messages and choose **Rewind to Here…**. Pi's file changes since then are undone and the chat continues from that message in a new branch. |
-| See what Pi costs | **Settings → Usage** shows estimated cost and tokens by day, model, project and provider. Turn on **Daily Spending Limit** to be warned, or to have Pi stop and hold new messages, when today's estimated spending reaches your limit. |
-| Reuse a prompt | Choose **+ → Snippets…** (or search them with **⌘K**) to insert a saved prompt into your message. Save the current draft as a snippet, edit, reorder or delete them in the same list. |
-| Lock PocketPi | **Settings → Privacy → Require Face ID** asks for Face ID, Touch ID or your passcode when PocketPi opens, after the delay you choose, and hides your chats in the app switcher. Tasks keep running while it's locked. |
-| Compare models on one task | In a Git repository, choose **+ → Try in Parallel…**, pick two or three models and start. Each works on its own copy of the project from your last commit, at the same time. Compare their answers, line counts and diffs, then **Use This Attempt** to bring the chosen changes into your working tree for review; the others are removed. |
-| Use the iPhone from a laptop | **Settings → Pocket Server**, then **Open to My Network**. Scan the QR code from a laptop or tablet on the same Wi-Fi (or open the address and enter the pairing code) to chat with Pi in a browser, live. Install and turn on **SSH Server**, add your computer's public key, and run the `ssh -p 2222 root@…` command shown. Servers started in the workstation on 0.0.0.0 get a link and QR code for other devices. Off by default, Wi-Fi only, and it works while PocketPi is running. |
-| Give desktop agents your iPhone | In **Pocket Server**, turn on **MCP Server** and choose **Copy Setup** for Claude Code (`claude mcp add …`) or the JSON for Cursor, VS Code and other MCP clients. Agents on your computer can then read and add calendar events and reminders, search contacts, see recent photos, get the phone's location, send it a notification, read or change PocketPi Files and ask Pi to do something, each switched on or off separately. Every request needs the token; **New Token** disconnects them. |
-| Work overnight | Open **Night Shift** from the chat menu (or **⌘K**), queue tasks for the working folder, and turn on **Run at Night While Charging**. Each task runs in a new chat and, in a clean Git repository, on its own `night/…` branch that's committed afterwards. Set **Repeat** to run a task every night or every week, such as pulling and running the tests. In the morning, Results show what Pi did, the files it changed and the branch to review. PocketPi must stay running (on the charger, or with background activity allowed), and Pi needs Full Access. |
-| Let Pi use your iPhone | Ask Pi about your calendar, reminders, contacts, recent photos or location, to add events and reminders, to remind you later with a notification, or to run one of your Shortcuts and use its result. iOS asks for each kind of data the first time; **Settings → Permissions → iPhone Data and Shortcuts** sets whether Pi may, asks first or never does. |
-| Export a chat | Touch and hold a chat, or open the chat menu, and choose **Export as Markdown…** for a readable copy or **Export Session File…** for Pi’s raw session. |
-| Search the web | Configure a search service in **Settings → Web Search**, then ask Pi to search or choose **+ → Search the Web** to add a link to your draft. |
-| Use a browser | Open **Browser → Pi’s Page** to see and interact with the page Pi controls. **My Page** and **Private Page** are for your own browsing. |
-| Run a shell command | Open **Terminal** for an interactive Linux shell in the current workspace. Esc, Tab, Ctrl, arrows and shell punctuation sit above the keyboard. Switching tabs keeps the shell and its scrollback. |
-| Use a skill or command | Choose **+ → Skills and Commands** to see what Pi has loaded. |
-| Install Pi packages | Open the chat menu **→ Packages**. Search the gallery, review a package and tap **Install**. Pi loads its resources on-device. Open **Installed** to remove it. |
+**Your work, with a safety net**
+- Open any folder from the Files app, or start a new project from a template.
+- Pi's file changes are recorded for each task: review them line by line and revert a file or the whole task.
+- Rewind a conversation to an earlier message and take it in a new direction.
 
-Open **Settings** from the chat menu or sidebar to turn haptics off, adjust message queues, context summaries, retries, images and web search. **Settings → Permissions** sets how much Pi may do without asking: **Full Access** (the default) lets Pi run commands, change files and use its browser page freely; **Ask First** asks before each one, showing the command or a preview of the file change; **Always Allow** on a command's card lets that command (such as `npm test`) run without asking from then on, listed in Permissions where you can remove it. **Read Only** blocks them. You can also set shell commands, file changes and browser actions separately. PocketPi records every file Pi changes either way, so you can review and revert them. **Manage Providers** lets you edit or remove connections and import a Pi `models.json` file. Imports keep older models available.
+**Beyond the chat**
+- **Night Shift** works through a queue of tasks overnight while your phone charges and PocketPi stays open, each on its own Git branch in a Git project, ready to review in the morning.
+- **Parallel Pi** gives the same task to two or three models at once, each on its own copy of a Git project, so you can keep the best result.
+- **Pocket Server** lets a laptop or tablet on your Wi-Fi chat with Pi in a browser or connect over SSH.
+- **MCP server** lets AI tools on your computer, such as Claude Code and Cursor, use your phone's calendar, reminders, contacts, photos, location, notifications and files, and hand tasks to Pi.
+- Pi can use your calendar, reminders, contacts, photos, location, notifications and Shortcuts when you ask it to.
 
-In sideloaded builds, **Settings → Background Activity → Background Location** defaults to **During Tasks**. Choose **Always, Including Idle** to keep requesting updates between tasks or **Off** to stop them. PocketPi discards the coordinates. Leaving location on uses battery, and the system can still suspend or terminate PocketPi. On iOS and iPadOS 26, active Pi tasks also request system-managed background time. Builds generated with `POCKETPI_DISTRIBUTION=store` use that system mechanism and omit background location.
+**You stay in control**
+- Choose how much Pi may do on its own, from full access to asking before every command or file change.
+- Provider sign-ins and API keys stay in the app's protected storage and the device Keychain, never in your projects, chats or backups. Tokens for your own tools go in **Secrets**, kept in the Keychain.
+- A Face ID lock, a daily spending limit, and a breakdown of estimated cost by model, project and provider.
 
-To bring content into a chat, choose **PocketPi** from another app’s Share menu. PocketPi adds the shared text, image or file to a draft when you next open it.
+## Requirements
 
-## Your workstation
+iPhone or iPad with iOS or iPadOS 17 or later, and an account with a model provider or a model server of your own.
 
-- **Canvas** previews interactive HTML, CSS and JavaScript from the active folder’s `.pocketpi/canvas/index.html`. Ask Pi to build a dashboard or form. It reloads in place when its files change, and on iPad it can sit beside the chat (**Show Canvas** in the chat toolbar). Pi can look at the rendered page, including its console and errors, to check its own work. Tap **Select an Element…** to point at part of the page and describe a change, or **Ask Pi to Fix It** when the page shows an error. The canvas works offline with built-in Chart.js and marked, the app’s colours as CSS variables, saved page state and live reads of files in the working folder. Inspect its source and console, export a PDF or image, or open it from Shortcuts with **Open Canvas**.
-- **Settings → Memory and Persona** lets you edit shared memory and `SOUL.md`. Pi uses the enabled files when you send a message. Project memory follows Pi’s project trust setting. [Bundled pi-memory extension](https://github.com/josephkern/pi-memory/tree/312627ffc5a47de690b3066276009e7d651f8729)
-- **Settings → Device Bridge** controls Pi’s native iOS device and file tool. Choose read-only or read/write access to PocketPi Files and folders you’ve connected.
-- **Settings → Backup and Restore** can save workstation snapshots to a folder you choose in iCloud Drive. Select a snapshot on another device to restore projects, chats, drafts, memory and configuration. A manual full-system `.tar.gz` also restores installed Linux software. Select connected folders to include their files as local copies. Reconnect other external folders and sign in to your providers on the destination. Project files and Linux home directories can contain secrets.
-- **Settings → Setup Guide** reopens the welcome screen, provider sign-in and customization.
+## Installation
 
-## Build and source
+PocketPi is distributed as an app package for direct installation.
 
-Terminal uses SwiftTerm’s native iOS view and an ios-linuxkit pseudo-terminal. PocketPi keeps one shell for each working folder. Switching tabs preserves your shell, command history and scrollback. [SwiftTerm 1.99.5](https://github.com/migueldeicaza/SwiftTerm/tree/ec2cb009ad72ff56ef7046c5977278ea674f4f85)
+1. Download the latest build of PocketPi from the [project's build page](https://github.com/j0shua-SYSON/PocketPi/actions/workflows/build.yml) (open the most recent successful build and, signed in to GitHub, download **PocketPi-unsigned**).
+2. The download contains an unsigned `.ipa`. Sign it with an Apple signing certificate and a provisioning profile that allows it to run on your device, then install it.
 
-GitHub Actions builds the unsigned IPA and runs iPhone and iPad simulator tests. An owner who has determined the app’s encryption classification can set the repository variable `POCKETPI_EXPORT_CLASSIFICATION` to `exempt` or `non-exempt` to include it in the built app. Local dependencies and build products go in the ignored `work/` directory. [Build workflow](https://github.com/j0shua-SYSON/PocketPi/actions/workflows/build.yml) · [Build scripts](Scripts)
+## Getting started
 
-PocketPi uses the upstream [Pi agent](https://github.com/earendil-works/pi/tree/867444aa64f64a5dd69efe74a620530fa5fd37ea), [ios-linuxkit interpreter](https://github.com/rcarmo/ios-linuxkit/tree/d23ae89c0c3302e175879d20bbcc4136ff16021d), [Alpine Linux](https://alpinelinux.org/) and [Bun](https://github.com/oven-sh/bun/tree/bun-v1.4.4). Its WebKit integration uses page-inspection helpers from [ego-lite](https://github.com/citrolabs/ego-lite/tree/1d6c2e61c99f445f97c5ab1e91b47ee86f207ff9). PocketPi is licensed under [GPL-3.0](LICENSE). Upstream components retain their licenses.
+1. Open PocketPi and tap **Connect a Provider**. Sign in to a provider, enter an API key, or add your own model server.
+2. Choose a model.
+3. Ask Pi for something, such as "Create a small web page that shows today's weather," and follow along as it works. Results are saved in **Files → On My iPhone (or iPad) → PocketPi**.
+
+## Guide
+
+### Chats
+Swipe from the left edge on iPhone, or use the sidebar on iPad, to see your chats; pin the ones you use most. Search finds words inside chats as well as titles. Press **⌘K** on a keyboard (or choose **Go To…**) to jump to any chat, folder, model, snippet or action.
+
+Tap **+** beside the message field to attach a photo, file, scanned document or sketch, to search the web (once a search service is set up), or to insert a saved **Snippet**. Tap the microphone in an empty message field to dictate, and the speaker under a reply to hear it read aloud. Touch and hold one of your messages and choose **Rewind to Here…** to undo Pi's file changes since then and continue from that point.
+
+### Projects and files
+Open **Folders** to choose where Pi works: a folder in PocketPi, any folder from the Files app, or a **New Project** from a template. In **Browse Files**, tap a text or code file to edit it with syntax highlighting and find and replace. When a task changes files, tap **files changed** at the end of the chat to review each diff and revert what you don't want.
+
+Store API keys and tokens for your own tools in **Secrets**, for one folder or every project. Pi, its commands and the terminal can use them; they never appear in your files, chats or backups.
+
+### Git and GitHub
+**Source Control** shows changes and diffs, stages and commits, switches branches, pushes, pulls and clones. Add a `GITHUB_TOKEN` in **Secrets** to push to GitHub and to work with **Pull Requests**: open one from the current branch, see its checks and reviews, merge it, or ask Pi to fix what's failing.
+
+### Terminal, browser and Canvas
+**Terminal** is a full Linux shell in your project, with Esc, Tab, Ctrl and arrow keys above the keyboard. **Browser** shows the page Pi is working with, and has pages of its own for your browsing. Servers you or Pi start appear in the chat; tap one to open it. **Canvas** displays interactive pages Pi builds, side by side with the chat on iPad, and can be exported as a PDF or image.
+
+### Automation
+Open **Night Shift** to queue tasks for tonight, optionally repeating every night or week. Choose **Try in Parallel** from **+** to compare models on one task. In **Settings → Pocket Server**, open PocketPi to your network for browser chat, SSH and the MCP server; it's off until you turn it on, works only on Wi-Fi, and only while PocketPi is running.
+
+### Settings
+- **Permissions:** Full Access, Ask First or Read Only, or set commands, file changes, browser actions and iPhone data individually. Commands you trust can be allowed permanently from the approval card.
+- **Privacy:** require Face ID, Touch ID or your passcode to open PocketPi.
+- **Usage:** cost and tokens by day, model, project and provider, with an optional daily spending limit.
+- **Backup and Restore:** save your workstation to iCloud Drive and restore it on another device.
+- **Pi Setup on Other Computers:** carry your skills, prompt templates, extensions and settings to Pi on a Mac or PC (never keys or sign-ins). To pick up a chat there, choose **Continue on a Computer…** in the chat's menu.
+
+## Privacy
+
+PocketPi has no account of its own. Your projects, chats and the Linux workstation are stored on your device. Pi sends prompts, attachments and tool results to the model provider you select, and web searches to the search service you configure. Commands Pi runs, such as installing packages, connect to the services they use. Backups go only to the iCloud Drive folder you choose. Pocket Server and the MCP server are off by default, work only on your local Wi-Fi, and require pairing or a token.
+
+## Help
+
+- **Open does nothing in the Files picker.** Choose **Copy a Folder from Files…** in Folders to work on a copy instead.
+- **Files or sharing stopped working after you re-signed the app.** Open **Settings → About PocketPi → Signing Check** to see what needs to change.
+- **A task stopped in the background.** Keep PocketPi open on the charger, or allow background activity in **Settings → Background Activity**.
+
+To report a problem or suggest a feature, [open an issue](https://github.com/j0shua-SYSON/PocketPi/issues).
+
+## Acknowledgements
+
+PocketPi is built on [Pi](https://github.com/earendil-works/pi), [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), [Alpine Linux](https://alpinelinux.org/), [Bun](https://bun.sh), [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) and [ego-lite](https://github.com/citrolabs/ego-lite).
+
+## License
+
+PocketPi is released under the [GPL-3.0 license](LICENSE). Included components keep their own licenses.
