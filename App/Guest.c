@@ -22,6 +22,8 @@ extern int do_wait(int, pid_t_, struct siginfo_ *, struct rusage_ *, int);
 extern const char *uname_hostname_override;
 static struct task *init_task;
 static dispatch_source_t orphan_exits;
+static void (*guest_activity_changed)(void);
+static uint64_t launches[MAX_PID + 1];
 static unsigned owners[MAX_PID + 1]; // protected by the guest's pids_lock
 
 // Pi, the package manager and each terminal collect their own exit codes.
@@ -42,6 +44,7 @@ static void collect_orphans(void *context) {
         if (do_wait(1, pid, &info, NULL, 4 | 1) < 0 || !info.child.pid) break;
     }
     current = NULL;
+    if (guest_activity_changed) guest_activity_changed();
 }
 static void child_exited(struct task *task, int status) {
     (void)task; (void)status;
@@ -57,6 +60,7 @@ static int start_owned_child(struct task *child) {
     int pid = child->pid;
     lock(&pids_lock);
     owners[pid]++;
+    launches[pid]++;
     unlock(&pids_lock);
     int err = task_start(child);
     if (err) forget_child(pid);
@@ -91,7 +95,14 @@ static void configure_dns(void) {
     res_ndestroy(&resolver);
 }
 
-int pp_boot(const char *root, const char *workspace, const char *state, const char *tools, const char *modules) {
+void pp_refresh_dns(void) {
+    if (!init_task) return;
+    current = init_task;
+    configure_dns();
+    current = NULL;
+}
+
+int pp_boot(const char *root, const char *workspace, const char *state, const char *tools, const char *modules, void (*activity_changed)(void)) {
     // The Linux UTS field is 65 bytes. Darwin host names can be longer.
     uname_hostname_override = "pocketpi";
     int err = mount_root(&fakefs, root);
@@ -123,6 +134,7 @@ int pp_boot(const char *root, const char *workspace, const char *state, const ch
         orphan_exits = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_ADD, 0, 0, queue);
         dispatch_source_set_event_handler_f(orphan_exits, collect_orphans);
         dispatch_resume(orphan_exits);
+        guest_activity_changed = activity_changed;
         exit_hook = child_exited;
     }
     current = NULL;
@@ -160,7 +172,7 @@ static int install_pipe(int source, int slot) {
     return f_install(fd, 0) == slot ? 0 : _EBADF;
 }
 
-enum launch_mode { AGENT, LOGIN, INSTALL_PACKAGE, REMOVE_PACKAGE };
+enum launch_mode { AGENT, LOGIN, INSTALL_PACKAGE, REMOVE_PACKAGE, NEW_AGENT };
 
 static int start_process(int input, int output, int error, const char *cwd, enum launch_mode mode, const char *argument) {
     if (!init_task) return _EINVAL;
@@ -201,7 +213,7 @@ static int start_process(int input, int output, int error, const char *cwd, enum
     for (int i = 0; i < 4; i++) prefix += strlen(arguments + prefix) + 1;
     char launch_args[4096];
     const char *tail[] = {cwd, argument[0] ? "--session" : "--continue", argument};
-    int tail_count = mode == LOGIN ? 1 : (argument[0] ? 3 : 2);
+    int tail_count = mode == LOGIN || mode == NEW_AGENT ? 1 : (argument[0] ? 3 : 2);
     if (mode == INSTALL_PACKAGE || mode == REMOVE_PACKAGE) {
         tail[1] = mode == INSTALL_PACKAGE ? "install" : "remove";
         tail_count = 3;
@@ -223,11 +235,32 @@ static int start_process(int input, int output, int error, const char *cwd, enum
 }
 
 int pp_start(int input, int output, int error, const char *cwd, int login, const char *session) {
-    return start_process(input, output, error, cwd, login ? LOGIN : AGENT, session);
+    return start_process(input, output, error, cwd, login == 2 ? NEW_AGENT : login == 1 ? LOGIN : AGENT, session);
 }
 
 int pp_package(int input, int output, int install, const char *source) {
     return start_process(input, output, output, "/workspace", install ? INSTALL_PACKAGE : REMOVE_PACKAGE, source);
+}
+
+uint64_t pp_launch_id(int pid) {
+    if (pid <= 1 || pid > MAX_PID) return 0;
+    lock(&pids_lock);
+    uint64_t id = owners[pid] ? launches[pid] : 0;
+    unlock(&pids_lock);
+    return id;
+}
+
+void pp_end_process(int pid, uint64_t id) {
+    if (pid <= 1 || pid > MAX_PID) return;
+    lock(&pids_lock);
+    if (id && owners[pid] && launches[pid] == id) {
+        for (int candidate = 2; candidate <= MAX_PID; candidate++) {
+            struct task *task = pid_get_task(candidate);
+            if (task && task_is_leader(task) && (task->pid == pid || task->group->sid == pid))
+                send_signal(task, SIGKILL_, SIGINFO_NIL);
+        }
+    }
+    unlock(&pids_lock);
 }
 
 int pp_wait(int pid) {
@@ -243,6 +276,7 @@ int pp_wait(int pid) {
 struct pp_pty {
     struct tty *tty;
     int pid;
+    uint64_t launch;
 };
 
 // ios-linuxkit's line discipline owns input editing, foreground jobs and signals.
@@ -265,6 +299,13 @@ static void display_cleanup(struct tty *tty) {
 }
 static const struct tty_driver_ops display_ops = {.write = display_write, .cleanup = display_cleanup};
 static struct tty_driver display_driver = {.ops = &display_ops};
+
+int pp_pty_foreground_job(struct pp_pty *handle) {
+    lock(&handle->tty->lock);
+    int foreground = handle->tty->fg_group;
+    unlock(&handle->tty->lock);
+    return foreground > 0 && foreground != handle->pid;
+}
 
 void pp_pty_resize(struct pp_pty *handle, int columns, int rows) {
     if (columns < 1 || rows < 1 || columns > UINT16_MAX || rows > UINT16_MAX) return;
@@ -320,7 +361,7 @@ int pp_pty_start(const char *cwd, int columns, int rows, struct pp_pty **out, in
     }
     fd_close(slave);
     static const char shell[] = "sh\0-c\0cd \"$1\" && exec /bin/sh -i\0pocketpi\0";
-    static const char environment[] = "TERM=xterm-256color\0HOME=/root\0LANG=C.UTF-8\0"
+    static const char environment[] = "TERM=xterm-256color\0COLORTERM=truecolor\0ENV=/root/.profile\0HOME=/root\0LANG=C.UTF-8\0"
         "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\0PI_CODING_AGENT_DIR=/state\0"
         "PI_OFFLINE=1\0DO_NOT_TRACK=1\0BUN_JSC_useJIT=0\0BUN_JSC_numberOfGCMarkers=1\0"
         "BUN_JSC_useConcurrentGC=0\0BUN_RUNTIME_TRANSPILER_CACHE_PATH=0\0";
@@ -335,6 +376,7 @@ int pp_pty_start(const char *cwd, int columns, int rows, struct pp_pty **out, in
     }
     if (!err) err = start_owned_child(child);
     if (!err) {
+        handle->launch = pp_launch_id(handle->pid);
         *out = handle;
         *reader = sockets[0];
         current = NULL;
@@ -387,6 +429,7 @@ int pp_pty_input(struct pp_pty *handle, const unsigned char *bytes, int count) {
 // is only needed for a program that ignores the terminal hangup.
 void pp_pty_end(struct pp_pty *handle, int force) {
     lock(&pids_lock);
+    if (launches[handle->pid] != handle->launch) { unlock(&pids_lock); return; }
     for (int id = 2; id <= MAX_PID; id++) {
         struct task *task = pid_get_task(id);
         if (!task || !task_is_leader(task) || task->group->sid != handle->pid) continue;
@@ -396,16 +439,9 @@ void pp_pty_end(struct pp_pty *handle, int force) {
     unlock(&pids_lock);
 }
 
-// Poll only the shell we own. Pi has its own child and its own waiter.
-int pp_pty_status(struct pp_pty *handle, int *status) {
-    current = init_task;
-    struct siginfo_ info = {0};
-    int err = do_wait(1, handle->pid, &info, NULL, 4 | 1);
-    current = NULL;
-    if (err < 0) return err == _EINTR ? 0 : err;
-    if (!info.child.pid) return 0;
-    forget_child(handle->pid);
-    int raw = info.child.status;
-    *status = (raw & 0x7f) ? 128 + (raw & 0x7f) : (raw >> 8) & 0xff;
-    return 1;
+// Called once on a dedicated shell waiter. Guest PID 1 wakes it on exit.
+int pp_pty_wait(struct pp_pty *handle) {
+    int raw = pp_wait(handle->pid);
+    if (raw < 0) return raw;
+    return (raw & 0x7f) ? 128 + (raw & 0x7f) : (raw >> 8) & 0xff;
 }

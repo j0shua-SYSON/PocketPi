@@ -60,7 +60,7 @@ open('work/picker-proof.png','wb').write(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',head
 PY
 xcrun simctl addmedia "$device" work/picker-proof.png
 echo 'Folder-mounted.' > "$mount_fixture/source.txt"
-node Scripts/fixture.mjs "$state/models.json" > "work/$family-provider.log" 2>&1 &
+POCKETPI_FIXTURE_PORT=18397 node Scripts/fixture.mjs "$state/models.json" > "work/$family-provider.log" 2>&1 &
 fixture=$!
 trap 'kill "$fixture" 2>/dev/null || true' EXIT
 for _ in {1..120}; do [[ -s "$state/models.json" ]] && break; kill -0 "$fixture" || exit 1; sleep 0.5; done
@@ -70,6 +70,7 @@ from pathlib import Path
 import json,sys
 state=Path(sys.argv[1])
 models=json.loads((state/'models.json').read_bytes())
+(state/'pocketpi-controls.json').write_text(json.dumps({'webSearch':True,'fileChanges':'allow','browserChanges':'allow'}))
 endpoint=models['providers']['fixture']['baseUrl'].removesuffix('/v1')
 (state/'test-package-registry').write_text(endpoint+'/\n')
 # Exercise Google's real model catalog while keeping simulator model calls on loopback.
@@ -145,11 +146,12 @@ if [[ ! -f "$fixture_data/Documents/guest-proof.txt" ]]; then
 fi
 test "$(cat "$fixture_data/Documents/guest-proof.txt")" = 'Folder-mounted.'
 test "$(cat "$data/Documents/Clipboard project/proof.txt")" = 'Folder copy proof.'
-python3 - "$data/Documents/Attachments" <<'PY'
+python3 - "$data/Documents" <<'PY'
 from pathlib import Path
 import sys
-copies = list(Path(sys.argv[1]).glob('*/Attach fixture.txt'))
-assert len(copies) >= 2 and all(f.read_text() == 'PocketPi attachment proof.\n' for f in copies)
+docs = Path(sys.argv[1])
+assert (docs / 'Attach fixture.txt').read_text() == 'PocketPi attachment proof.\n'
+assert not list((docs / 'Attachments').glob('*/Attach fixture.txt'))
 PY
 if [[ $family == iPad ]]; then
   support="$data/Library/Application Support"
@@ -161,7 +163,8 @@ from pathlib import Path
 import json,sys
 state=Path(sys.argv[1])
 auth=json.loads((state/'auth.json').read_bytes())
-assert 'openai' not in auth and 'fixture' in auth
+assert 'ui-check' not in auth and 'fixture' in auth
+assert 'ui-check' not in json.loads((state/'models.json').read_bytes())['providers']
 settings=json.loads((state/'settings.json').read_bytes())
 assert settings['retry']['enabled'] is False
 assert settings['images']['autoResize'] is False

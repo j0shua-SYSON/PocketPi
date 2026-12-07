@@ -1,26 +1,52 @@
 import SwiftUI
 import SwiftTerm
+import GameController
+import CoreHaptics
 
 struct TerminalScreen: View {
     @ObservedObject var session:PocketTerminalSession
     let visible:Bool
     let workspaceReady:Bool
+    let folderName:String
+    let startupStatus:String
     let failure:Notebook.RuntimeFailure?
     let retry:() -> Void
+    let openLink:(URL) -> Void
+    @State private var query = ""
+    @State private var searching = false
+    @State private var matchFound = true
+    @State private var confirmEnd = false
+    @State private var externalLink:URL?
+    @AppStorage("terminalFontSize") private var fontSize = 14.0
+    @AppStorage("terminalOptionMeta") private var optionMeta = false
+    @Environment(\.openURL) private var systemOpen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var textSize
 
+    @Environment(\.verticalSizeClass) private var heightClass
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         VStack(spacing:0) {
+            if searching {
+                HStack {
+                    TextField("Find in Terminal",text:$query).onSubmit { matchFound = session.display.findNext(query) }
+                    Button("Previous",systemImage:"chevron.up") { matchFound = session.display.findPrevious(query) }
+                    Button("Next",systemImage:"chevron.down") { matchFound = session.display.findNext(query) }
+                    Button("Done") { searching = false }
+                }.labelStyle(.iconOnly).padding(.horizontal)
+                if !matchFound { Text("No matches").font(.footnote) }
+            }
             if case .stopped(let message) = session.phase {
                 HStack {
                     Text(message).font(.callout).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Start shell") { session.start() }
+                    Button("Start Shell") { session.start() }.buttonStyle(.bordered).frame(minHeight:44)
                 }.padding(.horizontal).padding(.vertical,6)
             }
-            TerminalSurface(session:session,acceptsInput:visible && session.phase == .running,reduceMotion:reduceMotion,textSize:textSize)
-                .padding(.horizontal,5)
+            TerminalSurface(session:session,acceptsInput:visible && session.phase == .running,reduceMotion:reduceMotion,textSize:textSize,pointSize:fontSize,optionMeta:optionMeta,openLink:{ url in
+                if ["http","https"].contains(url.scheme?.lowercased() ?? "") { openLink(url) } else { externalLink = url }
+            })
+                .padding(.horizontal,8)
         }
         .overlay {
             if !workspaceReady, let failure {
@@ -29,10 +55,38 @@ struct TerminalScreen: View {
                 } description: {
                     Text(failure.message)
                 } actions: {
-                    if failure.canRetry { Button("Retry",action:retry) }
+                    if failure.canRetry { Button("Restart Pi",action:retry) }
                 }
-            } else if session.phase == .idle || session.phase == .starting { ProgressView("Opening terminal…") }
+            } else if session.phase == .idle || session.phase == .starting { ProgressView(workspaceReady ? "Starting shell…" : startupStatus) }
         }
+        .navigationTitle(folderName.isEmpty ? "Terminal" : "Terminal · " + folderName)
+        .toolbar(visible && heightClass == .compact ? .hidden : .automatic,for:.tabBar)
+        .animation(reduced ? nil : .default,value:session.phase)
+        .toolbar {
+            if visible {
+                ToolbarItem(placement:.primaryAction) {
+                    Menu {
+                        Button("Paste",systemImage:"doc.on.clipboard") { session.display.paste(nil) }.disabled(session.phase != .running)
+                        Button("Copy Output",systemImage:"doc.on.doc") {
+                            UIPasteboard.general.string = session.display.terminalContentSnapshot(region:.all)?.rows.map(\.text).joined(separator:"\n")
+                        }
+                        Button("Find in Terminal",systemImage:"magnifyingglass") { searching = true }.keyboardShortcut("f")
+                        Button("Larger Text",systemImage:"textformat.size.larger") { fontSize = min(26,fontSize+1) }.keyboardShortcut("+")
+                        Button("Smaller Text",systemImage:"textformat.size.smaller") { fontSize = max(10,fontSize-1) }.keyboardShortcut("-")
+                        Toggle("Use Option as Meta",isOn:$optionMeta)
+                        Button("Clear Output",systemImage:"clear") { session.display.resetToInitialState() }.keyboardShortcut("k")
+                        Button("End Shell",systemImage:"stop.circle",role:.destructive) { confirmEnd = true }.disabled(session.phase != .running)
+                    } label: { Label("Terminal actions",systemImage:"ellipsis") }
+                }
+            }
+        }
+        .confirmationDialog("End this shell and its running command?",isPresented:$confirmEnd,titleVisibility:.visible) {
+            Button("End Shell",role:.destructive,action:session.end)
+        }
+        .alert("Open external link?",isPresented:Binding(get:{ externalLink != nil },set:{ if !$0 { externalLink = nil } }),presenting:externalLink) { url in
+            Button("Open") { systemOpen(url) }
+            Button("Cancel",role:.cancel) {}
+        } message: { url in Text(verbatim:url.absoluteString) }
         .task(id:visible && workspaceReady) {
             if visible && workspaceReady && session.phase == .idle { session.start() }
         }
@@ -44,13 +98,21 @@ private struct TerminalSurface:UIViewRepresentable {
     let acceptsInput:Bool
     let reduceMotion:Bool
     let textSize:DynamicTypeSize
+    let pointSize:Double
+    let optionMeta:Bool
+    let openLink:(URL) -> Void
     func makeUIView(context:Context) -> PocketTerminalDisplay { session.display }
     func updateUIView(_ view:PocketTerminalDisplay,context:Context) {
-        let font = UIFontMetrics(forTextStyle:.body).scaledFont(for:.monospacedSystemFont(ofSize:15,weight:.regular),compatibleWith:view.traitCollection)
+        let font = UIFontMetrics(forTextStyle:.body).scaledFont(for:.monospacedSystemFont(ofSize:pointSize,weight:UIAccessibility.isBoldTextEnabled ? .medium : .regular),maximumPointSize:32,compatibleWith:view.traitCollection)
         if view.font != font { view.font = font }
         if view.reduceMotionEnabled != reduceMotion {
             view.reduceMotionEnabled = reduceMotion
             view.setCursorStyle(reduceMotion ? .steadyBlock : .blinkBlock)
+        }
+        view.openLink = openLink
+        view.optionAsMetaKey = optionMeta
+        if acceptsInput && !view.acceptsInput && GCKeyboard.coalesced != nil {
+            DispatchQueue.main.async { [weak view] in if view?.acceptsInput == true { _ = view?.becomeFirstResponder() } }
         }
         view.acceptsInput = acceptsInput
         if !acceptsInput && view.isFirstResponder { view.resignFirstResponder() }
@@ -61,11 +123,28 @@ private struct TerminalSurface:UIViewRepresentable {
 final class PocketTerminalDisplay:TerminalView, TerminalViewDelegate {
     private weak var session:PocketTerminalSession?
     var reduceMotionEnabled:Bool?
+    var openLink:((URL) -> Void)?
     var acceptsInput = false
+    private var announcement:DispatchWorkItem?
+    private let feedback = UIImpactFeedbackGenerator(style:.light)
+    private let bellLabel = UILabel()
+    private var keyboardObservers:[NSObjectProtocol] = []
+    private lazy var keys = TerminalKeys(display:self)
+    private func updateKeys() {
+        let next:UIView? = GCKeyboard.coalesced == nil ? keys : nil
+        guard inputAccessoryView !== next else { return }
+        inputAccessoryView = next
+        if isFirstResponder { reloadInputViews() }
+    }
+    override func becomeFirstResponder() -> Bool {
+        feedback.prepare()
+        return super.becomeFirstResponder()
+    }
+    deinit { keyboardObservers.forEach(NotificationCenter.default.removeObserver) }
     override var canBecomeFirstResponder:Bool { acceptsInput && super.canBecomeFirstResponder }
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned { controlModifier = false }
+        if resigned { controlModifier = false; metaModifier = false; (inputAccessoryView as? TerminalKeys)?.endRepeat() }
         return resigned
     }
     init(session:PocketTerminalSession) {
@@ -74,8 +153,34 @@ final class PocketTerminalDisplay:TerminalView, TerminalViewDelegate {
         terminalDelegate = self
         accessibilityIdentifier = "terminal-screen"
         accessibilityLabel = "Terminal"
-        inputAccessoryView = TerminalKeys(display:self)
-        keyboardDismissMode = .interactive
+        updateKeys()
+        for name in [NSNotification.Name.GCKeyboardDidConnect,NSNotification.Name.GCKeyboardDidDisconnect] {
+            keyboardObservers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in self?.updateKeys() })
+        }
+        keyboardDismissMode = .none
+        optionAsMetaKey = false
+        changeScrollback(10_000)
+        linkHighlightMode = .always
+        linkColor = .link
+        indicatorStyle = .default
+        accessibilityHint = "Double-tap to type"
+        updateAppearance()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self,UITraitAccessibilityContrast.self]) { (view:PocketTerminalDisplay, _:UITraitCollection) in view.updateAppearance() }
+    }
+    private func updateAppearance() {
+        nativeBackgroundColor = UIColor.systemBackground.resolvedColor(with:traitCollection)
+        nativeForegroundColor = UIColor.label.resolvedColor(with:traitCollection)
+        minimumContrastRatio = traitCollection.accessibilityContrast == .high ? 7 : 4.5
+        selectedTextBackgroundColor = UIColor.systemBlue.withAlphaComponent(0.28)
+        let light = traitCollection.userInterfaceStyle != .dark
+        let palette:[UInt32] = light
+            ? [0x252528,0xA11A22,0x206036,0x79530A,0x174CAC,0x8B317E,0x06656D,0x66666A,0x535356,0xBF2938,0x287041,0x7D5900,0x1E61BD,0x873A94,0x00707A,0x353538]
+            : [0x202024,0xFA7979,0x7BD690,0xE5C36D,0x85ADFF,0xDEA2F0,0x7ACED9,0xCDD0D3,0x8B8D91,0xFF9898,0x9EE4A9,0xF8D88C,0xA8C2FF,0xEBB6F9,0x9BE1E7,0xF4F5F6]
+        installColors(palette.map { SwiftTerm.Color(red8:UInt16(($0 >> 16) & 255),green8:UInt16(($0 >> 8) & 255),blue8:UInt16($0 & 255)) })
+        caretColor = .label
+    }
+    func requestOpenLink(source:TerminalView,request:TerminalLinkRequest) {
+        if let url = URL(string:request.link), url.scheme != nil { openLink?(url) }
     }
     required init?(coder:NSCoder) { return nil }
     override var accessibilityValue:String? {
@@ -87,32 +192,63 @@ final class PocketTerminalDisplay:TerminalView, TerminalViewDelegate {
     func setTerminalTitle(source:TerminalView,title:String) {}
     func hostCurrentDirectoryUpdate(source:TerminalView,directory:String?) {}
     func scrolled(source:TerminalView,position:Double) {}
-    func rangeChanged(source:TerminalView,startY:Int,endY:Int) {}
-    func bell(source:TerminalView) { if window != nil { UIImpactFeedbackGenerator(style:.light).impactOccurred() } }
-    func clipboardCopy(source:TerminalView,content:Data) {}
+    func rangeChanged(source:TerminalView,startY:Int,endY:Int) {
+        guard window != nil, UIAccessibility.isVoiceOverRunning else { return }
+        announcement?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            let line = self?.terminalContentSnapshot(region:.viewport)?.rows.last(where:{ !$0.text.trimmingCharacters(in:.whitespaces).isEmpty })?.text
+            if let line { UIAccessibility.post(notification:.announcement,argument:line) }
+        }
+        announcement = item
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.7,execute:item)
+    }
+    func bell(source:TerminalView) {
+        guard window != nil else { return }
+        if CHHapticEngine.capabilitiesForHardware().supportsHaptics { feedback.impactOccurred(); feedback.prepare() }
+        else {
+            bellLabel.text = "  Bell  "; bellLabel.font = .preferredFont(forTextStyle:.caption1)
+            bellLabel.backgroundColor = .secondarySystemBackground; bellLabel.textColor = .label
+            bellLabel.sizeToFit(); bellLabel.frame.origin = CGPoint(x:bounds.maxX-bellLabel.bounds.width-8,y:bounds.minY+8)
+            addSubview(bellLabel)
+            NSObject.cancelPreviousPerformRequests(withTarget:bellLabel)
+            bellLabel.perform(#selector(UIView.removeFromSuperview),with:nil,afterDelay:0.7)
+        }
+        UIAccessibility.post(notification:.announcement,argument:"Terminal bell")
+    }
+    func clipboardCopy(source:TerminalView,content:Data) {
+        if window != nil, content.count <= 65536, let value = String(data:content,encoding:.utf8) { UIPasteboard.general.string = value }
+    }
     func clipboardRead(source:TerminalView) -> Data? { nil }
     func iTermContent(source:TerminalView,content:ArraySlice<UInt8>) {}
 }
 
-private final class TerminalKeys:UIInputView {
+private final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
+    var enableInputClicksWhenVisible:Bool { true }
+    private let feedback = UISelectionFeedbackGenerator()
     private weak var display:PocketTerminalDisplay?
     private let control = UIButton(type:.system)
-    override var intrinsicContentSize:CGSize { CGSize(width:UIView.noIntrinsicMetric,height:50) }
+    private var repeating:Timer?
+    func endRepeat() { repeating?.invalidate(); repeating = nil }
+    override var intrinsicContentSize:CGSize { CGSize(width:UIView.noIntrinsicMetric,height:traitCollection.verticalSizeClass == .compact ? 42 : max(48,min(64,UIFontMetrics.default.scaledValue(for:48)))) }
     init(display:PocketTerminalDisplay) {
         self.display = display
         super.init(frame:CGRect(x:0,y:0,width:360,height:50),inputViewStyle:.keyboard)
         autoresizingMask = [.flexibleWidth]
+        addInteraction(UILargeContentViewerInteraction())
         let scroll = UIScrollView()
+        scroll.delaysContentTouches = false
         scroll.showsHorizontalScrollIndicator = false
         scroll.alwaysBounceHorizontal = false
         let row = UIStackView()
         row.axis = .horizontal
         row.spacing = 3
         row.alignment = .center
-        for name in ["Esc","Tab","Ctrl","←","↑","↓","→","/","|","-","~","_","\\"] {
+        for name in ["Esc","Tab","Ctrl","←","↑","↓","→","/","|","-","~","_","\\","Alt","Home","End","PgUp","PgDn"] {
             let button = name == "Ctrl" ? control : UIButton(type:.system)
             var config = UIButton.Configuration.gray()
             config.title = name
+            config.baseForegroundColor = .label
+            config.baseBackgroundColor = .secondarySystemBackground
             config.cornerStyle = .medium
             config.contentInsets = NSDirectionalEdgeInsets(top:3,leading:6,bottom:3,trailing:6)
             button.configuration = config
@@ -120,8 +256,22 @@ private final class TerminalKeys:UIInputView {
             button.accessibilityLabel = labels[name]
             button.accessibilityIdentifier = "terminal-key-" + (labels[name] ?? name)
             button.widthAnchor.constraint(greaterThanOrEqualToConstant:44).isActive = true
-            button.heightAnchor.constraint(equalToConstant:44).isActive = true
-            button.addAction(UIAction { [weak self] _ in self?.press(name) },for:.touchUpInside)
+            button.heightAnchor.constraint(equalTo:row.heightAnchor,constant:-4).isActive = true
+            button.addAction(UIAction { _ in UIDevice.current.playInputClick() },for:.touchDown)
+            button.showsLargeContentViewer = true
+            button.largeContentTitle = button.accessibilityLabel
+            if ["←","↑","↓","→"].contains(name) {
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self else { return }
+                    self.endRepeat()
+                    self.press(name)
+                    let timer = Timer(timeInterval:0.1,repeats:true) { [weak self] _ in self?.press(name) }
+                    timer.fireDate = Date().addingTimeInterval(0.45)
+                    RunLoop.main.add(timer,forMode:.common)
+                    self.repeating = timer
+                },for:.touchDown)
+                button.addAction(UIAction { [weak self] _ in self?.endRepeat() },for:[.touchUpInside,.touchUpOutside,.touchCancel,.touchDragExit])
+            } else { button.addAction(UIAction { [weak self] _ in self?.press(name) },for:.touchUpInside) }
             row.addArrangedSubview(button)
         }
         let hide = UIButton(type:.system)
@@ -163,7 +313,11 @@ private final class TerminalKeys:UIInputView {
             if name == "Esc" || name == "Tab" { display.controlModifier = false }
         }
         switch name {
-        case "Ctrl": display.controlModifier.toggle(); updateControl()
+        case "Ctrl": display.controlModifier.toggle(); feedback.selectionChanged(); updateControl()
+        case "Alt": display.metaModifier.toggle()
+        case "Home","End","PgUp","PgDn":
+            let sequence = ["Home":"\u{1b}[H","End":"\u{1b}[F","PgUp":"\u{1b}[5~","PgDn":"\u{1b}[6~"]
+            if let bytes = sequence[name]?.utf8 { display.send(data:Array(bytes)[...]) }
         case "Esc": display.send(data:[0x1b][...])
         case "Tab": display.send(data:[0x09][...])
         case "←": display.sendKeyLeft()

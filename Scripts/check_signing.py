@@ -1,4 +1,4 @@
-"""Inspect the identity of the main iOS app in a locally re-signed PocketPi IPA."""
+"""Inspect the identity of the iOS app and its embedded extensions in a locally re-signed PocketPi IPA."""
 
 import argparse
 from datetime import datetime, timezone
@@ -22,7 +22,7 @@ def profile_allows(pattern, identifier):
     return pattern.endswith("*") and pattern.count("*") == 1 and identifier.startswith(start) and len(identifier) > len(start)
 
 
-def check_identity(bundle, profile, signed):
+def check_identity(bundle, profile, signed, required_groups=()):
     allowed = profile.get("Entitlements", {})
     if not isinstance(allowed, dict):
         raise ValueError("The provisioning profile has no entitlement dictionary.")
@@ -38,7 +38,14 @@ def check_identity(bundle, profile, signed):
     expires = profile.get("ExpirationDate")
     if not isinstance(expires, datetime) or expires.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
         raise ValueError("The provisioning profile is expired or has no expiration date.")
+    group_key = "com.apple.security.application-groups"
+    authorized_groups = allowed.get(group_key, [])
+    if not isinstance(authorized_groups, list) or any(group not in authorized_groups for group in required_groups):
+        raise ValueError("The provisioning profile must authorize the PocketPi App Group for sharing.")
     if signed is not None:
+        groups = signed.get(group_key, [])
+        if not isinstance(groups, list) or any(group not in authorized_groups for group in groups) or any(group not in groups for group in required_groups):
+            raise ValueError("The signed App Groups must include the required group and match the profile.")
         if signed.get("application-identifier") != expected:
             raise ValueError("The signed App ID does not match the profile prefix and bundle ID.")
         team = signed.get("com.apple.developer.team-identifier")
@@ -91,6 +98,38 @@ $payload = $cms.ContentInfo.Content
     raise ValueError("Run this check on Windows or macOS.")
 
 
+def inspect_bundle(archive, members, folder, info_path, ldid, expected_bundle=None, required_groups=()):
+    info = plistlib.loads(archive.read(info_path))
+    if not isinstance(info, dict):
+        raise ValueError("The bundle has an invalid Info.plist.")
+    root = info_path.rsplit("/", 1)[0]
+    bundle = info.get("CFBundleIdentifier", "")
+    binary = info.get("CFBundleExecutable", "")
+    if not isinstance(bundle, str) or not re.fullmatch(r"[A-Za-z0-9.-]+", bundle):
+        raise ValueError("The bundle has an invalid bundle ID.")
+    if not isinstance(binary, str) or not binary or "/" in binary or "\\" in binary or members.count(root + "/" + binary) != 1:
+        raise ValueError("The bundle has no unique executable matching its Info.plist.")
+    if expected_bundle is not None and bundle != expected_bundle:
+        raise ValueError("An extension bundle ID does not match its containing app.")
+    print("Bundle ID:", bundle)
+    member = root + "/embedded.mobileprovision"
+    if member not in members:
+        raise ValueError("No embedded provisioning profile. Check the re-signed IPA from your signer.")
+    if members.count(member) != 1:
+        raise ValueError("The bundle contains multiple embedded profiles.")
+    profile = decode_profile(archive.read(member), folder)
+    signed = None
+    if ldid or sys.platform == "darwin":
+        executable = folder / "executable"
+        with archive.open(root + "/" + binary) as src, executable.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+        command = [ldid.resolve(), "-e"] if ldid else ["/usr/bin/codesign", "--display", "--entitlements", "-", "--xml"]
+        signed = read_tool_plist([*command, executable], "Could not read signed entitlements from the executable.")
+    distribution = check_identity(bundle, profile, signed, required_groups)
+    print(distribution)
+    return bundle, signed is not None
+
+
 def inspect(ipa, ldid=None):
     scratch = Path(__file__).resolve().parents[1] / "work" / "tmp"
     scratch.mkdir(parents=True, exist_ok=True)
@@ -100,33 +139,24 @@ def inspect(ipa, ldid=None):
         infos = [name for name in members if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", name)]
         if len(infos) != 1:
             raise ValueError("Expected one main app in the IPA.")
-        info = plistlib.loads(archive.read(infos[0]))
-        if not isinstance(info, dict):
-            raise ValueError("The main app has an invalid Info.plist.")
-        root = infos[0].rsplit("/", 1)[0]
-        bundle = info.get("CFBundleIdentifier", "")
-        binary = info.get("CFBundleExecutable", "")
-        if not isinstance(bundle, str) or not re.fullmatch(r"[A-Za-z0-9.-]+", bundle):
-            raise ValueError("The main app has an invalid bundle ID.")
-        if not isinstance(binary, str) or not binary or "/" in binary or "\\" in binary or members.count(root + "/" + binary) != 1:
-            raise ValueError("The main app has no unique executable matching its Info.plist.")
-        print("Bundle ID:", bundle)
-        member = root + "/embedded.mobileprovision"
-        if member not in members:
-            raise ValueError("No embedded provisioning profile. Check the re-signed IPA from your signer.")
-        if members.count(member) != 1:
-            raise ValueError("The main app contains multiple embedded profiles.")
-        profile = decode_profile(archive.read(member), folder)
-        signed = None
-        if ldid or sys.platform == "darwin":
-            executable = folder / "executable"
-            with archive.open(root + "/" + binary) as src, executable.open("wb") as dst:
-                shutil.copyfileobj(src, dst)
-            command = [ldid.resolve(), "-e"] if ldid else ["/usr/bin/codesign", "--display", "--entitlements", "-", "--xml"]
-            signed = read_tool_plist([*command, executable], "Could not read signed entitlements from the main executable.")
-        distribution = check_identity(bundle, profile, signed)
-        print(distribution)
-        if signed is None:
+        main = infos[0]
+        group = ("group.com.j0shua.PocketPi",)
+        bundle, signed = inspect_bundle(archive, members, folder, main, ldid, required_groups=group)
+        plugins = main.rsplit("/", 1)[0] + "/PlugIns/"
+        paths = [name for name in members if name.startswith(plugins) and re.fullmatch(r"[^/]+\.appex/Info\.plist",name[len(plugins):])]
+        seen = set()
+        for path in paths:
+            extension_info = plistlib.loads(archive.read(path))
+            kind = extension_info.get("NSExtension", {}).get("NSExtensionPointIdentifier")
+            suffix = {"com.apple.share-services": ".Share", "com.apple.widgetkit-extension": ".Status"}.get(kind)
+            if not suffix or suffix in seen:
+                raise ValueError("Unexpected or duplicate extension in the IPA.")
+            seen.add(suffix)
+            _, checked = inspect_bundle(archive,members,folder,path,ldid,bundle + suffix,group if suffix == ".Share" else ())
+            signed = signed and checked
+        if seen != {".Share", ".Status"}:
+            raise ValueError("The IPA must include the Share and Live Activity extensions.")
+        if not signed:
             print("Profile matches the bundle. To check the signed executable, pass --ldid PATH or run on macOS.")
             return 2
         print("The inspected signing identities match.")

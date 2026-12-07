@@ -1,0 +1,179 @@
+--- a/Sources/SwiftTerm/iOS/iOSTerminalView.swift
++++ b/Sources/SwiftTerm/iOS/iOSTerminalView.swift
+@@ -409,6 +409,8 @@
+     var cellDimension: CellDimension
+     /// The backing scale `cellDimension` was snapped to; see `computeFontDimensions`.
+     var cellDimensionBackingScale: CGFloat = 1
++    let preeditLabel = UILabel()
++    private var storedSelectionMenu:UIInteraction?
+     var caretView: CaretView?
+     var _lineSpacing: CGFloat = 1.0
+     var terminal: Terminal!
+@@ -915,21 +917,18 @@
+     ///  - pos: the location where this was triggered in the buffer, it used at a later point
+     ///  to auto-select a word
+     func showContextMenu (forRegion: CGRect, pos: Position) {
+-        let items: [UIMenuItem] = []
+-        
+         lastLongSelect = pos
+         lastLongSelectRegion = forRegion
+-
+-        //GAR: Declutter context menu
+-        //items.append (UIMenuItem(title: "Reset", action: #selector(resetCmd)))
+-        
+-        // Configure the shared menu controller
+-        let menuController = UIMenuController.shared
+-        menuController.menuItems = items
+-        
+-        // Set the location of the menu in the view.
+-        //let menuLocation = CGRect (origin: at, size: CGSize (width: cellDimension.width, height: cellDimension.height))
+-        menuController.showMenu(from: self, rect: forRegion)
++        if #available(iOS 16.0,*) {
++            if storedSelectionMenu == nil {
++                let menu = UIEditMenuInteraction(delegate:self)
++                addInteraction(menu); storedSelectionMenu = menu
++            }
++            (storedSelectionMenu as? UIEditMenuInteraction)?.presentEditMenu(with:UIEditMenuConfiguration(identifier:nil,sourcePoint:CGPoint(x:forRegion.midX,y:forRegion.midY)))
++        } else {
++            _ = becomeFirstResponder()
++            UIMenuController.shared.showMenu(from:self,rect:forRegion)
++        }
+     }
+     
+     // This is a position relative to the buffer
+@@ -956,7 +955,6 @@
+     @objc func longPress (_ gestureRecognizer: UILongPressGestureRecognizer)
+     {
+          if gestureRecognizer.state == .began {
+-             let _ = self.becomeFirstResponder()
+              let tapLocation = gestureRecognizer.location(in: gestureRecognizer.view)
+              let tapRegion = makeContextMenuRegionForTap (point: tapLocation)
+              
+@@ -1684,7 +1682,7 @@
+     func setupGestures ()
+     {
+         let longPress = UILongPressGestureRecognizer (target: self, action: #selector(longPress(_:)))
+-        longPress.minimumPressDuration = 0.7
++        longPress.minimumPressDuration = 0.45
+         addGestureRecognizer(longPress)
+         
+         let singleTap = TerminalTapGestureRecognizer (target: self, action: #selector(singleTap(_:)))
+@@ -2854,7 +2852,8 @@
+         if !withTerminal({ $0.keyboardEnhancementFlags }).isEmpty {
+             sendKittyTextInput(textToInsert, applyModifiers: applyModifiers)
+         } else if applyModifiers && (terminalAccessory?.controlModifier ?? controlModifier) {
+-            self.send(applyControlToEventCharacters(textToInsert))
++            let controlBytes = applyControlToEventCharacters(textToInsert)
++            if controlBytes.isEmpty { self.send(txt:textToInsert) } else { self.send(controlBytes) }
+             terminalAccessory?.controlModifier = false
+             controlModifier = false
+         } else if applyModifiers && metaModifier {
+@@ -4696,4 +4695,20 @@
+ 
+ #endif
+ 
++
++#if canImport(UIKit) && !os(watchOS)
++@available(iOS 16.0,*)
++extension TerminalView:UIEditMenuInteractionDelegate {
++    public func editMenuInteraction(_ interaction:UIEditMenuInteraction,menuFor configuration:UIEditMenuConfiguration,suggestedActions:[UIMenuElement]) -> UIMenu? {
++        var actions:[UIMenuElement] = []
++        if selectionActive {
++            actions.append(UIAction(title:NSLocalizedString("Copy",comment:"Copy selected terminal text"),image:UIImage(systemName:"doc.on.doc")) { [weak self] _ in self?.copy(nil) })
++        } else {
++            actions.append(UIAction(title:NSLocalizedString("Select word",comment:"Select terminal text")) { [weak self] _ in self?.select(nil) })
++        }
++        actions.append(UIAction(title:NSLocalizedString("Select all",comment:"Select all terminal text")) { [weak self] _ in self?.selectAll(nil) })
++        return UIMenu(children:actions)
++    }
++}
++#endif
+ #endif // !SWIFTTERM_EMBEDDED
+--- a/Sources/SwiftTerm/iOS/iOSTextInput.swift
++++ b/Sources/SwiftTerm/iOS/iOSTextInput.swift
+@@ -125,6 +125,19 @@
+     }
+ 
+     func endTextInputEdit() {
++        if let range = _markedTextRange, let mark = text(in:range), !mark.isEmpty, let caretView {
++            preeditLabel.isUserInteractionEnabled = false
++            preeditLabel.isAccessibilityElement = false
++            preeditLabel.font = font
++            preeditLabel.textColor = .label
++            preeditLabel.backgroundColor = .secondarySystemBackground
++            preeditLabel.attributedText = NSAttributedString(string:mark,attributes:[.underlineStyle:NSUnderlineStyle.single.rawValue])
++            if preeditLabel.superview == nil { addSubview(preeditLabel) }
++            preeditLabel.sizeToFit()
++            let cursor = caretView.convert(caretView.bounds,to:self)
++            preeditLabel.frame.origin = CGPoint(x:max(bounds.minX,min(cursor.minX,bounds.maxX-preeditLabel.bounds.width)),y:cursor.minY)
++            bringSubviewToFront(preeditLabel)
++        } else { preeditLabel.removeFromSuperview() }
+         inputDelegate?.textDidChange(self)
+         inputDelegate?.selectionDidChange(self)
+         uitiLog("endTextInputEdit \(textInputStateDescription())")
+@@ -413,11 +426,11 @@
+     }
+             
+     public func firstRect(for range: UITextRange) -> CGRect {
+-        return bounds
++        if preeditLabel.superview != nil { return preeditLabel.frame }; return caretRect(for:range.start)
+     }
+     
+     public func caretRect(for position: UITextPosition) -> CGRect {
+-        return bounds
++        return caretView.map { $0.convert($0.bounds,to:self) } ?? .zero
+     }
+     
+     public func selectionRects(for range: UITextRange) -> [UITextSelectionRect] {
+--- a/Sources/SwiftTerm/iOS/iOSCaretView.swift
++++ b/Sources/SwiftTerm/iOS/iOSCaretView.swift
+@@ -10,6 +10,7 @@
+ #if os(iOS) || os(visionOS)
+ import Foundation
+ import UIKit
++import Accessibility
+ import CoreText
+ import CoreGraphics
+ 
+@@ -65,6 +66,11 @@
+         center.removeObserver(self, name: UIScene.didActivateNotification, object: nil)
+         center.removeObserver(self, name: UIScene.willDeactivateNotification, object: nil)
+         center.removeObserver(self, name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
++        if #available(iOS 18.0,visionOS 2.0,*) {
++            let change = AccessibilitySettings.prefersNonBlinkingTextInsertionIndicatorDidChangeNotification
++            center.removeObserver(self,name:change,object:nil)
++            if window != nil { center.addObserver(self,selector:#selector(foreground),name:change,object:nil) }
++        }
+         if let scene = window?.windowScene {
+             center.addObserver(self, selector: #selector(foreground), name: UIScene.didActivateNotification, object: scene)
+             center.addObserver(self, selector: #selector(disableAnimations), name: UIScene.willDeactivateNotification, object: scene)
+@@ -79,6 +85,7 @@
+             disableAnimations()
+             return
+         }
++        if #available(iOS 18.0,visionOS 2.0,*), AccessibilitySettings.prefersNonBlinkingTextInsertionIndicator { disableAnimations(); return }
+         guard blinkTimer == nil else { return }
+         let timer = Timer(timeInterval: 0.7, target: self, selector: #selector(toggleCaret), userInfo: nil, repeats: true)
+         timer.fireDate = Date(timeIntervalSinceNow: 0.7)
+@@ -95,7 +102,11 @@
+     }
+ 
+     @objc private func toggleCaret() {
+-        setCaretOpacity(layer.opacity == 1 ? 0 : 1)
++        let previous = layer.opacity, next:Float = previous == 1 ? 0 : 1
++        setCaretOpacity(next)
++        let fade = CABasicAnimation(keyPath:"opacity")
++        fade.fromValue = previous; fade.toValue = next; fade.duration = 0.13
++        layer.add(fade,forKey:"caret.fade")
+     }
+     
+     func setText (_ data: CaretRenderData) {
+@@ -138,7 +149,7 @@
+     @objc func disableAnimations() {
+         blinkTimer?.invalidate()
+         blinkTimer = nil
+-        setCaretOpacity(1)
++        layer.removeAnimation(forKey:"caret.fade"); setCaretOpacity(1)
+     }
+ 
+     /// Makes the cursor visible now and delays the next blink cycle. Repeated

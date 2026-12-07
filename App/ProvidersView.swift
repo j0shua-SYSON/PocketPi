@@ -1,74 +1,89 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import GameController
 
-private enum ProviderRoute: Hashable {
+enum ProviderRoute: Hashable {
     case providers, add, preset(String), endpoint(String, Bool)
     case models(String), more(String)
 }
 
 struct ModelsView: View {
-    @ObservedObject var book: Notebook
-    var onNavigate:() -> Void = {}
+    @Bindable var book:Notebook
+    var photosOnly = false
+    @State private var navigateToProvider:String?
+    @State private var searchSelection = 0
     @Environment(\.dismiss) private var dismiss
     @State private var path = [ProviderRoute]()
     @State private var query = ""
+    @State private var manage = false
 
     var body: some View {
         NavigationStack(path:$path) {
             List {
-                Button { path.append(.providers) } label: {
-                    Label(book.configuredProviders.isEmpty ? "Connect a provider" : "Manage providers",systemImage:"key")
-                }.accessibilityIdentifier("manage-providers")
-                if let missing = book.unavailableModel {
+                if query.isEmpty { Button { manage = true } label: {
+                    Label(book.configuredProviders.isEmpty ? "Connect a Provider" : "Manage Providers",systemImage:"key")
+                }.accessibilityIdentifier("manage-providers") }
+                if query.isEmpty {
+                    let recent = book.recentModels.compactMap { id in book.models.first { $0.id == id && (!photosOnly || $0.acceptsImages) } }
+                    if !recent.isEmpty {
+                        Section("Recently used") { ForEach(recent.prefix(3)) { choice in modelRow(choice) } }
+                    }
+                }
+                if query.isEmpty, let id = book.model?.provider {
+                    let ids = Set(book.featuredModels[id] ?? [])
+                    let items = book.models.filter { $0.provider == id && ids.contains($0.model) && (!photosOnly || $0.acceptsImages) && !book.recentModels.contains($0.id) }
+                    if !items.isEmpty { Section { ForEach(items.prefix(3)) { choice in modelRow(choice) } } header: { Text(book.providers.name(id)).textCase(nil) } }
+                }
+                if query.isEmpty, let missing = book.unavailableModel {
                     Text("Your selected model, " + missing + ", is unavailable. Choose a model to continue.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-                if book.effortLevels.count > 1 {
-                    Picker("Thinking effort",selection:Binding(get:{book.effort},set:{book.send("set_thinking_level",["level":$0])})) {
-                        ForEach(book.effortLevels,id:\.self) { Text($0.capitalized).tag($0) }
-                    }.disabled(book.busy)
+                if query.isEmpty && book.effortLevels.count > 1 {
+                    Picker("Thinking effort",selection:Binding(get:{book.effort},set:{book.changeEffort($0)})) {
+                        ForEach(book.effortLevels,id:\.self) { Text($0 == "xhigh" ? "Extra high" : $0.capitalized).tag($0) }
+                    }.disabled(book.busy || !book.ready)
                 }
                 let filtered = book.models.filter { model in
-                    query.isEmpty || [model.id,model.name,book.providers.name(model.provider)].contains { $0.localizedCaseInsensitiveContains(query) }
+                    (!photosOnly || model.acceptsImages) && (query.isEmpty || [model.id,model.name,book.providers.name(model.provider)].contains { $0.localizedStandardContains(query) })
                 }
                 let groups = Dictionary(grouping:filtered,by:\.provider)
+                if book.busy { Text("Model changes are available when the current task finishes.").font(.footnote).foregroundStyle(.secondary) }
                 if query.isEmpty && (!groups.isEmpty || !book.configuredProviders.isEmpty) {
                     Section("Providers") {
                         ForEach(Set(groups.keys).union(book.configuredProviders).sorted { book.providers.name($0).localizedStandardCompare(book.providers.name($1)) == .orderedAscending },id:\.self) { provider in
                             NavigationLink(value:ProviderRoute.models(provider)) {
-                                HStack(spacing:12) {
-                                    Image(systemName:"cpu").foregroundStyle(.secondary)
-                                    VStack(alignment:.leading,spacing:3) {
-                                        Text(book.providers.name(provider))
-                                        if let active = book.model, active.provider == provider {
-                                            Text(active.name).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
+                                HStack(spacing:PocketSpacing.control) {
+
+                                    PocketRow(title:book.providers.name(provider),detail:book.model?.provider == provider ? book.model?.name ?? "" : "")
                                     Spacer()
-                                     if !book.loadingProviders && book.modelCatalogError == nil && book.status != "Pi stopped" {
-                                         Text(String(groups[provider]?.count ?? 0)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                     if !book.loadingProviders && book.modelCatalogError == nil && book.runtimeFailure == nil {
+                                         Text("\(groups[provider]?.count ?? 0) models").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                      }
                                 }
                             }.accessibilityIdentifier("models-provider-" + provider)
                         }
                     }
                 } else if !query.isEmpty {
-                    ForEach(groups.keys.sorted(),id:\.self) { provider in
-                        Section(book.providers.name(provider)) { ForEach(groups[provider] ?? []) { choice in modelRow(choice) } }
+                    ForEach(groups.keys.sorted { book.providers.name($0).localizedStandardCompare(book.providers.name($1)) == .orderedAscending },id:\.self) { provider in
+                        Section { ForEach(groups[provider] ?? []) { choice in modelRow(choice) } } header: { Text(book.providers.name(provider)).textCase(nil) }
                     }
                 }
-                if book.loadingProviders || book.modelCatalogError != nil || book.status == "Pi stopped" {
+                if book.loadingProviders || book.modelCatalogError != nil || book.runtimeFailure != nil {
                     ModelCatalogStatus(book:book)
                 } else if filtered.isEmpty && !query.isEmpty {
                     ContentUnavailableView.search(text:query)
                 }
-            }.navigationTitle("Models").navigationBarTitleDisplayMode(.inline)
+            }.refreshable { book.retryModelCatalog() }.navigationTitle("Models").navigationBarTitleDisplayMode(.inline)
              .pickerSearch("Search models",text:$query)
-             .toolbar { Button("Done") { dismiss() } }
+             .onSubmit(of:.search) { if let match = searchMatches.indices.contains(searchSelection) ? searchMatches[searchSelection] : searchMatches.first, book.ready && !book.busy { book.select(match); dismiss() } }
+             .onChange(of:query) { _,_ in searchSelection = 0 }
+             .onKeyPress(.downArrow) { moveResult(1) }
+             .onKeyPress(.upArrow) { moveResult(-1) }
+             .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
              .navigationDestination(for:ProviderRoute.self) { route in
                  switch route {
-                 case let .models(provider): ProviderModelsView(book:book,provider:provider,showMore:false,choose:{ book.select($0); dismiss() })
-                 case let .more(provider): ProviderModelsView(book:book,provider:provider,showMore:true,choose:{ book.select($0); dismiss() })
+                 case let .models(provider): ProviderModelsView(book:book,provider:provider,photosOnly:photosOnly,showMore:false,choose:{ book.select($0); dismiss() })
+                 case let .more(provider): ProviderModelsView(book:book,provider:provider,photosOnly:photosOnly,showMore:true,choose:{ book.select($0); dismiss() })
                  case .providers: ProvidersView(book:book,path:$path)
                  case .add: AddProviderView(book:book,path:$path)
                  case let .preset(id):
@@ -79,7 +94,23 @@ struct ModelsView: View {
                      ProviderEditor(book:book,preset:nil,endpoint:id,existing:existing) { path = [.providers] }
                  }
              }
-        }.onChange(of:path) { _,path in if !path.isEmpty { onNavigate() } }
+        }.sheet(isPresented:$manage,onDismiss:{
+            book.applyProviderChanges()
+            if let id = navigateToProvider { path = [.models(id)]; navigateToProvider = nil }
+        }) {
+            ProviderManagement(book:book,connected:{ id in navigateToProvider = id; manage = false })
+        }.onAppear { if book.configuredProviders.isEmpty && book.providerError == nil && book.models.isEmpty { manage = true } }
+    }
+    private var searchMatches:[ModelChoice] {
+        guard !query.isEmpty else { return [] }
+        return book.models.filter { model in
+            (!photosOnly || model.acceptsImages) && [model.id,model.name,book.providers.name(model.provider)].contains { $0.localizedStandardContains(query) }
+        }.sorted { book.providers.name($0.provider).localizedStandardCompare(book.providers.name($1.provider)) == .orderedAscending }
+    }
+    private func moveResult(_ delta:Int) -> KeyPress.Result {
+        guard !searchMatches.isEmpty else { return .ignored }
+        searchSelection = max(0,min(searchMatches.count-1,searchSelection+delta))
+        return .handled
     }
     private func modelRow(_ model:ModelChoice) -> some View {
         Button {
@@ -87,32 +118,35 @@ struct ModelsView: View {
             dismiss()
         } label: {
             HStack {
-                VStack(alignment:.leading,spacing:3) {
+                VStack(alignment:.leading,spacing:PocketSpacing.tight) {
                     Text(model.name).foregroundStyle(.primary)
                     if model.name != model.model { Text(model.model).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
+                if !query.isEmpty && searchMatches.indices.contains(searchSelection) && searchMatches[searchSelection].id == model.id { Image(systemName:"return").foregroundStyle(.secondary).accessibilityHidden(true) }
                 if book.model?.id == model.id { Image(systemName:"checkmark").accessibilityHidden(true) }
             }
-        }.disabled(book.busy).accessibilityAddTraits(book.model?.id == model.id ? .isSelected : [])
+        }.buttonStyle(.plain).disabled(book.busy || !book.ready).accessibilityAddTraits(book.model?.id == model.id ? .isSelected : [])
          .accessibilityIdentifier("model-" + model.id)
     }
 }
 
 private struct ModelCatalogStatus: View {
-    @ObservedObject var book:Notebook
+    @Bindable var book:Notebook
     var body: some View {
         if let failure = book.modelCatalogError {
             Section {
-                Text(failure)
-                Button("Try again") { book.retryModelCatalog() }.disabled(!book.ready)
-            } header: { Text("Couldn’t load models") }
-        } else if book.status == "Pi stopped" {
-            Text("Pi stopped before it could load the available models.").foregroundStyle(.secondary)
+                IssueLabel(failure)
+                if let detail = book.modelCatalogDetail { ErrorDetails(detail:detail) }
+                Button("Try Again") { book.retryModelCatalog() }.disabled(!book.ready)
+            }
+        } else if book.runtimeFailure != nil {
+            Text("The model list is unavailable.").foregroundStyle(.secondary)
+            if book.runtimeFailure?.canRetry == true { Button("Restart Pi",action:book.retryRuntime) }
         } else {
-            VStack(spacing:9) {
+            VStack(spacing:PocketSpacing.small) {
                 ProgressView().accessibilityIdentifier("provider-spinner").accessibilityHidden(true)
-                Text("Loading providers").font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("provider-status")
+                Text("Loading models…").font(.subheadline).foregroundStyle(.secondary).accessibilityIdentifier("provider-status")
             }.frame(maxWidth:.infinity,minHeight:86,alignment:.center)
              .multilineTextAlignment(.center)
              .listRowInsets(EdgeInsets(top:4,leading:12,bottom:4,trailing:12))
@@ -121,25 +155,45 @@ private struct ModelCatalogStatus: View {
 }
 
 private struct ProviderModelsView:View {
-    @ObservedObject var book:Notebook
+    @Bindable var book:Notebook
     let provider:String
+    var photosOnly = false
     let showMore:Bool
+    @State private var selectionIndex = 0
+    @State private var addingModel = false
+    @State private var newModel = ""
+    @State private var failure:String?
     let choose:(ModelChoice) -> Void
     @State private var query = ""
     var body:some View {
-        let items = book.models.filter { $0.provider == provider }
+        let items = book.models.filter { $0.provider == provider && (!photosOnly || $0.acceptsImages) }
         let byID = Dictionary(items.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
         let active = book.model.flatMap { $0.provider == provider ? $0 : nil }
         let featured = (book.featuredModels[provider] ?? []).map { provider + "/" + $0 }
         let first = featured.compactMap { byID[$0] }
-        let more = items.filter { !featured.contains($0.id) && $0.id != active?.id }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        let rows = query.isEmpty ? (showMore ? more : first) : items.filter { $0.name.localizedCaseInsensitiveContains(query) || $0.model.localizedCaseInsensitiveContains(query) }
         let dates = ProviderLibrary.releases[provider] ?? []
+        let defaultID = book.providers.presets.first { $0.id == provider }?.defaultModel
+        let promoted = first.filter { book.recentModels.contains($0.id) || $0.model == defaultID || (provider == "openrouter" && first.prefix(3).contains($0)) }
+        let updates = first.filter { !promoted.contains($0) }
+        let more = items.filter { !featured.contains($0.id) && $0.id != active?.id }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let rows = query.isEmpty ? (showMore ? more : promoted + updates) : items.filter { $0.name.localizedStandardContains(query) || $0.model.localizedStandardContains(query) }
         return List {
-            Section {
-                ForEach(rows) { item in row(item,date:dates.first(where:{ $0.id == item.model })?.date) }
-            } header: {
-                if !rows.isEmpty && !dates.isEmpty && !showMore && query.isEmpty { Text("Recent releases") }
+            if !showMore && query.isEmpty {
+                if !promoted.isEmpty {
+                    Section("Frequently Used") {
+                        ForEach(promoted) { item in row(item,date:nil) }
+                    }
+                }
+                if !updates.isEmpty {
+                    Section(dates.isEmpty ? "Featured Models" : "Recent Releases") {
+                        ForEach(updates) { item in row(item,date:dates.first(where:{ $0.id == item.model })?.date) }
+                    }
+                }
+            } else {
+                ForEach(rows) { item in
+                    row(item,date:dates.first(where:{ $0.id == item.model })?.date)
+                        .listRowBackground(!query.isEmpty && rows.indices.contains(selectionIndex) && item.id == rows[selectionIndex].id ? PocketFill.inset : nil)
+                }
             }
             if !showMore && query.isEmpty, let active, !featured.contains(active.id) {
                 Section("Selected") { row(active,date:nil) }
@@ -149,63 +203,140 @@ private struct ProviderModelsView:View {
                     LabeledContent("More models",value:String(more.count))
                 }.accessibilityIdentifier("more-models")
             }
-            if book.loadingProviders || book.modelCatalogError != nil || book.status == "Pi stopped" { ModelCatalogStatus(book:book) }
+            if !showMore && query.isEmpty {
+                Section {
+                    Button("Add Model ID",systemImage:"plus") { newModel = ""; addingModel = true }.disabled(!book.canEditProviders)
+                    Button("Refresh Model List",systemImage:"arrow.clockwise") { book.retryModelCatalog() }.disabled(!book.ready)
+                }
+            }
+            if let failure { IssueLabel(failure) }
+            if book.loadingProviders || book.modelCatalogError != nil || book.runtimeFailure != nil { ModelCatalogStatus(book:book) }
             else if items.isEmpty { Text("Pi has no available models for this provider. Check its credentials and configuration.").foregroundStyle(.secondary) }
             else if !query.isEmpty && rows.isEmpty { ContentUnavailableView.search(text:query) }
         }.navigationTitle(showMore ? "More models" : book.providers.name(provider)).navigationBarTitleDisplayMode(.inline)
-         .pickerSearch("Search this provider",text:$query)
+         .pickerSearch("Search models",text:$query)
+         .onChange(of:query) { selectionIndex = 0 }
+         .onKeyPress(.downArrow) { guard !rows.isEmpty else { return .ignored }; selectionIndex = min(rows.count-1,selectionIndex+1); return .handled }
+         .onKeyPress(.upArrow) { guard !rows.isEmpty else { return .ignored }; selectionIndex = max(0,selectionIndex-1); return .handled }
+         .onSubmit(of:.search) { if book.ready && !book.busy && rows.indices.contains(selectionIndex) { choose(rows[selectionIndex]) } }
+         .alert("Add Model ID",isPresented:$addingModel) {
+             TextField("Model ID",text:$newModel).textInputAutocapitalization(.never).autocorrectionDisabled()
+             Button("Add") { do { try book.changeProviders { try $0.addModel(newModel,provider:provider) }; book.applyProviderChanges() } catch { failure = error.localizedDescription } }
+             Button("Cancel",role:.cancel) {}
+         }
     }
     private func row(_ item:ModelChoice,date:String?) -> some View {
         Button { choose(item) } label: {
             HStack {
-                VStack(alignment:.leading,spacing:3) {
+                VStack(alignment:.leading,spacing:PocketSpacing.tight) {
                     Text(item.name).foregroundStyle(.primary)
-                    if let date { Text("Released " + date).font(.caption).foregroundStyle(.secondary) }
+                    if let date, let release = try? Date(date + "T00:00:00Z",strategy:.iso8601) { Text("Released " + release.formatted(date:.abbreviated,time:.omitted)).font(.caption).foregroundStyle(.secondary) }
                     else if item.name != item.model { Text(item.model).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
+                if item.acceptsImages { Image(systemName:"photo").accessibilityLabel("Supports photos") }
+                if item.inputPrice > 0 { Text(item.inputPrice < 1 ? "$" : item.inputPrice < 5 ? "$$" : "$$$").font(.caption2).accessibilityLabel("Input price " + item.inputPrice.formatted(.currency(code:"USD")) + " per million tokens") }
+                if item.supportsReasoning { Image(systemName:"brain").accessibilityLabel("Reasoning") }
+                if item.contextWindow > 0 { Text(item.contextWindow.formatted(.number.notation(.compactName))).font(.caption2).accessibilityLabel("\(item.contextWindow) token context") }
                 if book.model?.id == item.id { Image(systemName:"checkmark").foregroundStyle(Color.accentColor).accessibilityHidden(true) }
             }.contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(book.busy).accessibilityAddTraits(book.model?.id == item.id ? .isSelected : [])
+        }.buttonStyle(.plain).disabled(book.busy || !book.ready).accessibilityAddTraits(book.model?.id == item.id ? .isSelected : [])
          .accessibilityIdentifier("model-" + item.id)
     }
 }
 
+struct SettingsProviderRoute:View {
+    let route:ProviderRoute
+    @Bindable var book:Notebook
+    @Binding var path:[ProviderRoute]
+    var body:some View {
+        switch route {
+        case .providers: ProvidersView(book:book,path:$path)
+        case .add: AddProviderView(book:book,path:$path)
+        case .preset(let id):
+            if let preset = book.providers.presets.first(where:{ $0.id == id }) {
+                ProviderEditor(book:book,preset:preset,endpoint:nil,existing:book.configuredProviders.contains(id)) { path = [.providers] }
+            }
+        case let .endpoint(id,existing):
+            ProviderEditor(book:book,preset:nil,endpoint:id,existing:existing) { path = [.providers] }
+        default: EmptyView()
+        }
+    }
+}
+
+private struct ProviderManagement:View {
+    var connected:(String) -> Void = { _ in }
+    init(book:Notebook,connected:@escaping (String) -> Void = { _ in }) { self.book = book; self.connected = connected }
+    @State private var startedEmpty = false
+    @Bindable var book:Notebook
+    @State private var path:[ProviderRoute] = []
+    @Environment(\.dismiss) private var dismiss
+    var body:some View {
+        NavigationStack(path:$path) {
+            ProvidersView(book:book,path:$path)
+                .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
+                .navigationDestination(for:ProviderRoute.self) { route in
+                    switch route {
+                    case .add: AddProviderView(book:book,path:$path)
+                    case let .preset(id):
+                        if let preset = book.providers.presets.first(where:{ $0.id == id }) {
+                            ProviderEditor(book:book,preset:preset,endpoint:nil,existing:book.configuredProviders.contains(id)) { if startedEmpty { connected(id) } else { path = [] } }
+                        }
+                    case let .endpoint(id,existing): ProviderEditor(book:book,preset:nil,endpoint:id,existing:existing) { if startedEmpty, let first = book.configuredProviders.first { connected(first) } else { path = [] } }
+                    default: EmptyView()
+                    }
+                }
+        }.onAppear { if book.configuredProviders.isEmpty && book.providerError == nil && path.isEmpty { startedEmpty = true; path = [.add] } }
+         .modifier(ProviderFormPresentation())
+    }
+}
+private struct ProviderFormPresentation:ViewModifier {
+    func body(content:Content) -> some View {
+        if #available(iOS 18.0,*) { content.presentationSizing(.form) } else { content.presentationDetents([.large]) }
+    }
+}
+
 private struct ProvidersView: View {
-    @ObservedObject var book:Notebook
+    @Bindable var book:Notebook
     @Binding var path:[ProviderRoute]
     @State private var importing = false
+    @State private var removing:String?
+    @State private var confirmReset = false
+    @State private var notice = ""
     @State private var error = ""
     var body: some View {
         List {
             Section {
-                Button("Add provider",systemImage:"plus") { path.append(.add) }
-                    .disabled(!book.canChangeConfiguration).accessibilityIdentifier("add-provider")
-                Button("Import models.json",systemImage:"square.and.arrow.down") { importing = true }
-                    .disabled(!book.canChangeConfiguration)
-            }
+                Button("Add Provider",systemImage:"plus") { path.append(.add) }
+                    .disabled(!book.canEditProviders).accessibilityIdentifier("add-provider")
+                Button("Import Provider File…",systemImage:"square.and.arrow.down") { importing = true }
+                    .disabled(!book.canEditProviders)
+            } footer: { Text("Choose a Pi models.json file.") }
             if !book.configuredProviders.isEmpty {
                 Section("Configured") {
                     ForEach(book.configuredProviders,id:\.self) { id in
-                        Button {
-                            do {
-                                let custom = try book.providers.custom(id)
-                                if custom?["models"] != nil || !book.providers.presets.contains(where:{ $0.id == id }) {
-                                    path.append(.endpoint(id,true))
-                                } else { path.append(.preset(id)) }
-                            } catch { self.error = error.localizedDescription }
-                        } label: {
-                            HStack { Text(book.providers.name(id)); Spacer(); Image(systemName:"chevron.right").font(.caption).foregroundStyle(.tertiary) }
+                        NavigationLink(value:book.customProviderIDs.contains(id) ? ProviderRoute.endpoint(id,true) : .preset(id)) {
+                            PocketRow(title:book.providers.name(id),detail:book.providerStatus[id] ?? "")
                         }.accessibilityIdentifier("provider-" + id)
+                         .swipeActions { Button("Remove",role:.destructive) { removing = id } }
+                         .contextMenu { Button("Remove Provider",role:.destructive) { removing = id } }
                     }
                 }
             }
-            if !error.isEmpty { Text(error).foregroundStyle(.red) }
-        }.navigationTitle("Providers").navigationBarTitleDisplayMode(.inline)
+            if !notice.isEmpty { Text(notice) }
+            if let issue = book.providerError { IssueLabel(issue); Button("Reset Provider Settings",role:.destructive) { confirmReset = true } }
+        }.alert("Couldn’t import or update providers",isPresented:Binding(get:{ !error.isEmpty },set:{ if !$0 { error = "" } })) { Button("OK") { error = "" } } message: { Text(error) }
+         .confirmationDialog("Reset damaged provider files?",isPresented:$confirmReset,titleVisibility:.visible) {
+             Button("Reset Damaged Files",role:.destructive) { do { try book.providers.resetDamagedFiles(); book.refreshProviders() } catch { self.error = error.localizedDescription } }
+         } message: { Text("PocketPi keeps a protected copy of each damaged file before restoring settings.") }
+         .confirmationDialog("Remove " + (removing.map(book.providers.name) ?? "provider") + "?",isPresented:Binding(get:{ removing != nil },set:{ if !$0 { removing = nil } }),titleVisibility:.visible,presenting:removing) { id in
+             Button("Remove",role:.destructive) { do { try book.changeProviders { try $0.remove(id) } } catch { self.error = error.localizedDescription } }
+         } message: { id in Text(book.model?.provider == id ? "Pi will switch from " + (book.model?.name ?? id) + " to another available model." : "Remove this connection and its credentials from the device.") }
+         .navigationTitle("Providers").navigationBarTitleDisplayMode(.inline)
          .workspacePicker(isPresented:$importing,kind:.models,root:book.rpc.workspace.documents) { document in
              do {
                  let data = try withExtendedLifetime(document) { try Data(contentsOf:document.url) }
-                 try book.changeProviders { try $0.importProviders(data) }
+                 try book.changeProviders { notice = try $0.importProviders(data) }
                  error = ""
              } catch { self.error = error.localizedDescription }
          }
@@ -213,14 +344,14 @@ private struct ProvidersView: View {
 }
 
 private struct AddProviderView: View {
-    @ObservedObject var book:Notebook
+    @Bindable var book:Notebook
     @Binding var path:[ProviderRoute]
     @State private var query = ""
     private let common = ["anthropic","openai","google","openrouter","deepseek"]
     private let endpoints = [("compatible","OpenAI-compatible endpoint"),("ollama","Ollama"),("lm-studio","LM Studio")]
     var body: some View {
         List {
-            let choices = book.providers.presets.filter { matches($0.name) || matches($0.id) || ($0.oauth.map(matches) ?? false) }
+            let choices = book.providers.presets.filter { matches($0.name) || matches($0.id) || ($0.oauth.map(matches) ?? false) || ($0.families ?? []).contains(where:matches) || $0.fields.contains { matches($0.label) } }
             let commonProviders = choices.filter { common.contains($0.id) }
             let otherProviders = choices.filter { !common.contains($0.id) }
             let customEndpoints = endpoints.filter { matches($0.1) }
@@ -230,7 +361,7 @@ private struct AddProviderView: View {
             if !customEndpoints.isEmpty {
                 Section("Custom endpoints") {
                     ForEach(customEndpoints,id:\.0) { entry in
-                        Button(entry.1) { path.append(.endpoint(entry.0,false)) }
+                        NavigationLink(entry.1,value:ProviderRoute.endpoint(entry.0,false))
                     }
                 }
             }
@@ -240,59 +371,165 @@ private struct AddProviderView: View {
             if !query.isEmpty && choices.isEmpty && customEndpoints.isEmpty {
                 ContentUnavailableView.search(text:query).accessibilityIdentifier("provider-no-matches")
             }
-        }.navigationTitle("Add provider").navigationBarTitleDisplayMode(.inline)
-            .pickerSearch("Find a provider",text:$query)
+        }.navigationTitle("Add Provider").navigationBarTitleDisplayMode(.inline)
+            .pickerSearch("Search providers",text:$query)
     }
-    private func matches(_ value:String) -> Bool { query.isEmpty || value.localizedCaseInsensitiveContains(query) }
+    private func matches(_ value:String) -> Bool { query.isEmpty || value.localizedStandardContains(query) }
     private func row(_ preset:ProviderPreset) -> some View {
-        Button {
-            path.append(.preset(preset.id))
-        } label: {
-            HStack { Text(preset.name); Spacer(); if book.configuredProviders.contains(preset.id) { Image(systemName:"checkmark").accessibilityHidden(true) } }
+        NavigationLink(value:ProviderRoute.preset(preset.id)) {
+            HStack { PocketRow(title:preset.name,detail:preset.oauth == nil ? String(localized:"API key") : preset.fields.isEmpty ? String(localized:"Sign in") : String(localized:"Sign in or API key")); if book.configuredProviders.contains(preset.id) { Image(systemName:"checkmark").accessibilityHidden(true) } }
         }.accessibilityValue(book.configuredProviders.contains(preset.id) ? "Configured" : "")
          .accessibilityIdentifier("preset-" + preset.id)
     }
 }
 
 private struct ProviderEditor: View {
-    @ObservedObject var book:Notebook
+    @Bindable var book:Notebook
     let preset:ProviderPreset?
     let existing:Bool
     let saved:() -> Void
-    private let savedFieldKeys:Set<String>
+    @State private var savedFieldKeys = Set<String>()
+    @State private var masks:[String:String] = [:]
+    @State private var original:EndpointDraft
+    @State private var originalFields:[String:String] = [:]
+    @State private var credentialKind:String?
+    private let endpoint:String?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @FocusState private var focused:String?
+    @State private var discard = false
+    @State private var reveal = false
+    @State private var loaded = false
+    @State private var testing = false
+    @State private var connection:String?
+    @State private var discovered = [String]()
+    @State private var localFailure = false
+    @State private var validated = false
+    private var dirty:Bool { draft != original || values != originalFields }
+    private var valid:Bool {
+        if let preset { return !preset.fields.isEmpty && preset.fields.allSatisfy { savedFieldKeys.contains($0.key) || !(values[$0.key] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty } }
+        return ProviderProbe.endpoint(draft.baseURL) != nil && draft.id.range(of:"^[a-zA-Z0-9][a-zA-Z0-9._-]*$",options:.regularExpression) != nil && (!validated || !draft.modelIDs.isEmpty)
+    }
     @State private var draft:EndpointDraft
     @State private var values = [String:String]()
     @State private var error = ""
     @State private var confirmRemove = false
     @State private var login:ProviderSignIn?
     init(book:Notebook,preset:ProviderPreset?,endpoint:String?,existing:Bool,saved:@escaping () -> Void) {
-        self.book = book; self.preset = preset; self.existing = existing; self.saved = saved
-        savedFieldKeys = preset.flatMap { try? book.providers.savedFields(for:$0) } ?? []
+        self.book = book; self.preset = preset; self.existing = existing; self.saved = saved; self.endpoint = endpoint
         let id = preset?.id ?? endpoint ?? ""
-        let config = (try? book.providers.custom(id)) ?? [:]
-        let entries = config["models"] as? [ProviderLibrary.Object] ?? []
-        let presetModel = endpoint == "ollama" ? "qwen2.5-coder:7b" : ""
-        _draft = State(initialValue:EndpointDraft(id:!existing && endpoint == "compatible" ? "" : id,
-            baseURL:config["baseUrl"] as? String ?? "",api:config["api"] as? String ?? "openai-completions",
-            models:existing ? entries.compactMap { $0["id"] as? String }.joined(separator:"\n") : presetModel,
-            visionModels:Set(entries.compactMap { entry in
-                (entry["input"] as? [String])?.contains("image") == true ? entry["id"] as? String : nil
-            }),name:config["name"] as? String ?? (endpoint == "ollama" ? "Ollama" : endpoint == "lm-studio" ? "LM Studio" : "")))
+        let initial = EndpointDraft(id:!existing && endpoint == "compatible" ? "" : id,baseURL:"",api:"openai-completions",models:"",
+            name:endpoint == "ollama" ? "Ollama" : endpoint == "lm-studio" ? "LM Studio" : "")
+        _original = State(initialValue:initial); _draft = State(initialValue:initial)
     }
+    private func load() {
+        guard !loaded else { return }
+        do {
+            let auth = try book.providers.credential(draft.id)
+            credentialKind = auth["type"] as? String
+            if let preset {
+                savedFieldKeys = try book.providers.savedFields(for:preset)
+                let env = auth["env"] as? [String:String] ?? [:]
+                for field in preset.fields {
+                    if let value = field.key == "key" ? auth["key"] as? String : env[field.key] {
+                        if field.secret { masks[field.key] = "•••• " + String(value.suffix(4)) }
+                        else { values[field.key] = value }
+                    }
+                }
+                originalFields = values
+            }
+            if let config = try book.providers.custom(draft.id) {
+                let entries = config["models"] as? [ProviderLibrary.Object] ?? []
+                draft.models = entries.compactMap { $0["id"] as? String }.joined(separator:"\n")
+                draft.visionModels = Set(entries.compactMap { ($0["input"] as? [String])?.contains("image") == true ? $0["id"] as? String : nil })
+                draft.baseURL = config["baseUrl"] as? String ?? draft.baseURL
+                draft.api = config["api"] as? String ?? draft.api
+                draft.name = config["name"] as? String ?? draft.name
+            }
+            original = draft; loaded = true
+        } catch { self.error = error.localizedDescription }
+    }
+    private func saveOrCheck() async {
+        guard !testing,valid else { return }
+        error = ""; localFailure = false
+        if !validated {
+            let raw = preset?.baseURL ?? draft.baseURL
+            let api = preset?.protocolID ?? draft.api
+            let compatible = api.hasPrefix("openai") || api == "anthropic-messages" || api == "google-generative-ai"
+            if let base = ProviderProbe.endpoint(raw), compatible {
+                testing = true
+                defer { testing = false }
+                do {
+                    let auth = try book.providers.credential(draft.id)
+                    let replacement = (values["key"] ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+                    let saved = auth["key"] as? String ?? ""
+                    if preset == nil, !saved.isEmpty, replacement.isEmpty, original.baseURL != draft.baseURL { throw PocketError(String(localized:"Enter a new key to test the changed server address.")) }
+                    let result = try await ProviderProbe.models(base:base,api:api,key:replacement.isEmpty ? saved : replacement,provider:preset?.id)
+                    connection = result.message
+                    discovered = preset == nil ? result.ids : []
+                    if preset == nil && draft.modelIDs.isEmpty && result.ids.count == 1 { draft.models = result.ids[0] }
+                    validated = true
+                } catch {
+                    self.error = error.localizedDescription
+                    localFailure = base.host.map(BrowserAddress.isLocal) == true && error is URLError
+                }
+                return
+            }
+            connection = "This provider checks its credentials on the first request."
+            validated = true; return
+        }
+        do {
+            try book.changeProviders { library in
+                if let preset { try library.savePreset(preset,values:values) }
+                else { try library.saveEndpoint(draft,key:values["key"] ?? "",new:!existing) }
+            }
+            saved()
+        } catch { self.error = error.localizedDescription }
+    }
+    private func invalidateCheck() { validated = false; discovered = []; connection = nil }
     var body: some View {
-        VStack(spacing:0) {
-            if let flow = login {
+        editor
+        .sheet(item:$login) { flow in
+            NavigationStack {
                 ProviderSignInView(flow:flow,answer:{ book.rpc.answerLogin(flow.id,prompt:$0,value:$1) },close:{
                     login = nil
                     if flow.outcome == "connected" { saved() } else { book.cancelSignIn(flow) }
-                }).navigationBarBackButtonHidden(true)
-            } else {
-                editor
-            }
-        }.onDisappear { if let flow = login { book.cancelSignIn(flow) } }
+                },retry:{
+                    do { login = try book.startSignIn(flow.provider) }
+                    catch { self.error = error.localizedDescription; login = nil }
+                })
+            }.interactiveDismissDisabled(flow.outcome == nil)
+        }
+        .task {
+            load()
+            if !existing && GCKeyboard.coalesced != nil { focused = preset?.fields.first?.key ?? "endpoint-id" }
+        }
+         .onChange(of:values) { _,_ in invalidateCheck() }
+         .onChange(of:draft.baseURL) { _,_ in invalidateCheck() }
+         .onChange(of:draft.api) { _,_ in invalidateCheck() }
+         .interactiveDismissDisabled(login != nil || testing)
+         .onSheetDismissAttempt(while:dirty && login == nil && !testing) { discard = true }
+         .navigationBarBackButtonHidden(dirty || login != nil)
+         .toolbar {
+             if login == nil && preset?.fields.isEmpty != true {
+                 ToolbarItem(placement:.confirmationAction) {
+                     Button(validated ? "Save Provider" : "Check Connection") { Task { await saveOrCheck() } }.keyboardShortcut("s")
+                         .disabled(!book.canEditProviders || !loaded || !valid || !dirty || testing).accessibilityIdentifier("save-provider")
+                 }
+             }
+             if dirty && login == nil {
+                 ToolbarItem(placement:.cancellationAction) { Button("Cancel") { discard = true }.keyboardShortcut(.cancelAction) }
+             }
+         }
+         .confirmationDialog("Discard provider changes?",isPresented:$discard,titleVisibility:.visible) {
+             Button("Discard Changes",role:.destructive) { dismiss() }
+             Button("Keep Editing",role:.cancel) {}
+         }
     }
     private var editor:some View {
         Form {
+            if testing { DelayedProgress("Checking connection…") }
+            if let credentialKind { Label(credentialKind == "oauth" ? "Signed in" : "API key saved",systemImage:"checkmark.circle") }
             if let preset {
                 if let label = preset.oauth {
                     Section {
@@ -305,20 +542,30 @@ private struct ProviderEditor: View {
                 }
                 if !preset.fields.isEmpty { Section {
                     ForEach(preset.fields) { field in
-                        VStack(alignment:.leading,spacing:3) {
+                        VStack(alignment:.leading,spacing:PocketSpacing.tight) {
                             Text(field.label).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
                             let hasSavedValue = savedFieldKeys.contains(field.key)
-                            let placeholder = Text(hasSavedValue ? "Leave blank to keep saved value" : field.label)
+                            let placeholder = Text(masks[field.key] ?? (field.secret ? "New API key" : ""))
                             Group {
-                                if field.secret { SecureField(field.label,text:binding(field.key),prompt:placeholder) }
+                                if field.secret && !reveal { SecureField(field.label,text:binding(field.key),prompt:placeholder) }
                                 else { TextField(field.label,text:binding(field.key),prompt:placeholder) }
                             }
+                            .focused($focused,equals:field.key)
+                            .submitLabel(field.key == preset.fields.last?.key ? .done : .next)
+                            .onSubmit {
+                                if let index = preset.fields.firstIndex(where:{ $0.key == field.key }), index+1 < preset.fields.count { focused = preset.fields[index+1].key }
+                                else { focused = nil }
+                            }
                             .accessibilityLabel(field.label)
-                            .accessibilityHint(hasSavedValue ? "Leave blank to keep the saved value." : "")
+                            .accessibilityHint(hasSavedValue ? "Keeps the saved value if left blank." : "")
                             .accessibilityIdentifier("field-" + field.key)
                         }
                     }
-                } footer: { Text("Pi sends conversations and tool results to the model provider you select.") } }
+                    if let field = preset.fields.first(where:{ $0.secret }) {
+                        HStack { Toggle("Show credentials",isOn:$reveal); PasteButton(payloadType:String.self) { if let key = $0.first { values[field.key] = key } }.labelStyle(.iconOnly).accessibilityLabel("Paste " + field.label) }
+                    }
+                    if let page = preset.keyPage.flatMap(URL.init(string:)) { Link("Get an API key",destination:page) }
+                } footer: { Text("Pi sends chats and tool results to the model provider you select.") } }
             } else {
                 if existing, let account = book.providers.presets.first(where:{ $0.id == draft.id }) {
                     Section {
@@ -328,18 +575,26 @@ private struct ProviderEditor: View {
                     }
                 }
                 Section {
-                    TextField("Provider name",text:$draft.name)
-                    TextField("Provider ID",text:$draft.id).disabled(existing)
-                    TextField("Base URL",text:$draft.baseURL).keyboardType(.URL).accessibilityIdentifier("endpoint-base-url")
+                    LabeledContent("Provider name") { TextField("Name",text:$draft.name).textInputAutocapitalization(.words).onChange(of:draft.name) { old,new in if !existing && (draft.id.isEmpty || draft.id == Self.identifier(old)) { draft.id = Self.identifier(new) } } }
+                    LabeledContent("Provider ID") { TextField("Identifier",text:$draft.id).disabled(existing).focused($focused,equals:"endpoint-id").submitLabel(.next).onSubmit { focused = "endpoint-url" }.accessibilityIdentifier("endpoint-id") }
+                    LabeledContent("Base URL") { TextField("https://",text:$draft.baseURL).keyboardType(.URL).focused($focused,equals:"endpoint-url").submitLabel(.next).onSubmit { focused = "endpoint-key" }.accessibilityIdentifier("endpoint-base-url") }
                     Picker("Protocol",selection:$draft.api) {
-                        ForEach(Array(Set(["openai-completions","openai-responses","anthropic-messages",draft.api])).sorted(),id:\.self) { Text($0).tag($0) }
+                        ForEach(Array(Set(["openai-completions","openai-responses","anthropic-messages",draft.api])).sorted(),id:\.self) { Text(["openai-completions":"OpenAI Chat Completions","openai-responses":"OpenAI Responses","anthropic-messages":"Anthropic Messages"][$0] ?? $0).tag($0) }
                     }
-                    SecureField(existing ? "Replacement API key (optional)" : "API key (optional)",text:binding("key"))
-                } header: { Text("Endpoint") } footer: { Text(draft.id == "ollama" ? "Use your server’s address, for example http://ollama.local:11434/v1." : draft.id == "lm-studio" ? "Use your server’s address, for example http://studio.local:1234/v1." : "Enter the base URL used by your model server.") }
+                    LabeledContent("API key") {
+                        if reveal { TextField("New API key",text:binding("key")) } else { SecureField("New API key",text:binding("key")).focused($focused,equals:"endpoint-key").submitLabel(.done).onSubmit { focused = nil }.accessibilityIdentifier("endpoint-key") }
+                    }
+                    HStack { Toggle("Show API key",isOn:$reveal); PasteButton(payloadType:String.self) { if let key = $0.first { values["key"] = key } }.labelStyle(.iconOnly).accessibilityLabel("Paste API Key") }
+                } header: { Text("Endpoint") } footer: { Text(draft.id == "ollama" ? "Use your server’s address, for example http://192.168.1.10:11434/v1." : draft.id == "lm-studio" ? "Use your server’s address, for example http://192.168.1.10:1234/v1." : "Enter the base URL used by your model server.") }
                 Section("Model IDs") {
-                    TextField("One model ID per line",text:$draft.models,axis:.vertical).lineLimit(2...8)
+                    TextEditor(text:$draft.models).frame(minHeight:60).accessibilityLabel("Model IDs separated by spaces, commas or new lines")
+                    ForEach(discovered,id:\.self) { id in
+                        Toggle(id,isOn:Binding(get:{ draft.modelIDs.contains(id) },set:{ selected in
+                            var ids = draft.modelIDs.filter { $0 != id }; if selected { ids.append(id) }; draft.models = ids.joined(separator:"\n")
+                        }))
+                    }
                     if !draft.modelIDs.isEmpty {
-                        DisclosureGroup("Models that accept photos") {
+                        DisclosureGroup("Models That Support Photos") {
                             ForEach(Set(draft.modelIDs).sorted(),id:\.self) { id in
                                 Toggle(id,isOn:Binding(get:{ draft.visionModels.contains(id) },set:{ enabled in
                                     if enabled { draft.visionModels.insert(id) } else { draft.visionModels.remove(id) }
@@ -349,30 +604,26 @@ private struct ProviderEditor: View {
                     }
                 }
             }
-            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            if let connection { Label(connection,systemImage:"checkmark.circle").accessibilityIdentifier("provider-connection") }
+            if !error.isEmpty { IssueLabel(error).accessibilityIdentifier("provider-error") }
+            if localFailure { Section { Button("Open Settings") { if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) } } } footer: { Text("Allow Local Network access for PocketPi and check that the server is on this network.") } }
             Section {
-                if preset?.fields.isEmpty != true { Button("Save provider") {
-                    do {
-                        try book.changeProviders { library in
-                            if let preset { try library.savePreset(preset,values:values) }
-                            else { try library.saveEndpoint(draft,key:values["key"] ?? "",new:!existing) }
-                        }
-                        saved()
-                    } catch { self.error = error.localizedDescription }
-                }.disabled(!book.canChangeConfiguration).accessibilityIdentifier("save-provider") }
                 if existing {
-                    Button("Remove provider",role:.destructive) { confirmRemove = true }
-                        .disabled(!book.canChangeConfiguration).accessibilityIdentifier("remove-provider")
+                    Button("Remove Provider",role:.destructive) { confirmRemove = true }
+                        .disabled(!book.canEditProviders).accessibilityIdentifier("remove-provider")
                 }
             }
-        }.autocorrectionDisabled().textInputAutocapitalization(.never)
-         .navigationTitle(preset?.name ?? (existing ? book.providers.name(draft.id) : "Custom endpoint")).navigationBarTitleDisplayMode(.inline)
-         .alert("Remove provider?",isPresented:$confirmRemove) {
+        }.disabled(testing).autocorrectionDisabled().textInputAutocapitalization(.never)
+         .navigationTitle(preset?.name ?? (existing ? book.providers.name(draft.id) : draft.name.isEmpty ? "Custom endpoint" : draft.name)).navigationBarTitleDisplayMode(.inline)
+         .confirmationDialog("Remove provider?",isPresented:$confirmRemove,titleVisibility:.visible) {
              Button("Remove",role:.destructive) {
                  do { try book.changeProviders { try $0.remove(draft.id) }; saved() } catch { self.error = error.localizedDescription }
              }
              Button("Cancel",role:.cancel) {}
-         } message: { Text("PocketPi will remove this provider’s credentials and configuration from this device. Your conversations stay available.") }
+         } message: { if book.model?.provider == draft.id { Text("Pi will switch from " + (book.model?.name ?? draft.id) + " to another available model.") } else { Text("PocketPi will remove this provider’s credentials and configuration from this device. Your chats stay available.") } }
+    }
+    private static func identifier(_ name:String) -> String {
+        name.lowercased().split(whereSeparator:{ !$0.isASCII || !$0.isLetter && !$0.isNumber }).joined(separator:"-")
     }
     private func binding(_ key:String) -> Binding<String> {
         Binding(get:{ values[key] ?? "" },set:{ values[key] = $0 })

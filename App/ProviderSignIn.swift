@@ -1,7 +1,8 @@
 import SwiftUI
+import AuthenticationServices
 
 @MainActor
-final class ProviderSignIn: ObservableObject, Identifiable {
+final class ProviderSignIn: NSObject, ObservableObject, Identifiable, ASWebAuthenticationPresentationContextProviding {
     let id = UUID().uuidString
     let provider: ProviderPreset
     struct Option: Identifiable {
@@ -23,20 +24,36 @@ final class ProviderSignIn: ObservableObject, Identifiable {
     @Published var instructions = ""
     @Published var progress = "Starting sign-in…"
     @Published var outcome: String?
-    private var browserTask = UIBackgroundTaskIdentifier.invalid
+    @Published private(set) var failureReason:String?
+    @Published private(set) var browserOpen = false
+    private var browserSession:ASWebAuthenticationSession?
+    private weak var anchor:UIWindow?
     init(_ provider:ProviderPreset) { self.provider = provider }
 
-    func willOpenBrowser() {
-        guard browserTask == .invalid else { return }
-        // Give Pi time to receive the loopback redirect while the browser is in front.
-        browserTask = UIApplication.shared.beginBackgroundTask(withName:"Provider sign-in") { [weak self] in
-            Task { @MainActor in self?.endBrowserTask() }
+    func presentBrowser(for url:URL) -> Bool {
+        guard browserSession == nil,
+              let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where:{ $0.activationState == .foregroundActive }),
+              let window = scene.keyWindow else { return false }
+        anchor = window
+        let session = ASWebAuthenticationSession(url:url,callbackURLScheme:nil) { [weak self] _,_ in
+            Task { @MainActor in
+                self?.browserSession = nil
+                self?.browserOpen = false
+            }
         }
+        session.presentationContextProvider = self
+        browserSession = session
+        browserOpen = session.start()
+        if !browserOpen { browserSession = nil }
+        return browserOpen
+    }
+    func presentationAnchor(for session:ASWebAuthenticationSession) -> ASPresentationAnchor {
+        anchor ?? ASPresentationAnchor()
     }
     func endBrowserTask() {
-        guard browserTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(browserTask)
-        browserTask = .invalid
+        browserSession?.cancel()
+        browserSession = nil
+        browserOpen = false
     }
 
     func receive(_ item:[String:Any]) {
@@ -46,6 +63,7 @@ final class ProviderSignIn: ObservableObject, Identifiable {
             address = nil
             code = nil
             prompt = nil
+            failureReason = item["message"] as? String
             outcome = result
         } else if let raw = item["prompt"] as? [String:Any], let id = raw["id"] as? String,
                   let type = raw["type"] as? String, let message = raw["message"] as? String {
@@ -81,56 +99,60 @@ struct ProviderSignInView: View {
     @ObservedObject var flow:ProviderSignIn
     let answer:(String,String) -> Void
     let close:() -> Void
+    let retry:() -> Void
     @State private var response = ""
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @AccessibilityFocusState(for:.voiceOver) private var focus:FocusTarget?
     @State private var openFailed = false
+    @FocusState private var typing:Bool
+    @State private var confirmCancel = false
+    @State private var opened = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body:some View {
         Group {
             Form {
                 if let result = flow.outcome {
                     Section {
-                        Label(result == "connected" ? "Connected to " + flow.provider.name : result == "cancelled" ? "Sign-in cancelled" : "Sign-in could not finish",
+                        Label(result == "connected" ? "Connected to " + flow.provider.name : result == "cancelled" ? "Sign-in canceled" : "Sign-in could not finish",
                               systemImage:result == "connected" ? "checkmark.circle.fill" : "exclamationmark.circle")
                             .accessibilityFocused($focus,equals:.outcome)
-                        if result == "failed" { Text("Start sign-in again to request a new code.").foregroundStyle(.secondary) }
+                        if result == "failed" { Text(flow.failureReason ?? "The provider did not finish sign-in.").foregroundStyle(.secondary); Button("Try Again",action:retry) }
                     }
                 } else {
                     if let code = flow.code {
                         Section("Verification code") {
                             Text(verbatim:code).font(.title2.monospaced().weight(.semibold)).textSelection(.enabled)
-                                .accessibilityFocused($focus,equals:.code)
-                            if flow.canCopy { Button("Copy code",systemImage:"doc.on.doc") { UIPasteboard.general.string = code } }
+                                .speechSpellsOutCharacters().accessibilityFocused($focus,equals:.code)
+                            if flow.canCopy, flow.address == nil { Button("Copy Code",systemImage:"doc.on.doc") { UIPasteboard.general.setItems([["public.utf8-plain-text":code]],options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(120)]) } }
                         }
                     }
                     if let url = flow.address {
                         Section {
-                            Button("Open sign-in page",systemImage:"arrow.up.forward.app") {
-                                flow.willOpenBrowser()
-                                openURL(url) { opened in
-                                    openFailed = !opened
-                                    if !opened { flow.endBrowserTask() }
-                                }
+                            Button(flow.canCopy && flow.code != nil ? "Copy code and open" : "Open sign-in page",systemImage:"arrow.up.forward.app") {
+                                if flow.canCopy, let code = flow.code { UIPasteboard.general.setItems([["public.utf8-plain-text":code]],options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(120)]) }
+                                openFailed = !flow.presentBrowser(for:url); opened = !openFailed
                             }.accessibilityFocused($focus,equals:.browserLink)
-                            Text(verbatim:url.host ?? "").font(.caption).foregroundStyle(.secondary)
                             if openFailed {
                                 Text("The browser could not open this page.").foregroundStyle(.secondary)
                                     .accessibilityFocused($focus,equals:.browserError)
-                                Button("Copy sign-in link",systemImage:"doc.on.doc") { UIPasteboard.general.url = url }
+                                Button("Copy Sign-in Link",systemImage:"doc.on.doc") { UIPasteboard.general.url = url }
                             }
-                        } footer: { Text(verbatim:flow.instructions.isEmpty ? "After authorizing in your browser, return to PocketPi." : flow.instructions) }
+                        } footer: {
+                            VStack(alignment:.leading) {
+                                if let host = url.host { Text(verbatim:host) }
+                                Text(verbatim:flow.instructions.isEmpty ? String(localized:"After authorizing in your browser, return to PocketPi.") : flow.instructions)
+                            }
+                        }
                     }
+                    if opened && flow.progress.isEmpty { DelayedProgress("Waiting for confirmation…") }
                     if let prompt = flow.prompt {
                         Section {
                             if prompt.type == "manual_code" {
-                                DisclosureGroup {
-                                    SecureField("Authorization code or redirect URL",text:$response)
+                                TextField("Authorization code or redirect URL",text:$response).textContentType(.oneTimeCode)
+                                    .focused($typing).submitLabel(.continue).onSubmit { if !response.isEmpty { submit(prompt.id,response) } }
                                     Button("Continue") { submit(prompt.id,response) }
                                         .disabled(response.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                                } label: {
-                                    Text("Enter a code manually").accessibilityFocused($focus,equals:.prompt)
-                                }
                             } else if prompt.type == "select" {
                                 ForEach(prompt.options) { option in
                                     Button { submit(prompt.id,option.id) } label: {
@@ -142,27 +164,38 @@ struct ProviderSignInView: View {
                                 }
                             } else {
                                 let placeholder = Text(verbatim:prompt.placeholder.isEmpty ? prompt.message : prompt.placeholder)
-                                if prompt.type == "secret" { SecureField(prompt.message,text:$response,prompt:placeholder) }
-                                else { TextField(prompt.message,text:$response,prompt:placeholder) }
-                                Button("Continue") { submit(prompt.id,response) }
+                                Group {
+                                    if prompt.type == "secret" { SecureField(prompt.message,text:$response,prompt:placeholder) }
+                                    else { TextField(prompt.message,text:$response,prompt:placeholder) }
+                                }.focused($typing).submitLabel(.continue)
+                                 .onSubmit { if !response.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty { submit(prompt.id,response) } }
+                                Button("Continue") { submit(prompt.id,response) }.disabled(response.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                             }
                         } header: {
-                            if prompt.type != "manual_code" {
+                            if prompt.type == "manual_code" { Text("Enter a code manually").accessibilityFocused($focus,equals:.prompt) } else {
                                 Text(verbatim:prompt.message).textCase(nil).accessibilityFocused($focus,equals:.prompt)
                             }
                         }
                     }
                     if !flow.progress.isEmpty {
-                        HStack(spacing:12) { ProgressView(); Text(verbatim:flow.progress).foregroundStyle(.secondary) }
+                        HStack(spacing:PocketSpacing.control) { ProgressView(); Text(verbatim:flow.progress).foregroundStyle(.secondary) }
                     }
                 }
             }
+            .animation(.pocketLayout(reduceMotion),value:flow.prompt?.id)
+            .animation(.pocketLayout(reduceMotion),value:flow.outcome)
             .autocorrectionDisabled().textInputAutocapitalization(.never)
             .navigationTitle(flow.provider.name).navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button(flow.outcome == nil ? "Cancel" : "Done",action:close) }
+            .toolbar {
+                if flow.outcome == nil { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { confirmCancel = true }.keyboardShortcut(.cancelAction) } }
+                else { ToolbarItem(placement:.confirmationAction) { SheetClose(action:close) } }
+            }
+            .confirmationDialog("Cancel sign-in?",isPresented:$confirmCancel,titleVisibility:.visible) {
+                Button("End Sign-in",role:.destructive,action:close)
+                Button("Keep Signing in",role:.cancel) {}
+            }
             .onChange(of:scenePhase) { _,phase in
                 if phase == .active {
-                    flow.endBrowserTask()
                     if flow.outcome != nil { focus = .outcome }
                 }
             }
@@ -175,6 +208,7 @@ struct ProviderSignInView: View {
             }
             .onChange(of:flow.prompt?.id,initial:true) { _,id in
                 response = ""
+                typing = id != nil && flow.prompt?.type != "manual_code" && flow.prompt?.type != "select"
                 if id != nil && (flow.prompt?.type != "manual_code" || flow.address == nil) { focus = .prompt }
             }
         }

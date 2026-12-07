@@ -7,23 +7,53 @@ struct PiCommand: Identifiable {
     var id: String { name }
     let name: String
     let detail: String
+    let source: String
+    enum Group:CaseIterable {
+        case skill,prompt,extensionCommand
+        var title:String {
+            switch self {
+            case .skill:String(localized:"Skills")
+            case .prompt:String(localized:"Prompt Templates")
+            case .extensionCommand:String(localized:"Extension Commands")
+            }
+        }
+    }
+    var group:Group {
+        switch source { case "skill":.skill; case "prompt":.prompt; default:.extensionCommand }
+    }
+    var title: String { name.replacingOccurrences(of: "skill:", with: "").replacingOccurrences(of: "-", with: " ").capitalized }
     init?(_ data: [String:Any]) {
         guard let name = data["name"] as? String else { return nil }
+        source = data["source"] as? String ?? "extension"
         self.name = name; detail = data["description"] as? String ?? ""
     }
 }
 
 enum ComposerInputs {
-    static func photo(_ provider:NSItemProvider,maxDimension:Int,maxBytes:Int) async throws -> Data {
-        guard let type = provider.registeredTypeIdentifiers.first(where:{ UTType($0)?.conforms(to:.image) == true }) else { throw PocketError("Choose a photo or screenshot.") }
-        return try await withCheckedThrowingContinuation { continuation in
-            provider.loadFileRepresentation(forTypeIdentifier:type) { url,error in
-                do {
-                    if let error { throw error }
-                    guard let url, let src = CGImageSourceCreateWithURL(url as CFURL,nil) else { throw PocketError("This photo could not be opened.") }
-                    continuation.resume(returning:try encode(src,maxDimension:maxDimension,maxBytes:maxBytes))
-                } catch { continuation.resume(throwing:error) }
+    static func prepare(_ document: PickedDocument, folders: [MountedFolder], id: UUID) throws -> DraftAttachment {
+        try withExtendedLifetime(document) {
+            let url = document.url
+            let name = url.lastPathComponent
+            let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType ?? UTType(filenameExtension: url.pathExtension)
+            if type?.conforms(to: .image) == true || CGImageSourceCreateWithURL(url as CFURL, nil) != nil {
+                guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw PocketError(String(localized:"This photo could not be opened.")) }
+                let data = try encode(src, maxDimension: 1600, maxBytes: 4_000_000)
+                let item = DraftAttachment(id: id, name: name, path: nil)
+                try FileManager.default.createDirectory(at: DraftAttachment.media, withIntermediateDirectories: true)
+                try data.write(to: item.photoURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                return item
             }
+            let path = try importFile(url, folders: folders, id: id)
+            return DraftAttachment(id: id, name: name, path: path)
+        }
+    }
+
+    static func images(for attachments: [DraftAttachment], model: ModelChoice) throws -> [Data] {
+        try attachments.filter(\.isPhoto).map { item in
+            guard model.acceptsImages, let src = CGImageSourceCreateWithURL(item.photoURL as CFURL, nil) else {
+                throw PocketError(String(localized:"Choose a model with image input or remove the unavailable photo."))
+            }
+            return try autoreleasepool { try encode(src, maxDimension: model.photoSide, maxBytes: model.photoBytes) }
         }
     }
     private static func encode(_ src:CGImageSource,maxDimension:Int,maxBytes:Int) throws -> Data {
@@ -33,17 +63,21 @@ enum ComposerInputs {
                 kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:side,
                 kCGImageSourceShouldCacheImmediately:true]
             guard let thumb = CGImageSourceCreateThumbnailAtIndex(src,0,options as CFDictionary),
-                  let data = UIImage(cgImage:thumb).jpegData(compressionQuality:0.82) else { throw PocketError("This photo could not be resized.") }
+                  let data = UIImage(cgImage:thumb).jpegData(compressionQuality:0.82) else { throw PocketError(String(localized:"This photo could not be resized.")) }
             if ((data.count+2)/3)*4 <= maxBytes { return data }
             side = Int(Double(side)*0.7)
         }
-        throw PocketError("The selected photo exceeds this model’s image limit.")
+        throw PocketError(String(localized:"The selected photo exceeds this model’s image limit."))
     }
 
-    static func importFile(_ file: URL) throws -> String {
+    static func importFile(_ file: URL, folders:[MountedFolder] = [], id:UUID = UUID()) throws -> String {
+        for folder in folders {
+            if let url = folder.resolvedURL, let path = Folders.workspacePath(file,root:url) { return folder.point + "/" + path }
+        }
+        if let path = Folders.workspacePath(file,root:Workspace().documents) { return "/workspace/" + path }
         let reading = file.startAccessingSecurityScopedResource()
         defer { if reading { file.stopAccessingSecurityScopedResource() } }
-        let relative = "Attachments/" + UUID().uuidString + "/" + file.lastPathComponent
+        let relative = "Attachments/" + id.uuidString + "/" + file.lastPathComponent
         let target = Workspace().documents.appendingPathComponent(relative)
         let fm = FileManager.default
         try fm.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true)
@@ -56,6 +90,14 @@ enum ComposerInputs {
             try? fm.removeItem(at:target.deletingLastPathComponent())
             throw error
         }
-        return "/workspace/" + relative
+        let path = "/workspace/" + relative
+        do {
+            try fm.createDirectory(at: DraftAttachment.media, withIntermediateDirectories: true)
+            try Data(path.utf8).write(to: DraftAttachment(id: id, name: file.lastPathComponent, path: path).receipt, options: .atomic)
+        } catch {
+            try? fm.removeItem(at: target.deletingLastPathComponent())
+            throw error
+        }
+        return path
     }
 }

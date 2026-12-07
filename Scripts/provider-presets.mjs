@@ -10,6 +10,17 @@ for (const provider of builtinProviders()) {
   // Anthropic directs third-party clients to its API-key flow.
   const oauth = provider.auth.oauth && provider.id !== "anthropic" ? provider.auth.oauth.loginLabel || "Sign in with " + provider.name : undefined;
   const preset = {id:provider.id,name:provider.name,fields:[],defaultModel:defaultModelPerProvider[provider.id],oauth};
+  const models = provider.getModels();
+  const model = models.find(item => item.id === preset.defaultModel) ?? models[0];
+  preset.baseURL = provider.baseUrl ?? model?.baseUrl;
+  preset.protocolID = model?.api;
+  preset.families = [...new Set(models.map(item => item.name.split(/[ /–:-]/)[0]))].slice(0,24);
+  preset.keyPage = ({
+    openai:"https://platform.openai.com/api-keys",anthropic:"https://platform.claude.com/settings/keys",
+    google:"https://aistudio.google.com/app/apikey",openrouter:"https://openrouter.ai/settings/keys",
+    deepseek:"https://platform.deepseek.com/api_keys",groq:"https://console.groq.com/keys",
+    mistral:"https://console.mistral.ai/api-keys",xai:"https://console.x.ai"
+  })[provider.id];
   if (!login) { if (oauth) presets.push(preset); continue; }
   const prompts = new Map();
   const credential = await login({

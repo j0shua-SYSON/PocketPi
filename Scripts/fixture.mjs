@@ -81,6 +81,12 @@ export async function startFixture() {
         res.end(JSON.stringify({error:"Not found"}));
         return;
       }
+      if (address.pathname === "/v1/models") {
+        const authorized = req.headers.authorization === "Bearer fixture-only-key";
+        res.writeHead(authorized ? 200 : 401,{"Content-Type":"application/json"});
+        res.end(JSON.stringify(authorized ? {data:[{id:"ui-proof"}]} : {error:"Invalid fixture key"}));
+        return;
+      }
       if (address.pathname === "/search") {
         assert(["PocketPi native search","PocketPi search sources"].includes(address.searchParams.get("q")));
         assert.equal(address.searchParams.get("format"),"json");
@@ -164,7 +170,7 @@ export async function startFixture() {
     }
     res.end("data: [DONE]\n\n");
   }
-  endpoint.listen(0, "127.0.0.1");
+  endpoint.listen(Number(process.env.POCKETPI_FIXTURE_PORT || 0), "127.0.0.1");
   await once(endpoint,"listening");
   const customModels = JSON.stringify({providers:{fixture:{
     name:"Workbench",baseUrl:"http://127.0.0.1:" + endpoint.address().port + "/v1",api:"openai-completions",authHeader:true,

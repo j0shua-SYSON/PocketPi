@@ -1,32 +1,45 @@
 import SwiftUI
+import Observation
+import OSLog
 
 struct ModelChoice: Identifiable, Hashable {
     let provider: String
     let model: String
     let name: String
     let acceptsImages: Bool
+    let contextWindow:Int
+    let supportsReasoning:Bool
+    let inputPrice:Double
     let photoSide:Int
     let photoBytes:Int
     var id: String { provider + "/" + model }
     init?(_ json: [String:Any]) {
         guard let p = json["provider"] as? String, let m = json["id"] as? String else { return nil }
         provider = p; model = m; name = json["name"] as? String ?? m
+        inputPrice = (json["cost"] as? [String:Any])?["input"] as? Double ?? 0
+        contextWindow = json["contextWindow"] as? Int ?? 0
+        supportsReasoning = json["reasoning"] as? Bool ?? false
         acceptsImages = (json["input"] as? [String])?.contains("image") == true
         let limits = ((json["inputLimits"] as? [String:Any])?["images"] as? [String:Any])?["resize"] as? [String:Int] ?? [:]
         photoSide = max(1,min(1600,limits["maxWidth"] ?? 1600,limits["maxHeight"] ?? 1600))
         photoBytes = max(1,min(4000000,limits["maxBytes"] ?? 4000000))
     }
 }
-struct SavedSession: Identifiable {
+struct SavedSession: Identifiable,Equatable {
     let id: String
     let name: String
     let date: Date
+    var cwd:String = "/workspace"
 }
 struct PendingPrompt:Identifiable {
     let id = UUID().uuidString
-    let text:String
-    let photo:Data?
+    let draft: SavedDraft
+    let photos: [Data]
+    var position = 0
+    var text: String { draft.wireText }
+    var queue: String? = nil
     var error:String?
+    var detail:String?
 }
 struct Dialog: Identifiable {
     let id: String
@@ -36,26 +49,82 @@ struct Dialog: Identifiable {
     let options: [String]
     let prefill: String
     let placeholder: String
+    let isFileApproval:Bool
 }
 
-@MainActor
-final class Notebook: ObservableObject {
-    @Published var lines = [Line]()
-    @Published private(set) var history = ConversationHistory()
-    @Published var transcriptIdentity = UUID()
-    @Published var models = [ModelChoice]()
-    @Published var model: ModelChoice?
-    @Published var sessions = [SavedSession]()
-    @Published private(set) var sessionPath: String?
-    @Published private(set) var composerID = UUID()
-    private struct DraftLocation: Hashable {
+@MainActor @Observable
+final class Notebook {
+    var lines = [Line]()
+    private(set) var history = ConversationHistory()
+    var transcriptIdentity = UUID()
+    var models = [ModelChoice]()
+    var model: ModelChoice?
+    var sessions = [SavedSession]()
+    private(set) var listingSessions = true
+    var browseAllFolders = false { didSet { refreshSessions() } }
+    private var deleteAfterSwitch:String?
+    private var sessionNames:[String:String] = UserDefaults.standard.dictionary(forKey:"sessionTitles") as? [String:String] ?? [:]
+    var activeTitle:String {
+        sessions.first { $0.id == sessionPath }?.name ?? pending.first?.text ?? ""
+    }
+    func sessionFile(_ id:String) -> URL? {
+        SessionIndex.url(for:id,in:rpc.workspace.state.appendingPathComponent("sessions"))
+    }
+    func renameSession(_ session:SavedSession,to title:String) {
+        let name = title.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if session.id == sessionPath && ready { send("set_session_name",["name":name]) }
+        sessionNames[session.id] = name
+        UserDefaults.standard.set(sessionNames,forKey:"sessionTitles")
+        refreshSessions()
+    }
+    func removeSession(_ session:SavedSession) {
+        if session.id == sessionPath {
+            guard canStartSession else { problem = "Stop the current task before deleting this chat."; return }
+            deleteAfterSwitch = session.id
+            newSession()
+        } else { removeClosedSession(session.id) }
+    }
+    private func removeClosedSession(_ id:String) {
+        guard let file = sessionFile(id), id != sessionPath else { return }
+        do {
+            try FileManager.default.removeItem(at:file); ChatSpotlight.remove(id)
+            if pinnedSessions.contains(id) { togglePin(id) }
+            let locations = composerIDs.filter { $0.key.path == id }
+            for (key,draftID) in locations {
+                drafts.discard(draftID)
+                composerIDs.removeValue(forKey:key)
+            }
+            sessionNames.removeValue(forKey:id)
+            UserDefaults.standard.set(sessionNames,forKey:"sessionTitles")
+            refreshSessions()
+        } catch { problem = "This chat could not be deleted. " + error.localizedDescription }
+    }
+    private(set) var sessionPath: String?
+    let drafts = DraftStore()
+    private(set) var composerID:UUID = UUID()
+    private struct DraftLocation: Hashable,Codable {
         let folder:UUID?
         let path:String?
     }
-    private var composerIDs:[DraftLocation:UUID] = [:]
+    @ObservationIgnored private var composerIDs:[DraftLocation:UUID] {
+        didSet {
+            if let data = try? JSONEncoder().encode(composerIDs) { UserDefaults.standard.set(data,forKey:"draftLocations") }
+        }
+    }
+    init() {
+        let saved = UserDefaults.standard.data(forKey:"draftLocations").flatMap { try? JSONDecoder().decode([DraftLocation:UUID].self,from:$0) } ?? [:]
+        let folder = UserDefaults.standard.string(forKey:"currentFolder").flatMap(UUID.init(uuidString:))
+        let key = DraftLocation(folder:folder,path:nil)
+        let id = saved[key] ?? UUID()
+        composerIDs = saved
+        currentFolder = folder
+        composerID = id
+        composerIDs[key] = id
+    }
     private var resumingEmptyDraft = false
-    @Published private(set) var openingSession:SavedSession?
-    @Published private(set) var creatingSession = false
+    private(set) var openingSession:SavedSession?
+    private(set) var creatingSession = false
     private var createRequest:String?
     private var createdStateRequest:String?
     private var createdHistoryRequest:String?
@@ -64,66 +133,228 @@ final class Notebook: ObservableObject {
     private var switchRequest:String?
     private var switchingTo:String?
     private var transcriptRequest:String?
-    @Published var canConfigure = false
+    var canConfigure = false
     private var signingIn:ProviderSignIn?
-    @Published var ready = false
+    var ready = false
     private(set) var workStart = 0
-    @Published var busy = false { didSet {
+    private(set) var stopping = false
+    private var agentRunning = false
+    var busy = false { didSet {
+        if busy != oldValue { PocketFeedback.announce(busy ? "Pi is replying." : "Pi finished.") }
         if busy && !oldValue { workStart = lines.count }
-        background.update(workInProgress:busy)
+        background.set("turn",active:busy)
     } }
     let background = BackgroundActivity()
-    @Published var draftReply = ""
-    @Published var pending:[PendingPrompt] = []
-    @Published var problem: String?
+    let stream = ReplyStream()
+    private var userEntryIDs:[String:[String]] = [:]
+    private(set) var fileChanges: [FileChangeSet] = []
+    func refreshChanges() {
+        let path = sessionPath
+        Task {
+            let reports = await Task.detached(priority:.utility) { FileChangeSet.load(session:path) }.value
+            if sessionPath == path { fileChanges = reports }
+        }
+    }
+    var liveThinking = ""
+    var turnStatus: String?
+    private var forkDraft: String?
+    private var forkOriginal: [Data] = []
+    private var pendingForkPhotos = false
+    private var regenerateBranch = false
+    func branch(from line:Line,regenerate:Bool = false) {
+        guard canStartSession, let entry = line.entryID else { return }
+        regenerateBranch = regenerate
+        forkDraft = line.wireText ?? line.text; forkOriginal = line.photos
+        send("fork",["entryId":entry])
+    }
+    private func completeFork() {
+        guard let text = forkDraft, let path = sessionPath else { return }
+        let id = composerID
+        var saved = drafts[id]
+        saved.text = text
+        let photos = forkOriginal
+        for (index,data) in photos.enumerated() {
+            let photo = DraftAttachment(id:UUID(),name:"Photo \(index+1)",path:nil)
+            do {
+                try FileManager.default.createDirectory(at:DraftAttachment.media,withIntermediateDirectories:true)
+                try data.write(to:photo.photoURL,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication]); saved.attachments.append(photo)
+            } catch { problem = "Couldn’t restore a photo to this branch." }
+        }
+        drafts[id] = saved; forkDraft = nil; forkOriginal = []; pendingForkPhotos = false
+        if regenerateBranch && submit(saved,photos:photos,mode:nil) { drafts[id] = SavedDraft(); noticeText = "Retrying in a new branch." }
+        else { noticeText = path.isEmpty ? nil : "Branch ready to edit." }
+        regenerateBranch = false
+    }
+    var pending:[PendingPrompt] = []
+    struct Issue:Identifiable {
+        let id = UUID()
+        let message:String
+        var detail:String? = nil
+        var title:String = String(localized:"Action couldn’t finish")
+    }
+    private var issues:[Issue] = []
+    var currentIssue:Issue? { issues.first }
+    var problem:String? {
+        get { currentIssue?.message }
+        set {
+            if let message = newValue {
+                if !issues.contains(where:{ $0.message == message }) { issues.append(Issue(message:message)) }
+            } else if !issues.isEmpty { issues.removeFirst() }
+        }
+    }
+    private func rpcFailure(_ detail:String?,fallback:String) -> String {
+        let raw = detail?.lowercased() ?? ""
+        if raw.contains("401") || raw.contains("403") || raw.contains("api key") || raw.contains("unauthorized") {
+            return String(localized:"The provider didn’t accept these credentials. Open Providers to check your key or sign in again.")
+        }
+        if raw.contains("429") || raw.contains("rate limit") || raw.contains("quota") {
+            return String(localized:"The provider reached its usage limit. Try again later or choose a different model.")
+        }
+        if !networkAvailable || raw.contains("network") || raw.contains("timed out") || raw.contains("fetch failed") {
+            return String(localized:"PocketPi couldn’t reach the provider. Check your connection and try again.")
+        }
+        return fallback
+    }
+    private func reportRPC(_ command:String?,detail:String?) {
+        if let detail { Logger(subsystem:"com.j0shua.PocketPi",category:"Pi").error("Request \(command ?? "unknown",privacy:.public) failed: \(detail,privacy:.private)") }
+        let message = rpcFailure(detail,fallback:String(localized:"Pi couldn’t complete this request. Try again from this chat."))
+        if !issues.contains(where:{ $0.message == message && $0.detail == detail }) {
+            issues.append(Issue(message:message,detail:detail,title:String(localized:"Request Failed")))
+        }
+    }
     struct RuntimeFailure {
         let message:String
         let canRetry:Bool
     }
-    @Published private(set) var runtimeFailure:RuntimeFailure?
-    @Published var dialog: Dialog?
-    @Published var status = "Starting Pi…"
+    private(set) var runtimeFailure:RuntimeFailure?
+    var dialog: Dialog?
+    var networkAvailable = true
+    var retriedRuntime = false
+    private(set) var phase = RuntimePhase.starting
+    var status:String { phase.title }
     let rpc = RPC()
-    @Published private(set) var workspaceReady = false
-    let providers = ProviderLibrary(state:Workspace().state)
+    private(set) var workspaceReady = false
+    let providers = ProviderLibrary(state:Workspace().state,deviceCredentials:true)
     var settings:PiSettingsFile { PiSettingsFile(url:rpc.workspace.state.appendingPathComponent("settings.json")) }
-    @Published var configuredProviders: [String] = []
-    @Published private(set) var installedPackages: [String] = []
-    @Published private(set) var packageOperation: String?
-    @Published private(set) var packageError: String?
+    var providerError:String?
+    var customProviderIDs = Set<String>()
+    var providerStatus:[String:String] = [:]
+    private var pendingProviderReload = false
+    var canEditProviders:Bool { !busy && !changingSession && signingIn == nil && packageOperation == nil }
+    var configuredProviders: [String] = []
+    private(set) var installedPackages: [String] = []
+    private(set) var packageOperation: String? { didSet { background.set("package",active:packageOperation != nil) } }
+    private(set) var packageProgress = ""
+    private(set) var installedPackagesLoaded = false
+    private(set) var packageDetails = ""
+    private(set) var packageReadError: String?
+    private(set) var packageInstalling = false
+    private var lastPackageChange: (String,Bool)?
+    func retryPackage() { if let (source,install) = lastPackageChange { changePackage(source,install:install) } }
+    var packageCaption: String? { packageOperation.map { (packageInstalling ? "Installing " : "Removing ") + (GalleryPackage.npmIdentity($0)?.name ?? $0) + "…" } }
+    var noticeIsError = false
+    var noticeText: String? { didSet { noticeIsError = false } }
+    var extensionStatus: [String:String] = [:]
+    var extensionWidgets: [String:[String]] = [:]
+    private var queuedDialogs:[Dialog] = []
+    private func enqueue(_ request:Dialog,timeout:Double?) {
+        if dialog == nil { dialog = request } else { queuedDialogs.append(request) }
+        if let timeout, timeout.isFinite && timeout >= 0 {
+            DispatchQueue.main.asyncAfter(deadline:.now()+min(timeout/1000,2_147_483_647)) { [weak self] in
+                guard let self else { return }
+                if self.dialog?.id == request.id { self.reply(request,["cancelled":true]) }
+                else if let i = self.queuedDialogs.firstIndex(where:{ $0.id == request.id }) {
+                    self.queuedDialogs.remove(at:i); self.rpc.send(["type":"extension_ui_response","id":request.id,"cancelled":true])
+                }
+            }
+        }
+    }
+    private(set) var packageError: String?
     var canChangeConfiguration:Bool { canConfigure && !busy && !changingSession && signingIn == nil && packageOperation == nil }
     let browser = PocketBrowser()
-    @Published var folders: [MountedFolder] = []
-    @Published var currentFolder: UUID?
-    @Published var effort = "off"
-    @Published var effortLevels: [String] = []
-    @Published var commands: [PiCommand] = []
+    let personalBrowser = PocketBrowser(profile:.personal)
+    let privateBrowser = PocketBrowser(profile:.privatePage)
+    var browserProfile = PocketBrowser.Profile.agent
+    var selectedBrowser: PocketBrowser {
+        switch browserProfile { case .agent:browser; case .personal:personalBrowser; case .privatePage:privateBrowser }
+    }
+    func openSource(_ url:URL) throws {
+        try personalBrowser.navigate(url.absoluteString)
+        browserProfile = .personal
+    }
+    var folderError:String?
+    var folders: [MountedFolder] = Folders.savedEntries()
+    var unavailableFolder:MountedFolder? { folders.first { $0.id == currentFolder && ($0.needsAccess || $0.connecting) } }
+    var currentFolder: UUID?
+    private var effortRequest:(id:String,previous:String)?
+    func changeEffort(_ level:String) {
+        guard ready, !busy, effortLevels.contains(level), effort != level else { return }
+        let id = UUID().uuidString
+        effortRequest = (id,effortRequest?.previous ?? effort)
+        effort = level
+        rpc.send(["id":id,"type":"set_thinking_level","level":level])
+    }
+    var effort = "off"
+    var effortLevels: [String] = []
+    var commands: [PiCommand] = []
+    private(set) var commandsLoaded = false
     private var started = false
     private var preferredModel = UserDefaults.standard.string(forKey:"model")
     private var reportedModel:ModelChoice?
     private var modelRequest:String?
+    private var requestedModel:ModelChoice?
+    private var useSessionModel = false
+    private(set) var recentModels = UserDefaults.standard.stringArray(forKey:"recentModelIDs") ?? []
+    private(set) var sessionStats:[String:Any] = [:]
+    private(set) var modelName = UserDefaults.standard.string(forKey:"lastModelName") ?? "Models"
+    var displayedModel:ModelChoice? { requestedModel ?? model }
+    var selectingModel:Bool { modelRequest != nil }
     private var catalogLoaded = false
-    @Published private(set) var modelCatalogError:String?
-    var loadingProviders:Bool { !catalogLoaded && modelCatalogError == nil && (!canConfigure || !configuredProviders.isEmpty) && status != "Pi stopped" }
-    @Published private(set) var unavailableModel:String?
-    @Published private(set) var featuredModels:[String:[String]] = [:]
-    @Published private(set) var pinnedSessions = Set(UserDefaults.standard.stringArray(forKey:"pinnedSessions") ?? [])
+    private(set) var modelCatalogDetail:String?
+    var modelCatalogError:String?
+    var loadingProviders:Bool { !catalogLoaded && modelCatalogError == nil && (!canConfigure || !configuredProviders.isEmpty) && runtimeFailure == nil }
+    private(set) var unavailableModel:String?
+    private(set) var featuredModels:[String:[String]] = [:]
+    private(set) var pinnedSessions = Set(UserDefaults.standard.stringArray(forKey:"pinnedSessions") ?? [])
     private let sessionIndex = SessionIndex()
-    private var scanGeneration = 0
+    @ObservationIgnored private var scanGeneration = 0
     private let sessionQueue = DispatchQueue(label:"PocketPi.SessionList",qos:.utility)
 
     func start() {
         guard !started else { return }
         started = true
+        let restoredFolder = currentFolder
+        if let path = UserDefaults.standard.string(forKey:"lastSession." + (restoredFolder?.uuidString ?? "workspace")), let file = sessionFile(path) {
+            Task {
+                let cached = await Task.detached(priority:.userInitiated) { try? SavedTranscript.lines(file) }.value
+                if let cached, !cached.isEmpty, currentFolder == restoredFolder, !ready, lines.isEmpty && !changingSession {
+                    selectComposer(for:path,continuing:false); lines = cached
+                }
+            }
+        }
+        background.onExpire = { [weak self] in self?.stop() }
+        background.onInterruption = { [weak self] in
+            guard let self else { return }
+            self.lines.append(Line(id:self.lines.count,kind:.notice,text:"Open this chat to continue the task.",heading:"Paused in the background"))
+        }
+        background.set("install",active:true)
+        drafts.onError = { [weak self] _ in self?.problem = "Your draft is still open, but could not be saved on this device. Check available storage." }
+        refreshSessions()
         refreshProviders()
+        for page in [browser,personalBrowser,privateBrowser] {
+            page.downloadDirectory = { [weak self] in
+                self?.folders.first(where:{ $0.id == self?.currentFolder })?.resolvedURL ?? Workspace().documents
+            }
+        }
         do { try browser.start() } catch { problem = error.localizedDescription }
         rpc.folderList = { [weak self] rows, id in DispatchQueue.main.async {
             guard let self else { return }
             self.workspaceReady = true
+            self.background.set("install",active:false)
             if self.currentFolder != id {
                 self.ready = false
                 self.canConfigure = false
-                self.dialog = nil
+                self.dialog = nil; self.queuedDialogs.removeAll()
                 self.resetModelState()
                 self.sessions = []
                 self.endSessionSwitch()
@@ -135,20 +366,21 @@ final class Notebook: ObservableObject {
                 }
                 let emptyDraft = self.composerIDs[DraftLocation(folder:id,path:nil)]
                 self.resumingEmptyDraft = emptyDraft != nil
-                self.composerID = emptyDraft ?? UUID()
+                self.composerID = emptyDraft ?? (self.sessionPath == nil ? self.composerID : UUID())
                 self.sessionPath = nil
                 self.lines = []
                 self.transcriptIdentity = UUID()
-                self.draftReply = ""
+                self.stream.reset()
                 self.pending = []
                 self.scanGeneration += 1
             }
             self.folders = rows
             self.currentFolder = id
         } }
+        rpc.folderIssue = { [weak self] issue in DispatchQueue.main.async { self?.folderError = issue } }
         rpc.notice = { [weak self] message in DispatchQueue.main.async { self?.problem = message } }
         rpc.status = { [weak self] phase in DispatchQueue.main.async {
-            self?.status = phase
+            self?.phase = phase
             self?.runtimeFailure = nil
         } }
         rpc.configurable = { [weak self] in DispatchQueue.main.async {
@@ -164,25 +396,29 @@ final class Notebook: ObservableObject {
                 self.refreshProviders()
             }
         } }
-        rpc.record = { [weak self] item,folder in
+        rpc.networkChanged = { [weak self] online in DispatchQueue.main.async { self?.networkAvailable = online } }
+        rpc.record = { [weak self] item,folder,generation in
             // Pi delivers records in order on its reader queue. Decode saved photos and
             // pair tool calls here so opening a long chat leaves the main thread free.
             let data = item["data"] as? [String:Any]
-            let history = (data?["messages"] as? [[String:Any]])?.reduce(into:[Line]()) { Line.add($1,to:&$0) }
+            let history = data.flatMap(SessionBranch.entries(from:))?.reduce(into:[Line]()) { Line.addEntry($1,to:&$0) }
             DispatchQueue.main.async {
-                guard let self, self.signingIn == nil, self.packageOperation == nil, self.currentFolder == folder else { return }
+                guard generation.isCurrent, let self, self.signingIn == nil, self.packageOperation == nil, self.currentFolder == folder else { return }
                 self.receive(item,history:history)
             }
         }
         rpc.failed = { [weak self] error,canRetry in DispatchQueue.main.async {
             guard let self else { return }
-            self.ready = false; self.busy = false; self.status = "Pi stopped"; self.problem = error
+            self.ready = false; self.agentRunning = false; self.busy = false; self.phase = .stopped; self.stream.reset(); self.stopping = false
+            self.background.set("install",active:false)
             self.runtimeFailure = RuntimeFailure(message:error,canRetry:canRetry)
+            UIAccessibility.post(notification:.announcement,argument:error)
+            self.deleteAfterSwitch = nil
             self.endSessionSwitch()
             self.endSessionCreation()
-            self.dialog = nil
+            self.dialog = nil; self.queuedDialogs.removeAll()
             self.history.invalidate()
-            for index in self.pending.indices where self.pending[index].error == nil { self.pending[index].error = error }
+            for index in self.pending.indices where self.pending[index].error == nil { self.pending[index].error = "Message interrupted. You can edit it and try again." }
         } }
         rpc.launch()
     }
@@ -190,37 +426,49 @@ final class Notebook: ObservableObject {
         guard let failure = runtimeFailure, failure.canRetry else { return }
         if problem == failure.message { problem = nil }
         runtimeFailure = nil
-        status = "Restarting Pi…"
+        retriedRuntime = true
+        phase = .restarting
         canConfigure = false
         resetModelState()
         rpc.reload(continuing:sessionPath,in:currentFolder)
     }
+    func recoverInNewChat() {
+        guard runtimeFailure?.canRetry == true else { return }
+        runtimeFailure = nil; phase = .newChat
+        canConfigure = false; resetModelState(); lines = []; pending = []
+        selectComposer(for:nil,continuing:false)
+        rpc.reload(in:currentFolder,fresh:true)
+    }
     func send(_ kind: String, _ values: [String:Any] = [:]) {
-        if kind == "get_available_models" { modelCatalogError = nil }
+        if kind == "get_available_models" { modelCatalogError = nil; modelCatalogDetail = nil }
         var message = values
         message["type"] = kind
         message["id"] = UUID().uuidString
-        if kind == "get_messages", let id = message["id"] as? String { history.expect(id) }
+        if kind == "get_entries", let id = message["id"] as? String { history.expect(id) }
         rpc.send(message)
     }
     func retryHistory() {
         guard ready, !changingSession, history.error != nil, !history.isRetrying else { return }
-        send("get_messages")
+        send("get_entries")
     }
     func select(_ choice: ModelChoice) {
-        preferredModel = choice.id
-        UserDefaults.standard.set(choice.id,forKey:"model")
+        guard ready, !busy else { return }
+        useSessionModel = false
         requestModel(choice)
     }
     private func requestModel(_ choice:ModelChoice) {
-        model = nil; unavailableModel = nil
+        requestedModel = choice
+        unavailableModel = nil
         let id = UUID().uuidString
         modelRequest = id
         rpc.send(["id":id,"type":"set_model","provider":choice.provider,"modelId":choice.model])
     }
     private func resetModelState() {
+        extensionWidgets = [:]; extensionStatus = [:]; queuedDialogs = []
+        commandsLoaded = false
+        commands = []
         history = ConversationHistory()
-        catalogLoaded = false; modelCatalogError = nil; modelRequest = nil; reportedModel = nil
+        catalogLoaded = false; modelCatalogError = nil; modelCatalogDetail = nil; modelRequest = nil; reportedModel = nil
         model = nil; models = []; effortLevels = []; unavailableModel = nil
     }
     func retryModelCatalog() {
@@ -228,15 +476,27 @@ final class Notebook: ObservableObject {
         send("get_available_models")
     }
     private func matchModel() {
-        guard catalogLoaded, modelRequest == nil else { return }
-        if let preferredModel {
-            guard let saved = models.first(where:{ $0.id == preferredModel }) else {
-                model = nil; unavailableModel = preferredModel; return
-            }
-            if reportedModel?.id == preferredModel { model = saved; unavailableModel = nil }
+        guard modelRequest == nil else { return }
+        if let reportedModel { model = reportedModel; modelName = reportedModel.name }
+        guard catalogLoaded else { return }
+        if useSessionModel, let reportedModel { model = reportedModel; return }
+        if let preferredModel, let saved = models.first(where:{ $0.id == preferredModel }) {
+            if reportedModel?.id == saved.id { model = saved }
             else { requestModel(saved) }
-        } else if let reportedModel, models.contains(where:{ $0.id == reportedModel.id }) { model = reportedModel }
-        else if let first = models.first { requestModel(first) } else { model = nil }
+        } else if let reportedModel, models.contains(where:{ $0.id == reportedModel.id }) {
+            if preferredModel != nil { rememberModel(reportedModel) } else { model = reportedModel }
+        } else if let first = models.first { requestModel(first) }
+        else { model = nil }
+    }
+
+    private func rememberModel(_ choice:ModelChoice) {
+        preferredModel = choice.id
+        model = choice
+        modelName = choice.name
+        recentModels = Array(([choice.id] + recentModels.filter { $0 != choice.id }).prefix(6))
+        UserDefaults.standard.set(choice.id,forKey:"model")
+        UserDefaults.standard.set(choice.name,forKey:"lastModelName")
+        UserDefaults.standard.set(recentModels,forKey:"recentModelIDs")
     }
     private func updateModelMenus() {
         let defaults = UserDefaults.standard
@@ -258,8 +518,15 @@ final class Notebook: ObservableObject {
             let orderedImports = imported.filter { available.contains($0) }
             let newlyImported = Set(additions[provider] ?? [])
             let newImports = orderedImports.filter { newlyImported.contains($0) }
-            var candidates = newImports + releases
+            let recent = recentModels.compactMap { chosen in items.first { $0.id == chosen }?.model }
+            let standard = providers.presets.first(where:{ $0.id == provider })?.defaultModel
+            // Aggregators publish many experimental releases. Include the newest available
+            // entry in each of the major coding-model families before the release list.
+            let families = ["anthropic/claude-sonnet","anthropic/claude-opus","openai/gpt-","google/gemini-"]
+            let popular = provider == "openrouter" ? families.compactMap { family in releases.first { $0.hasPrefix(family) } } : []
+            var candidates = recent + [standard].compactMap { $0 }.filter(available.contains) + popular + newImports + releases
             if releases.isEmpty { candidates += orderedImports }
+            candidates = candidates.filter(available.contains)
             if candidates.isEmpty {
                 if let upstream = providers.presets.first(where:{ $0.id == provider })?.defaultModel { candidates.append(upstream) }
                 candidates += keys
@@ -272,17 +539,30 @@ final class Notebook: ObservableObject {
         featuredModels = featured
     }
     func refreshProviders() {
-        do { configuredProviders = try providers.configured() } catch { problem = error.localizedDescription }
+        do {
+            configuredProviders = try providers.configured()
+            let configuration = try providers.configurations()
+            customProviderIDs = Set(configuredProviders.filter { id in
+                (configuration[id] as? ProviderLibrary.Object)?["models"] != nil || !providers.presets.contains(where:{ $0.id == id })
+            })
+            providerStatus = try Dictionary(uniqueKeysWithValues:configuredProviders.map { id in
+                let kind = try providers.credential(id)["type"] as? String
+                return (id,kind == "oauth" ? "Signed in" : kind == "api_key" ? "API key saved" : "Custom endpoint")
+            })
+            providerError = nil
+        } catch { providerError = String(localized:"PocketPi couldn’t read your saved providers. Check device storage or restore the provider settings.") }
         refreshPackages()
     }
     func refreshPackages() {
+        defer { installedPackagesLoaded = true }
+        packageReadError = nil
         do {
             let sources = (try settings.read()["packages"] as? [Any] ?? []).compactMap { entry -> String? in
                 if let source = entry as? String { return source }
                 return (entry as? [String:Any])?["source"] as? String
             }
             installedPackages = Array(Set(sources)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        } catch { packageError = error.localizedDescription }
+        } catch { packageReadError = error.localizedDescription }
     }
     func clearPackageError() { packageError = nil }
     func installPackage(_ item:GalleryPackage) {
@@ -299,27 +579,43 @@ final class Notebook: ObservableObject {
     private func changePackage(_ source:String,install:Bool) {
         guard canChangeConfiguration else { packageError = "Wait for Pi to finish its current work."; return }
         packageError = nil
+        packageInstalling = install
+        lastPackageChange = (source,install)
         packageOperation = source
         ready = false
         canConfigure = false
+        packageProgress = ""; packageDetails = ""; noticeText = nil
         resetModelState()
-        status = install ? "Installing package…" : "Removing package…"
-        rpc.changePackage(source,install:install,session:sessionPath,folder:currentFolder) { [weak self] result in
+        phase = install ? .installing : .removing
+        rpc.changePackage(source,install:install,session:sessionPath,folder:currentFolder,progress:{ [weak self] in self?.packageProgress = $0 }) { [weak self] result in
             guard let self else { return }
             self.packageOperation = nil
             self.refreshPackages()
-            if case .failure(let error) = result { self.packageError = error.localizedDescription }
+            switch result {
+            case .success: self.noticeText = install ? "Package installed." : "Package removed."
+            case .failure(let error):
+                self.packageDetails = error.localizedDescription
+                let log = self.packageDetails.lowercased()
+                if log.contains("enospc") || log.contains("no space") { self.packageError = "Free some device storage, then try again." }
+                else if log.contains("404") { self.packageError = "The registry couldn’t find this package or version." }
+                else if log.contains("eacces") || log.contains("permission denied") { self.packageError = "Pi couldn’t write the package files." }
+                else if log.contains("network") || log.contains("timed out") || log.contains("resolve") { self.packageError = "Check the connection to the package registry and try again." }
+                else if log.contains("cancelled") { self.packageError = self.packageDetails }
+                else { self.packageError = install ? "Couldn’t install the package." : "Couldn’t remove the package." }
+                self.noticeText = self.packageError
+                self.noticeIsError = true
+            }
         }
     }
     func startSignIn(_ preset:ProviderPreset) throws -> ProviderSignIn {
-        guard preset.oauth != nil, canChangeConfiguration else { throw PocketError("Wait for Pi to finish its current work.") }
+        guard preset.oauth != nil, canChangeConfiguration else { throw PocketError(String(localized:"Wait for Pi to finish its current work.")) }
         let flow = ProviderSignIn(preset)
         signingIn = flow
         ready = false
         canConfigure = false
         resetModelState()
-        status = "Starting sign-in…"
-        rpc.beginLogin(flow.id,provider:preset.id)
+        phase = .signingIn
+        rpc.beginLogin(flow.id,provider:preset.id,session:sessionPath,folder:currentFolder)
         return flow
     }
     func cancelSignIn(_ flow:ProviderSignIn) {
@@ -329,45 +625,82 @@ final class Notebook: ObservableObject {
         rpc.cancelLogin(flow.id)
     }
     func changeProviders(_ action:(ProviderLibrary) throws -> Void) throws {
-        guard canChangeConfiguration else { throw PocketError("Wait for Pi to finish its current work.") }
+        guard canEditProviders else { throw PocketError(String(localized:"Wait for Pi to finish its current work.")) }
+        let previous = try providers.snapshot()
         try action(providers)
         refreshProviders()
+        if try previous != providers.snapshot() { pendingProviderReload = true }
+    }
+    func applyProviderChanges() {
+        guard pendingProviderReload, canChangeConfiguration else { return }
+        pendingProviderReload = false
         ready = false
         canConfigure = false
         resetModelState()
-        status = "Loading Pi providers…"
+        phase = .providers
         rpc.reload(continuing:sessionPath,in:currentFolder)
     }
-    func applySettings(_ changes:PiSettingsFile.Values,duringTurn:String,completion:@escaping (Result<Void,Error>) -> Void) {
-        let file = settings
-        if changes.isEmpty {
-            completion(Result { try file.save(changes,duringTurn:duringTurn) })
-            return
-        }
-        guard canChangeConfiguration else {
-            completion(.failure(PocketError("Wait for Pi to finish before saving settings.")))
-            return
-        }
-        ready = false; canConfigure = false
-        resetModelState()
-        status = "Applying Pi settings…"
-        rpc.reload(continuing:sessionPath,in:currentFolder) {
-            let result = Result { try file.save(changes,duringTurn:duringTurn) }
-            DispatchQueue.main.async { completion(result) }
-        }
+    private(set) var settingsNeedRestart = false
+    private var settingsClosed = true
+    func beginSettings() { settingsClosed = false }
+    func searchServiceChanged() { settingsNeedRestart = true; applyClosedSettings() }
+    func setPreference(_ key:String,value:Any) throws {
+        try settings.stage(key,value:value)
+        let live:[String:(String,String)] = ["steeringMode":("set_steering_mode","mode"),"followUpMode":("set_follow_up_mode","mode"),
+                                             "compaction.enabled":("set_auto_compaction","enabled"),"retry.enabled":("set_auto_retry","enabled")]
+        if ready,let (command,parameter) = live[key] {
+            send(command,[parameter:value])
+        } else { settingsNeedRestart = true }
     }
-    func submit(_ text: String, photo: Data? = nil) {
-        guard history.error == nil else { return }
-        guard !changingSession, ready, let model, photo == nil || model.acceptsImages else { problem = "Choose an available model for this message."; return }
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && photo == nil { return }
-        let mode = UserDefaults.standard.string(forKey:"duringTurn") == "followUp" ? "followUp" : "steer"
-        var args: [String:Any] = ["message":text, "streamingBehavior":mode]
-        if let photo { args["images"] = [["type":"image","mimeType":"image/jpeg","data":photo.base64EncodedString()]] }
-        let prompt = PendingPrompt(text:text,photo:photo)
+    func finishSettings() {
+        settingsClosed = true
+        applyClosedSettings()
+    }
+    func applyClosedSettings() {
+        guard settingsClosed, settingsNeedRestart, canChangeConfiguration else { return }
+        settingsNeedRestart = false
+        pendingProviderReload = false
+        ready = false; canConfigure = false; resetModelState()
+        phase = .settings
+        rpc.reload(continuing:sessionPath,in:currentFolder)
+    }
+    private func cancelDialogs() {
+        let pending = [dialog].compactMap { $0 } + queuedDialogs
+        dialog = nil; queuedDialogs.removeAll()
+        for request in pending { rpc.send(["type":"extension_ui_response","id":request.id,"cancelled":true]) }
+    }
+    func stop() {
+        guard busy, !stopping else { return }
+        stopping = true
+        cancelDialogs()
+        // Drain the queues before abort can settle the current turn and start another.
+        send("clear_queue")
+        send("abort")
+    }
+
+    @discardableResult
+    func submit(_ text: String) -> Bool { submit(SavedDraft(text: text), photos: [], mode: nil) }
+    @discardableResult
+    func submit(_ draft: SavedDraft, photos: [Data], mode override: String?) -> Bool {
+        guard history.error == nil, !changingSession, ready, !stopping, let model,
+              photos.isEmpty || model.acceptsImages else { return false }
+        let text = draft.wireText
+        guard !text.isEmpty || !photos.isEmpty else { return false }
+        let mode = override ?? (UserDefaults.standard.string(forKey: "duringTurn") == "followUp" ? "followUp" : "steer")
+        var args: [String: Any] = ["message": text, "streamingBehavior": mode]
+        if !photos.isEmpty {
+            args["images"] = photos.map { ["type": "image", "mimeType": "image/jpeg", "data": $0.base64EncodedString()] }
+        }
+        let prompt = PendingPrompt(draft: draft, photos: photos, position:lines.count, queue: busy ? mode : nil)
         pending.append(prompt)
+        if let path = sessionPath, !sessions.contains(where:{ $0.id == path }) {
+            let name = String(text.trimmingCharacters(in:.whitespacesAndNewlines).prefix(80))
+            sessions.insert(SavedSession(id:path,name:name.isEmpty ? String(localized:"Attached photo") : name,date:Date(),cwd:folders.first { $0.id == currentFolder }?.point ?? "/workspace"),at:0)
+        }
         args["type"] = "prompt"; args["id"] = prompt.id
         rpc.send(args)
         busy = true
+        return true
     }
     func refreshSessions() {
         let dir = rpc.workspace.state.appendingPathComponent("sessions")
@@ -375,10 +708,17 @@ final class Notebook: ObservableObject {
         scanGeneration += 1
         let generation = scanGeneration
         let index = sessionIndex
+        let names = sessionNames
+        let all = browseAllFolders
         sessionQueue.async {
-            let found = index.sessions(in:dir,cwd:cwd)
+            let found = index.sessions(in:dir,cwd:all ? nil : cwd).map { SavedSession(id:$0.id,name:names[$0.id] ?? $0.name,date:$0.date,cwd:$0.cwd) }
             DispatchQueue.main.async {
-                if self.scanGeneration == generation { self.sessions = found }
+                if self.scanGeneration == generation {
+                    let previous = Dictionary(self.sessions.map { ($0.id,$0) },uniquingKeysWith:{ a,_ in a })
+                    let changed = found.filter { row in previous[row.id]?.name != row.name || previous[row.id]?.date != row.date }
+                    self.sessions = found; self.listingSessions = false
+                    if !changed.isEmpty { self.sessionQueue.async { ChatSpotlight.update(changed) } }
+                }
             }
         }
     }
@@ -389,6 +729,7 @@ final class Notebook: ObservableObject {
     func openSession(_ session:SavedSession) {
         guard ready, !busy, !creatingSession else { return }
         guard session.id != (openingSession?.id ?? sessionPath) else { return }
+        useSessionModel = true
         openingSession = session
         if switchRequest == nil { requestSwitch(session) }
     }
@@ -403,6 +744,7 @@ final class Notebook: ObservableObject {
     }
     func newSession() {
         guard canStartSession else { return }
+        if deleteAfterSwitch == nil && lines.isEmpty && pending.isEmpty { return }
         let id = UUID().uuidString
         history.invalidate()
         createRequest = id
@@ -416,12 +758,17 @@ final class Notebook: ObservableObject {
         creatingSession = false
     }
     private func selectComposer(for path:String?,continuing:Bool = true) {
+        if sessionPath != nil && lines.isEmpty && pending.isEmpty && drafts[composerID] != SavedDraft() {
+            composerIDs[DraftLocation(folder:currentFolder,path:nil)] = composerID
+        }
         guard sessionPath != path else { return }
         let location = DraftLocation(folder:currentFolder,path:path)
         // The first state reply assigns a path to the already-visible local draft.
         composerID = composerIDs[location] ?? (sessionPath == nil && continuing ? composerID : UUID())
         composerIDs[location] = composerID
         sessionPath = path
+        refreshChanges()
+        if let path { UserDefaults.standard.set(path,forKey:"lastSession." + (currentFolder?.uuidString ?? "workspace")) }
     }
     private func receive(_ item: [String:Any],history linesFromRPC:[Line]?) {
         let type = item["type"] as? String
@@ -431,16 +778,19 @@ final class Notebook: ObservableObject {
             if item["command"] as? String == "new_session" {
                 guard let id = item["id"] as? String, id == createRequest else { return }
                 guard item["success"] as? Bool == true, data["cancelled"] as? Bool != true else {
+                    deleteAfterSwitch = nil
                     endSessionCreation()
-                    if item["success"] as? Bool != true { problem = item["error"] as? String ?? "Pi could not create the conversation." }
-                    send("get_messages")
+                    if item["success"] as? Bool != true { problem = item["error"] as? String ?? "Pi could not create the chat." }
+                    send("get_entries")
                     return
                 }
+                useSessionModel = false
                 createRequest = nil
                 sessionPath = nil
+                if let removed = deleteAfterSwitch { deleteAfterSwitch = nil; removeClosedSession(removed) }
                 composerID = composerIDs.removeValue(forKey:DraftLocation(folder:currentFolder,path:nil)) ?? UUID()
                 transcriptIdentity = UUID()
-                draftReply = ""; lines = []; pending = []
+                stream.reset(); lines = []; pending = []
                 let stateID = UUID().uuidString
                 createdStateRequest = stateID
                 rpc.send(["type":"get_state","id":stateID])
@@ -452,9 +802,9 @@ final class Notebook: ObservableObject {
                 let historyID = UUID().uuidString
                 createdHistoryRequest = historyID
                 history.expect(historyID)
-                rpc.send(["type":"get_messages","id":historyID])
+                rpc.send(["type":"get_entries","id":historyID])
             }
-            if item["command"] as? String == "get_messages", creatingSession {
+            if item["command"] as? String == "get_entries", creatingSession {
                 guard let id = item["id"] as? String, id == createdHistoryRequest else { return }
                 endSessionCreation()
             }
@@ -463,71 +813,97 @@ final class Notebook: ObservableObject {
                 if switchingTo != target.id { requestSwitch(target); return }
                 if item["success"] as? Bool != true || data["cancelled"] as? Bool == true {
                     endSessionSwitch()
-                    problem = item["error"] as? String ?? "Pi canceled the conversation switch."
-                    send("get_state"); send("get_messages"); return
+                    problem = item["error"] as? String ?? "Pi canceled the chat switch."
+                    send("get_state"); send("get_entries"); return
                 }
                 let messagesID = UUID().uuidString
                 transcriptRequest = messagesID
                 history.expect(messagesID)
-                rpc.send(["type":"get_messages","id":messagesID])
+                rpc.send(["type":"get_entries","id":messagesID])
                 return
             }
-            if item["command"] as? String == "get_messages", let target = openingSession {
+            if item["command"] as? String == "get_entries", let target = openingSession {
                 guard let id = item["id"] as? String, id == transcriptRequest else { return }
                 if target.id != switchingTo { requestSwitch(target); return }
                 selectComposer(for:target.id,continuing:false)
                 transcriptIdentity = UUID()
-                lines = []; draftReply = ""; pending = []
+                lines = []; stream.reset(); pending = []
                 endSessionSwitch()
                 send("get_state")
             }
-            if item["command"] as? String == "get_messages" {
+            if item["command"] as? String == "get_entries" {
                 let valid = item["success"] as? Bool == true && linesFromRPC != nil
-                let error = valid ? nil : (item["error"] as? String ?? "Pi did not return the conversation history.")
+                let error = valid ? nil : (item["error"] as? String ?? "Pi did not return the chat history.")
                 guard history.receive(id:item["id"] as? String,error:error) else { return }
-                if valid, let linesFromRPC { lines = linesFromRPC }
+                if valid, let linesFromRPC { lines = linesFromRPC; userEntryIDs = [:] }
                 return
             }
             if item["success"] as? Bool == false {
                 if item["command"] as? String == "get_available_models" {
-                    modelCatalogError = item["error"] as? String ?? "Pi could not load the model list."
+                    modelCatalogDetail = item["error"] as? String
+                    modelCatalogError = rpcFailure(modelCatalogDetail,fallback:String(localized:"PocketPi couldn’t load the models. Check your provider connection and try again."))
                     return
                 }
                 if item["command"] as? String == "set_model" {
                     guard let id = item["id"] as? String, modelRequest == id else { return }
                     modelRequest = nil
-                    unavailableModel = preferredModel
+                    requestedModel = nil
+                    model = reportedModel
+                    modelCatalogDetail = item["error"] as? String
+                    modelCatalogError = rpcFailure(modelCatalogDetail,fallback:String(localized:"Pi couldn’t switch models. Choose an available model and try again."))
+                    if let reportedModel { rememberModel(reportedModel) }
+                    return
                 }
-                problem = item["error"] as? String
+                if item["command"] as? String == "set_thinking_level", let request = effortRequest, request.id == item["id"] as? String {
+                    effort = request.previous; effortRequest = nil
+                    modelCatalogDetail = item["error"] as? String
+                    modelCatalogError = rpcFailure(modelCatalogDetail,fallback:String(localized:"This model couldn’t change its thinking effort. Choose a supported level."))
+                    return
+                }
+                if ["abort","clear_queue"].contains(item["command"] as? String ?? "") { stopping = false }
                 if item["command"] as? String == "prompt" {
-                    busy = false
+                    if !agentRunning { send("get_state") }
                     if let index = pending.firstIndex(where:{ $0.id == item["id"] as? String }) {
-                        pending[index].error = problem ?? "Pi could not send the message."
+                        let detail = item["error"] as? String
+                        pending[index].error = rpcFailure(detail,fallback:String(localized:"Pi couldn’t send this message. Edit it or try again."))
+                        pending[index].detail = detail
                     }
-                }
+                } else { reportRPC(item["command"] as? String,detail:item["error"] as? String) }
                 return
             }
             switch item["command"] as? String {
+            case "fork","clone":
+                if data["cancelled"] as? Bool != true {
+                    pendingForkPhotos = forkDraft != nil; useSessionModel = true
+                    send("get_state"); send("get_entries"); refreshSessions()
+                } else { pendingForkPhotos = false; forkDraft = nil; forkOriginal = [] }
             case "get_state":
+                let previousPath = sessionPath
                 #if DEBUG && targetEnvironment(simulator)
                 if !ready { FileHandle.standardError.write(Data("PocketPi received Pi RPC state\n".utf8)) }
                 #endif
+                let wasReady = ready
                 ready = true
+                phase = .ready
                 canConfigure = true
-                refreshProviders()
-                effort = data["thinkingLevel"] as? String ?? "off"
+                retriedRuntime = false
+                if !wasReady { refreshProviders(); if pendingProviderReload { applyProviderChanges(); return } }
+                if effortRequest == nil { effort = data["thinkingLevel"] as? String ?? "off" }
                 reportedModel = (data["model"] as? [String:Any]).flatMap(ModelChoice.init)
                 matchModel()
-                busy = data["isStreaming"] as? Bool ?? false
+                agentRunning = data["isStreaming"] as? Bool ?? false
+                busy = agentRunning || pending.contains { $0.error == nil }
+                if !busy { stopping = false }
                 if openingSession == nil {
                     let empty = (data["messageCount"] as? Int) == 0
                     selectComposer(for:data["sessionFile"] as? String,continuing:!resumingEmptyDraft || empty)
-                    if empty { composerIDs.removeValue(forKey:DraftLocation(folder:currentFolder,path:nil)) }
+                    if empty { composerIDs[DraftLocation(folder:currentFolder,path:nil)] = composerID }
                     resumingEmptyDraft = false
+                    if pendingForkPhotos { completeFork() }
                 }
-                refreshSessions()
+                if previousPath != sessionPath || !wasReady { refreshSessions() }
             case "get_available_models":
-                modelCatalogError = nil
+                modelCatalogError = nil; modelCatalogDetail = nil
                 models = (data["models"] as? [[String:Any]] ?? []).compactMap(ModelChoice.init)
                 catalogLoaded = true
                 updateModelMenus()
@@ -535,38 +911,123 @@ final class Notebook: ObservableObject {
             case "set_model":
                 guard let id = item["id"] as? String, modelRequest == id else { return }
                 modelRequest = nil
-                reportedModel = ModelChoice(data)
-                matchModel()
+                reportedModel = ModelChoice(data) ?? requestedModel
+                requestedModel = nil
+                if let reportedModel { rememberModel(reportedModel) }
                 send("get_available_thinking_levels")
                 send("get_state")
             case "get_available_thinking_levels": effortLevels = data["levels"] as? [String] ?? []
-            case "set_thinking_level": send("get_state")
-            case "get_commands": commands = (data["commands"] as? [[String:Any]] ?? []).compactMap(PiCommand.init)
+            case "set_thinking_level": if item["id"] as? String == effortRequest?.id { effortRequest = nil; send("get_state") }
+            case "get_session_stats": sessionStats = data
+            case "get_commands": commandsLoaded = true; commands = (data["commands"] as? [[String:Any]] ?? []).compactMap(PiCommand.init)
             case "set_session_name": refreshSessions()
-            case "bash": send("get_messages")
+            case "bash": send("get_entries")
+            case "clear_queue":
+                var removed = (data["steering"] as? [String] ?? []) + (data["followUp"] as? [String] ?? [])
+                let drained = pending.filter { prompt in
+                    guard prompt.error == nil, let i = removed.firstIndex(of: prompt.text) else { return false }
+                    removed.remove(at: i)
+                    return true
+                }
+                let ids = Set(drained.map(\.id))
+                pending.removeAll { ids.contains($0.id) }
+                var recovered = drafts[composerID]
+                recovered.text = (drained.map { $0.draft.text } + removed + [recovered.text]).filter { !$0.isEmpty }.joined(separator: "\n")
+                recovered.attachments = drained.flatMap { $0.draft.attachments } + recovered.attachments
+                drafts[composerID] = recovered
             case "prompt":
-                if data["disposition"] as? String == "handled" { pending.removeAll { $0.id == item["id"] as? String }; busy = false; send("get_available_models"); send("get_state") }
+                if data["disposition"] as? String == "handled" {
+                    if let command = pending.first(where:{ $0.id == item["id"] as? String }) {
+                        lines.append(Line(id:lines.count,kind:.notice,text:command.text,heading:"Command"))
+                    }
+                    pending.removeAll { $0.id == item["id"] as? String }; send("get_available_models"); send("get_state") }
             default: break
             }
-        case "agent_start": busy = true
-        case "agent_settled": busy = false; draftReply = ""; send("get_state")
+        case "agent_start": agentRunning = true; busy = true
+        case "agent_settled":
+            cancelDialogs()
+            refreshSessions(); refreshChanges()
+            agentRunning = false; stopping = false; busy = false; stream.reset(); liveThinking = ""; turnStatus = nil
+            applyClosedSettings()
+            if ready { send("get_state"); send("get_session_stats") }
+        case "queue_update":
+            var steering = item["steering"] as? [String] ?? [], follow = item["followUp"] as? [String] ?? []
+            for i in pending.indices where pending[i].error == nil {
+                if let n = steering.firstIndex(of:pending[i].text) { steering.remove(at:n); pending[i].queue = "steer" }
+                else if let n = follow.firstIndex(of:pending[i].text) { follow.remove(at:n); pending[i].queue = "followUp" }
+                else { pending[i].queue = nil }
+            }
+        case "tool_execution_start","tool_execution_update","tool_execution_end":
+            if type == "tool_execution_start" { background.progress("Using " + (item["toolName"] as? String ?? "a tool")) }
+            if type == "tool_execution_start", let id = item["toolCallId"] as? String,let name = item["toolName"] as? String,
+               !lines.suffix(4).contains(where:{ $0.steps.contains { $0.id == id } }) {
+                Line.appendStep(ToolCall(id:id,name:name,arguments:item["args"] as? [String:Any] ?? [:]),to:&lines)
+            }
+            if let id = item["toolCallId"] as? String, let group = lines.lastIndex(where:{ $0.steps.contains(where:{ $0.id == id }) }),
+               let step = lines[group].steps.firstIndex(where:{ $0.id == id }) {
+                let result = item["partialResult"] as? [String:Any] ?? item["result"] as? [String:Any]
+                let message = result.map(Line.text(of:))
+                lines[group].steps[step].progress = message.map { String($0.suffix(500)) }
+                if type == "tool_execution_end" { lines[group].steps[step].failed = item["isError"] as? Bool ?? false }
+            }
+        case "compaction_start": turnStatus = "Summarizing earlier messages…"
+        case "compaction_end": turnStatus = nil; send("get_entries")
+        case "auto_retry_start","summarization_retry_scheduled":
+            if lines.last?.kind == .failure { lines.removeLast() }
+            let attempt = item["attempt"] as? Int ?? 1, max = item["maxAttempts"] as? Int ?? 1
+            turnStatus = "Retrying, attempt \(attempt) of \(max)…"
+        case "auto_retry_end": turnStatus = nil
         case "message_update":
-            if let event = item["assistantMessageEvent"] as? [String:Any], event["type"] as? String == "text_delta" {
-                draftReply += event["delta"] as? String ?? ""
+            if let event = item["assistantMessageEvent"] as? [String:Any] {
+                if event["type"] as? String == "text_delta" { stream.append(event["delta"] as? String ?? "",index:event["contentIndex"] as? Int) }
+                if event["type"] as? String == "thinking_delta" { liveThinking += event["delta"] as? String ?? "" }
+            }
+        case "entry_appended":
+            if let entry = item["entry"] as? [String:Any], let id = entry["id"] as? String,
+               let message = entry["message"] as? [String:Any], message["role"] as? String == "user" {
+                let caption = Line.userText(message)
+                if let i = lines.lastIndex(where:{ $0.kind == .user && $0.entryID == nil && $0.wireText == caption }) { lines[i].entryID = id }
+                else { userEntryIDs[caption,default:[]].append(id) }
             }
         case "message_end":
-            draftReply = ""
+            stream.reset()
             if let m = item["message"] as? [String:Any] {
-                if m["role"] as? String == "user", let index = pending.firstIndex(where:{ $0.error == nil }) { pending.remove(at:index) }
+                let user = m["role"] as? String == "user"
+                let caption = user ? Line.userText(m) : ""
+                var deliveryID:String?
+                if user, let index = pending.firstIndex(where:{ $0.error == nil && $0.text == caption && $0.photos.count == (m["content"] as? [[String:Any]] ?? []).filter { $0["type"] as? String == "image" }.count }) {
+                    deliveryID = pending.remove(at:index).id
+                }
                 Line.add(m,to:&lines)
+                if let deliveryID,let i = lines.indices.last { lines[i].deliveryID = deliveryID }
+                if user, var ids = userEntryIDs[caption], !ids.isEmpty, let i = lines.indices.last { lines[i].entryID = ids.removeFirst(); userEntryIDs[caption] = ids }
+                liveThinking = ""
             }
+        case "session_info_changed": refreshSessions()
+        case "extension_error": reportRPC("extension",detail:item["error"] as? String)
         case "extension_ui_request":
             guard let id = item["id"] as? String, let method = item["method"] as? String else { return }
             if ["select","input","confirm","editor"].contains(method) {
-                dialog = Dialog(id:id, method:method, title:item["title"] as? String ?? "Pi",
-                                message:item["message"] as? String ?? "", options:item["options"] as? [String] ?? [],
-                                prefill:item["prefill"] as? String ?? "", placeholder:item["placeholder"] as? String ?? "Response")
-            } else if method == "notify" { problem = item["message"] as? String }
+                background.notify("Pi is waiting for your response.")
+                let tag = "pocketpi.approval.v1\n"
+                let message = item["message"] as? String ?? ""
+                let approval = method == "confirm" && message.hasPrefix(tag)
+                enqueue(Dialog(id:id, method:method, title:item["title"] as? String ?? item["extensionName"] as? String ?? String(localized:"Extension request"),
+                                message:approval ? String(message.dropFirst(tag.count)) : message, options:item["options"] as? [String] ?? [],
+                                prefill:item["prefill"] as? String ?? "", placeholder:item["placeholder"] as? String ?? "",isFileApproval:approval),timeout:item["timeout"] as? Double)
+            } else if method == "notify" {
+                noticeText = item["message"] as? String
+                noticeIsError = item["notifyType"] as? String == "error"
+                if let noticeText { UIAccessibility.post(notification:.announcement,argument:noticeText) }
+            } else if method == "setTitle" { refreshSessions()
+            } else if method == "setStatus", let key = item["statusKey"] as? String {
+                extensionStatus[key] = item["statusText"] as? String
+            } else if method == "setWidget", let key = item["widgetKey"] as? String {
+                extensionWidgets[key] = item["widgetLines"] as? [String]
+            } else if method == "set_editor_text", let text = item["text"] as? String {
+                if drafts[composerID].text.isEmpty { drafts[composerID].text = text }
+                else { drafts[composerID].text += "\n" + text }
+            }
         default: break
         }
     }
@@ -575,6 +1036,6 @@ final class Notebook: ObservableObject {
         var answer = values
         answer["type"] = "extension_ui_response"; answer["id"] = dialog.id
         rpc.send(answer)
-        self.dialog = nil
+        self.dialog = queuedDialogs.isEmpty ? nil : queuedDialogs.removeFirst()
     }
 }

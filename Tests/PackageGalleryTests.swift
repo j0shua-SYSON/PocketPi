@@ -2,7 +2,7 @@ import XCTest
 
 final class PackageGalleryTests: XCTestCase {
     private func openGallery(_ app:XCUIApplication) {
-        let menu = app.buttons["Conversation actions"].firstMatch
+        let menu = app.buttons["Chat actions"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout:25),app.debugDescription)
         menu.tap()
         app.buttons["package-gallery"].firstMatch.tap()
@@ -32,15 +32,18 @@ final class PackageGalleryTests: XCTestCase {
         let install = app.buttons["gallery-install"].firstMatch
         waitUntilReady(install,in:app)
         install.tap()
+        app.buttons["confirm-gallery-install"].firstMatch.tap()
         waitUntilReady(app.buttons["gallery-remove"].firstMatch,in:app)
         app.buttons["gallery-done"].firstMatch.tap()
 
-        app.buttons["Add to message"].firstMatch.tap()
-        app.buttons["Skills and commands"].firstMatch.tap()
+        app.buttons["Add to Message"].firstMatch.tap()
+        app.buttons["Skills and Commands"].firstMatch.tap()
         let commandSearch = app.searchFields["Search commands"].firstMatch
         commandSearch.tap(); commandSearch.typeText("package-proof")
         XCTAssertTrue(app.buttons["pi-command-package-proof"].firstMatch.waitForExistence(timeout:90),app.debugDescription)
-        app.navigationBars.buttons["Done"].firstMatch.tap()
+        app.buttons["pi-command-package-proof"].firstMatch.tap()
+        let inserted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value BEGINSWITH '/package-proof'"),object:app.textViews["composer"].firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for:[inserted],timeout:10),.completed,app.debugDescription)
 
         openGallery(app)
         app.segmentedControls.buttons["Installed"].firstMatch.tap()

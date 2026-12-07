@@ -1,48 +1,58 @@
 import SwiftUI
+import CoreTransferable
+import UniformTypeIdentifiers
 
 struct ReplyActions {
-    let text:String
+    let paragraphs:[String]
+    var text:String { paragraphs.joined(separator:"\n\n") }
     let sources:[WebSearch.Hit]
+}
+
+private struct SharedReply:Transferable {
+    let reply:ReplyActions
+    static var transferRepresentation:some TransferRepresentation {
+        DataRepresentation(exportedContentType:.plainText) { Data($0.reply.text.utf8) }
+    }
 }
 
 struct ReplyFooter:View {
     let reply:ReplyActions
+    var regenerate:(() -> Void)?
     let openLink:(URL) -> Void
-    @State private var copied = false
+    @Environment(\.dynamicTypeSize) private var textSize
     @State private var showSources = false
     @Environment(\.horizontalSizeClass) private var widthClass
 
     var body:some View {
         HStack(spacing:2) {
-            Button {
-                UIPasteboard.general.string = reply.text
-                copied = true
-            } label: {
-                Image(systemName:copied ? "checkmark" : "doc.on.doc").frame(width:44,height:44)
-            }.accessibilityLabel("Copy reply").accessibilityValue(copied ? "Copied" : "")
-             .task(id:copied) {
-                 if copied {
-                     do { try await Task.sleep(for:.seconds(2)); copied = false } catch {}
-                 }
-             }
-            ShareLink(item:reply.text) {
-                Image(systemName:"square.and.arrow.up").frame(width:44,height:44)
+            CopyAction(title:String(localized:"Copy reply"),leading:true) {
+                let content = NSMutableAttributedString(attributedString:ReplyMarkdown.render(reply.text,traits:UITraitCollection.current))
+                let range = NSRange(location:0,length:content.length)
+                content.removeAttribute(.foregroundColor,range:range)
+                content.removeAttribute(.backgroundColor,range:range)
+                var item:[String:Any] = [UTType.utf8PlainText.identifier:content.string]
+                if let rtf = try? content.data(from:range,documentAttributes:[.documentType:NSAttributedString.DocumentType.rtf]) { item[UTType.rtf.identifier] = rtf }
+                UIPasteboard.general.setItems([item])
+            }.contextMenu { Button("Copy as Markdown") { UIPasteboard.general.string = reply.text } }
+            ShareLink(item:SharedReply(reply:reply),preview:SharePreview("Pi Reply")) {
+                Image(systemName:"square.and.arrow.up").pocketIconTarget()
             }.accessibilityLabel("Share reply")
+            if let regenerate { Button("Try Again",systemImage:"arrow.clockwise",action:regenerate).labelStyle(.iconOnly).pocketIconTarget() }
             if !reply.sources.isEmpty {
                 Button { showSources = true } label: {
-                    HStack(spacing:5) {
+                    HStack(spacing:PocketSpacing.tight) {
                         Image(systemName:"globe")
-                        Text(reply.sources.count == 1 ? "1 source" : "\(reply.sources.count) sources").font(.subheadline)
+                        Text("\(reply.sources.count) sources").font(.subheadline)
                     }.padding(.horizontal,6).frame(minHeight:44)
                 }.accessibilityIdentifier("reply-sources")
                  .popover(isPresented:$showSources,attachmentAnchor:.rect(.bounds),arrowEdge:.bottom) {
                      NavigationStack {
                          List(reply.sources) { hit in
                              SourceButton(hit:hit) { url in showSources = false; openLink(url) }
-                         }.navigationTitle("Search sources").navigationBarTitleDisplayMode(.inline)
-                          .toolbar { Button("Done") { showSources = false } }
+                         }.navigationTitle("Search Sources").navigationBarTitleDisplayMode(.inline)
+                          .toolbar { if widthClass != .regular { SheetClose { showSources = false } } }
                      }.frame(idealWidth:widthClass == .regular ? 380 : nil,idealHeight:widthClass == .regular ? 370 : nil)
-                      .presentationCompactAdaptation(.sheet).presentationDetents([.medium,.large])
+                      .presentationCompactAdaptation(.sheet).presentationDetents(textSize.isAccessibilitySize ? [.large] : [.medium,.large])
                  }
             }
         }.buttonStyle(.plain).font(.body).foregroundStyle(.secondary)
@@ -55,12 +65,36 @@ struct SourceButton:View {
     var body:some View {
         if let link = URL(string:hit.url) {
             Button { open(link) } label: {
-                VStack(alignment:.leading,spacing:3) {
+                VStack(alignment:.leading,spacing:PocketSpacing.tight) {
                     Text(hit.title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                     Text(link.host ?? hit.url).font(.caption).foregroundStyle(.secondary)
-                    if !hit.snippet.isEmpty { Text(hit.snippet).font(.footnote).foregroundStyle(.secondary).lineLimit(2) }
+                    if !hit.snippet.isEmpty { Text(hit.snippet).font(.footnote).foregroundStyle(.secondary).adaptiveLines(2) }
                 }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("source-" + hit.url).accessibilityHint("Opens in PocketPi’s browser")
+            }.buttonStyle(.plain).accessibilityIdentifier("source-" + hit.url).accessibilityHint("Opens the page in PocketPi’s browser.")
         }
+    }
+}
+
+struct CopyAction:View {
+    let title:String
+    var leading = false
+    let copy:() -> Void
+    @State private var copied = false
+    var body:some View {
+        Button {
+            copy()
+            copied = true
+        } label: {
+            Image(systemName:copied ? "checkmark" : "doc.on.doc")
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width:44,height:44,alignment:leading ? .leading : .center)
+                .contentShape(Rectangle())
+        }.buttonStyle(PocketPress()).accessibilityLabel(title)
+         .accessibilityValue(copied ? String(localized:"Copied") : "")
+         .sensoryFeedback(.success,trigger:copied) { _,new in new }
+         .task(id:copied) {
+             guard copied else { return }
+             do { try await Task.sleep(for:.seconds(2)); copied = false } catch {}
+         }
     }
 }

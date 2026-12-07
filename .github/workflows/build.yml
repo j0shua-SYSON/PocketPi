@@ -26,6 +26,7 @@ jobs:
             work/resources/PocketBrowser.js
             work/resources/ProviderPresets.json
             work/resources/Ego-LICENSE.txt
+            work/resources/Pi-LICENSE.txt
             work/NativeTools/
           retention-days: 1
   ios:
@@ -61,6 +62,8 @@ jobs:
       - name: Build simulator runtime
         run: bash Scripts/build-runtime.sh iphonesimulator
       - name: Generate the Xcode project
+        env:
+          POCKETPI_EXPORT_CLASSIFICATION: ${{ vars.POCKETPI_EXPORT_CLASSIFICATION }}
         run: bash Scripts/project.sh
       - name: Build unsigned PocketPi IPA
         if: matrix.family == 'iPad'

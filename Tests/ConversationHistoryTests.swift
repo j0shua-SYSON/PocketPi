@@ -1,6 +1,17 @@
 import XCTest
 
 final class ConversationHistoryTests:XCTestCase {
+    func testActiveBranchKeepsPreCompactionMessagesAndOmitsSiblings() throws {
+        let entries:[[String:Any]] = [
+            ["id":"a","type":"message"], ["id":"b","parentId":"a","type":"message"],
+            ["id":"c","parentId":"a","type":"compaction"], ["id":"d","parentId":"c","type":"custom_message"]]
+        let branch = try XCTUnwrap(SessionBranch.entries(from:["entries":entries,"leafId":"d"]))
+        XCTAssertEqual(branch.compactMap { $0["id"] as? String },["a","c","d"])
+        XCTAssertNil(SessionBranch.entries(from:["entries":entries,"leafId":"missing"]))
+        XCTAssertNil(SessionBranch.entries(from:["entries":[["id":"a","parentId":"a"]],"leafId":"a"]))
+        XCTAssertEqual(SessionBranch.entries(from:["entries":[],"leafId":NSNull()])?.count,0)
+    }
+
     func testFailureRetryAndLateResponses() {
         var history = ConversationHistory()
         history.expect("switch")

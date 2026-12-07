@@ -25,8 +25,8 @@ final class ProviderAccessibilityTests: XCTestCase {
         XCTAssertTrue(key.waitForExistence(timeout:8))
         XCTAssertEqual(key.label,"Cloudflare API key")
         XCTAssertEqual(account.label,"Cloudflare account ID")
-        XCTAssertEqual(account.placeholderValue,"Leave blank to keep saved value")
-        XCTAssertNotEqual(account.value as? String,"fixture-account")
+        XCTAssertTrue(key.placeholderValue?.contains("••••") == true)
+        XCTAssertEqual(account.value as? String,"fixture-account")
     }
 
     func testProviderSearchFindsSubscriptionAndShowsNoMatches() {

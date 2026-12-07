@@ -1,9 +1,33 @@
 import Foundation
 
+enum RuntimePhase {
+    case starting,updating,preparing,opening,providerNeeded,loading,signingIn,stopping,stopped,restarting,newChat,installing,removing,providers,settings,ready
+    var title:String {
+        switch self {
+        case .starting:String(localized:"Starting Pi…")
+        case .updating:String(localized:"Updating the on-device workspace…")
+        case .preparing:String(localized:"Preparing your on-device workspace for the first time…")
+        case .opening:String(localized:"Opening your workspace…")
+        case .providerNeeded:String(localized:"Connect a provider to start")
+        case .loading:String(localized:"Loading Pi…")
+        case .signingIn:String(localized:"Starting sign-in…")
+        case .stopping:String(localized:"Pi is taking longer than usual to stop…")
+        case .stopped:String(localized:"Pi stopped")
+        case .restarting:String(localized:"Restarting Pi…")
+        case .newChat:String(localized:"Opening a new chat…")
+        case .installing:String(localized:"Installing package…")
+        case .removing:String(localized:"Removing package…")
+        case .providers:String(localized:"Loading Pi providers…")
+        case .settings:String(localized:"Applying settings…")
+        case .ready:String(localized:"Ready")
+        }
+    }
+}
+
 struct Workspace {
     struct ReopenRequired:LocalizedError {
         let status:Int32
-        var errorDescription:String? { "Linux could not start (\(status)). Close and reopen PocketPi to restart the workspace." }
+        var errorDescription:String? { String(localized:"The workspace could not start. Swipe PocketPi away in the App Switcher, then open it again.") }
     }
     let files = FileManager.default
     var documents: URL { files.urls(for: .documentDirectory, in: .userDomainMask)[0] }
@@ -18,12 +42,18 @@ struct Workspace {
         return !auth.isEmpty
     }
 
-    func boot(progress: (String) -> Void) throws {
+    func boot(notice:(String) -> Void,progress: (RuntimePhase) -> Void) throws {
         for directory in [support, documents, state] {
             try files.createDirectory(at: directory, withIntermediateDirectories: true)
         }
-        try ProviderLibrary(state:state).recover()
+        do { try ProviderLibrary(state:state,deviceCredentials:true).recover() } catch {
+            // Leave the journal intact for replay. Terminal must still be available.
+            notice("A provider change could not be restored. Open Models and Providers to review your connections.")
+        }
         let settings = PiSettingsFile(url:state.appendingPathComponent("settings.json"))
+        if let backup = try settings.recoverForBoot() {
+            notice("Pi started with default settings. Your previous settings are saved in /state/" + backup.lastPathComponent + ".")
+        }
         let saved = try settings.read()
         var defaults = PiSettingsFile.Values()
         // The composer already resizes and encodes photos to the selected model's limits.
@@ -36,12 +66,14 @@ struct Workspace {
         let root = upgrading ? previousRoot : bundledRoot
         let modules = support.appendingPathComponent("PiModules-1.8.0")
         let install = upgrading ? modules : root
+        // Dedicated staging names make an interrupted extraction recoverable on next launch.
+        let stage = support.appendingPathComponent("PocketPi-Install-Staging",isDirectory:true)
+        if files.fileExists(atPath:stage.path) { try files.removeItem(at:stage) }
         if !files.fileExists(atPath:install.path) {
-            progress(upgrading ? "Updating Pi…" : "Installing Linux and Pi…")
+            progress(upgrading ? .updating : .preparing)
             guard let archive = Bundle.main.url(forResource: "root.tar", withExtension: "gz") else {
-                throw PocketError("The bundled Linux filesystem is missing.")
+                throw PocketError(String(localized:"The bundled Linux filesystem is missing."))
             }
-            let stage = support.appendingPathComponent(UUID().uuidString)
             defer { try? files.removeItem(at: stage) }
             var message = [CChar](repeating: 0, count: 1024)
             let result:Int32
@@ -54,9 +86,17 @@ struct Workspace {
             }
             try files.moveItem(at:stage,to:install)
         }
-        progress("Starting the Linux workspace…")
-        guard let tools = Bundle.main.url(forResource:"NativeTools",withExtension:nil) else { throw PocketError("The bundled Pi tools are missing.") }
-        let status = pp_boot(root.appendingPathComponent("data").path,documents.path,state.path,tools.path,upgrading ? modules.path : "")
+        for installed in [root,modules] where files.fileExists(atPath:installed.path) {
+            var url = installed
+            var attributes = URLResourceValues()
+            attributes.isExcludedFromBackup = true
+            try url.setResourceValues(attributes)
+        }
+        progress(.opening)
+        guard let tools = Bundle.main.url(forResource:"NativeTools",withExtension:nil) else { throw PocketError(String(localized:"The bundled Pi tools are missing.")) }
+        let status = pp_boot(root.appendingPathComponent("data").path,documents.path,state.path,tools.path,upgrading ? modules.path : "") {
+            NotificationCenter.default.post(name:Notification.Name("PocketPiGuestActivityChanged"),object:nil)
+        }
         if status != 0 { throw ReopenRequired(status:status) }
     }
 }

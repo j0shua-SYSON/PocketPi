@@ -6,6 +6,26 @@ struct GalleryPackage: Identifiable, Hashable {
     let summary: String
     let homepage: URL?
     let repository: URL?
+    var publisher: String?
+    var published: String?
+    var downloads: Int?
+    func newer(than source:String) -> Bool {
+        guard let spec = Self.npmIdentity(source)?.specification, Self.valid(name:id,version:spec) else { return false }
+        func parts(_ value:String) -> ([Int],[String]) {
+            let base = value.split(separator:"+",maxSplits:1)[0].split(separator:"-",maxSplits:1)
+            return (base[0].split(separator:".").compactMap { Int($0) }, base.dropFirst().first?.split(separator:".").map(String.init) ?? [])
+        }
+        let (lhs,left) = parts(version), (rhs,right) = parts(spec)
+        if lhs != rhs { return rhs.lexicographicallyPrecedes(lhs) }
+        if left.isEmpty || right.isEmpty { return left.isEmpty && !right.isEmpty }
+        for (a,b) in zip(left,right) where a != b {
+            if let x = Int(a), let y = Int(b) { return x > y }
+            if Int(a) != nil { return false }
+            if Int(b) != nil { return true }
+            return a > b
+        }
+        return left.count > right.count
+    }
     var source: String { "npm:" + id + "@" + version }
 
     static func npmIdentity(_ source: String) -> (name:String, specification:String?)? {

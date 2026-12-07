@@ -13,6 +13,17 @@ function visible(el: Element) {
   return el.getClientRects().length > 0 && style.visibility === "visible" && style.display !== "none"
     && !el.closest("[hidden],[inert],[aria-hidden=true]");
 }
+const errors: string[] = [];
+function remember(message: string) {
+  errors.push(message.slice(0, 300));
+  if (errors.length > 8) errors.shift();
+}
+window.addEventListener("error", event => remember(String(event.message || "Page error")));
+window.addEventListener("unhandledrejection", () => remember("Unhandled promise rejection"));
+window.addEventListener("pocketpi-console-error", event => {
+  const detail = (event as CustomEvent).detail;
+  if (typeof detail === "string") remember(detail);
+});
 function snapshot() {
   const refs = [];
   const live = new Map<number, Element>();
@@ -34,10 +45,10 @@ function snapshot() {
   registry.replace("tab",refs);
   nodes = live;
   const lines = refs.map(r => `  ${r.role} "${r.name}" [ref=@${r.refId}]`).join("\n");
-  return {url:location.href,title:document.title,document:documentId,
+  return {url:location.href,title:document.title,document:documentId,errors:errors.slice(),
     content:compactSnapshotContent("root\n"+lines),text:(document.body?.innerText||"").slice(0,12000)};
 }
-function perform(q) {
+async function perform(q) {
   if (q.action === "snapshot") return snapshot();
   if (q.document !== documentId) throw Error("The page changed. Take another snapshot.");
   const ref = parseRef(q.ref);
@@ -45,7 +56,11 @@ function perform(q) {
   const el = stored && nodes.get(stored.backendNodeId);
   if (!el?.isConnected || !visible(el)) throw Error("The control is no longer visible. Take another snapshot.");
   if (egoEdit.isActionTargetDisabled(el)) throw Error("The control is disabled.");
-  el.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  el.scrollIntoView({block:"center",inline:"nearest",behavior:reduced ? "instant" : "smooth"});
+  const outline = el.animate([{outline:"3px solid Highlight"},{outline:"3px solid Highlight"}],{duration:reduced ? 150 : 650});
+  if (!reduced) await new Promise(resolve => setTimeout(resolve, 280));
+  if (!el.isConnected || !visible(el)) { outline.cancel(); throw Error("The target moved. Take another snapshot."); }
   if (q.action === "click") {
     const rect = el.getBoundingClientRect();
     if (egoHit.interceptingElementAtPoint(el,{x:rect.x+rect.width/2,y:rect.y+rect.height/2}))

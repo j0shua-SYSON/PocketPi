@@ -34,15 +34,18 @@ mkdir -p work/browser-build work/guest/opt/pi/browser
 cp Browser/package*.json Browser/server.mjs Browser/commands.mjs work/browser-build/
 npm ci --prefix work/browser-build --ignore-scripts --no-audit --no-fund
 "$bun" build work/browser-build/server.mjs --target=bun --format=esm --outfile=work/guest/opt/pi/browser/server.mjs
-cp Browser/{pi,commands}.mjs work/guest/opt/pi/browser/
+cp Browser/{pi,commands,checkpoints}.mjs work/guest/opt/pi/browser/
 cp AppSupport/login.mjs work/guest/opt/pi/browser/
+node Scripts/test-checkpoints.mjs
+node Scripts/test-permissions.mjs
 node Scripts/test-login.mjs
 "$bun" Scripts/test-login.mjs
 "$bun" Scripts/test-packages.mjs
 mkdir -p work/NativeTools
-cp work/guest/opt/pi/browser/{pi,commands,server,login}.mjs work/NativeTools/
+cp work/guest/opt/pi/browser/{pi,commands,checkpoints,server,login}.mjs work/NativeTools/
 node Scripts/test-browser.mjs "$bun"
 cp work/pi/LICENSE work/guest/opt/pi/Pi-LICENSE.txt
+cp work/pi/LICENSE work/resources/Pi-LICENSE.txt
 mkdir -p work/guest/usr/local/bin
 cp work/vdso-src/scripts/guest/pi work/guest/usr/local/bin/pi
 chmod 755 work/guest/usr/local/bin/pi

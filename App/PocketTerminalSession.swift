@@ -6,11 +6,15 @@ import SwiftTerm
 @MainActor
 final class WindowTerminals:ObservableObject {
     private var sessions:[UUID?:PocketTerminalSession] = [:]
-    func session(in folder:UUID?,rpc:RPC) -> PocketTerminalSession {
+    func session(in folder:UUID?,rpc:RPC,background:BackgroundActivity) -> PocketTerminalSession {
         if let session = sessions[folder] { return session }
-        let session = PocketTerminalSession(rpc:rpc,folder:folder)
+        let session = PocketTerminalSession(rpc:rpc,folder:folder,background:background)
         sessions[folder] = session
         return session
+    }
+    func close(_ id:UUID,completion:@escaping () -> Void) {
+        guard let session = sessions.removeValue(forKey:id) else { completion(); return }
+        session.close(completion)
     }
     func keepFolders(_ mounted:Set<UUID>) {
         sessions = sessions.filter { $0.key.map(mounted.contains) ?? true }
@@ -27,26 +31,40 @@ final class PocketTerminalSession: ObservableObject {
     private var columns = 80, rows = 24
     private var connection:TerminalConnection?
 
-    init(rpc:RPC,folder:UUID?) { self.rpc = rpc; self.folder = folder }
+    private let background: BackgroundActivity
+    private let activityReason = "terminal." + UUID().uuidString
+    init(rpc:RPC,folder:UUID?,background:BackgroundActivity) { self.rpc = rpc; self.folder = folder; self.background = background }
     deinit { connection?.end() }
+    private var afterClose:(() -> Void)?
+    func end() { connection?.end() }
+    func close(_ completion:@escaping () -> Void) {
+        if phase == .starting || phase == .running { afterClose = completion; end() }
+        else { completion() }
+    }
     func start() {
         guard phase != .starting && phase != .running else { return }
-        if case .stopped = phase { display.resetToInitialState() }
+        if case .stopped = phase { display.softReset(); display.feed(text:"\r\n── New shell ──\r\n") }
         phase = .starting
         rpc.startTerminal(in:folder,columns:columns,rows:rows) { result in
             switch result {
-            case .failure(let error): self.phase = .stopped(error.localizedDescription)
+            case .failure(let error): self.phase = .stopped(error.localizedDescription); self.afterClose?(); self.afterClose = nil
             case .success(let (handle,reader)):
                 let connection = TerminalConnection(handle:handle)
                 self.connection = connection
                 self.phase = .running
                 connection.resize(columns:self.columns,rows:self.rows)
-                connection.run(reader:reader,output:{ [weak self] bytes in
-                    self?.display.feed(byteArray:bytes[...])
+                let sender = self.display.feedSender
+                let reason = self.activityReason, background = self.background
+                connection.run(reader:reader,activity:{ background.set(reason,active:$0) },output:{ bytes in
+                    sender.feed(byteArray:bytes[...])
                 },finished:{ [weak self] status in
                     self?.connection = nil
-                    self?.phase = .stopped(status == 0 ? "Shell exited." : "Shell exited with status \(status).")
+                    let message = status == 0 ? "Shell ended." : "Shell ended with status \(status)."
+                    self?.phase = .stopped(message)
+                    self?.afterClose?(); self?.afterClose = nil
+                    UIAccessibility.post(notification:.announcement,argument:message)
                 })
+                if self.afterClose != nil { connection.end() }
             }
         }
     }
@@ -66,42 +84,50 @@ private final class TerminalConnection {
     private var pending = Data()
     private var writing = false
     private var closing = false
-    private var timer:DispatchSourceTimer?
+    private var foregroundJob = false
+    private var foregroundChanged:(@MainActor (Bool)->Void)?
+    private func updateForeground() {
+        guard let handle else { return }
+        let job = pp_pty_foreground_job(handle) != 0
+        if job != foregroundJob {
+            foregroundJob = job
+            let changed = foregroundChanged
+            DispatchQueue.main.async { changed?(job) }
+        }
+    }
     init(handle:OpaquePointer) { self.handle = handle }
 
-    func run(reader:FileHandle,output:@escaping @MainActor ([UInt8]) -> Void,finished:@escaping @MainActor (Int32) -> Void) {
-        let drained = DispatchGroup()
-        drained.enter()
-        DispatchQueue.global(qos:.userInitiated).async {
-            defer { try? reader.close(); drained.leave() }
-            var buffer = [UInt8](repeating:0,count:16384)
-            while true {
-                let count = buffer.withUnsafeMutableBytes { Darwin.read(reader.fileDescriptor,$0.baseAddress,$0.count) }
-                if count < 0 && errno == EINTR { continue }
-                guard count > 0 else { return }
-                let chunk = Array(buffer.prefix(count))
-                DispatchQueue.main.sync { output(chunk) }
-            }
-        }
+    func run(reader:FileHandle,activity:@escaping @MainActor (Bool)->Void,output:@escaping ([UInt8]) -> Void,finished:@escaping @MainActor (Int32) -> Void) {
         queue.async {
-            let timer = DispatchSource.makeTimerSource(queue:self.queue)
-            self.timer = timer
-            timer.schedule(deadline:.now()+1,repeating:1,leeway:.milliseconds(250))
-            timer.setEventHandler {
-                guard let handle = self.handle else { return }
-                var status:Int32 = 0
-                let ended = pp_pty_status(handle,&status)
-                guard ended != 0 else { return }
-                if self.closing { pp_pty_end(handle,1) }
-                self.handle = nil
-                self.pending.removeAll()
-                timer.cancel()
-                self.timer = nil
-                pp_pty_release(handle)
-                let code = ended < 0 ? ended : status
-                drained.notify(queue:.main) { finished(code) }
+            guard let handle = self.handle else { return }
+            self.foregroundChanged = activity
+            let changes = DispatchSource.makeUserDataOrSource(queue:self.queue)
+            changes.setEventHandler { [weak self] in self?.updateForeground() }
+            changes.resume()
+            let observer = NotificationCenter.default.addObserver(forName:Notification.Name("PocketPiGuestActivityChanged"),object:nil,queue:nil) { _ in
+                changes.or(data:1)
             }
-            timer.resume()
+            let drained = DispatchGroup()
+            drained.enter()
+            let displayQueue = DispatchQueue(label:"PocketPi.Terminal.Display",qos:.userInitiated)
+            PipeReader.drain(reader,on:displayQueue) { bytes in
+                output(Array(bytes))
+                changes.or(data:1)
+            } finished: { drained.leave() }
+            let waiter = Thread {
+                let code = pp_pty_wait(handle)
+                self.queue.async {
+                    NotificationCenter.default.removeObserver(observer)
+                    changes.cancel()
+                    if self.closing { pp_pty_end(handle,1) }
+                    self.handle = nil
+                    self.pending.removeAll()
+                    pp_pty_release(handle)
+                    drained.notify(queue:.main) { activity(false); finished(code) }
+                }
+            }
+            waiter.name = "PocketPi.Terminal.Wait"
+            waiter.start()
         }
     }
     func resize(columns:Int,rows:Int) {
@@ -123,6 +149,9 @@ private final class TerminalConnection {
         queue.async {
             guard !self.closing, self.handle != nil else { return }
             self.pending.append(contentsOf:bytes)
+            if bytes.contains(13) || bytes.contains(10) || bytes.contains(3) {
+                self.queue.asyncAfter(deadline:.now()+0.12) { self.updateForeground() }
+            }
             if !self.writing { self.writing = true; self.drainInput() }
         }
     }

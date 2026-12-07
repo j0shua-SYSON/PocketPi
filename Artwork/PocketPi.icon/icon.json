@@ -25,12 +25,12 @@
         {
           "name": "Studs",
           "image-name": "Studs.svg",
-          "glass": false
+          "glass": true
         },
         {
           "name": "Stitching",
           "image-name": "Stitching.svg",
-          "glass": false,
+          "glass": true,
           "fill-specializations": [
             {
               "value": {
@@ -54,7 +54,7 @@
         {
           "name": "Cuff",
           "image-name": "Cuff.svg",
-          "glass": false,
+          "glass": true,
           "fill-specializations": [
             {
               "value": {
@@ -84,7 +84,7 @@
         {
           "name": "Pocket",
           "image-name": "Pocket.svg",
-          "glass": false,
+          "glass": true,
           "fill-specializations": [
             {
               "value": {
@@ -128,7 +128,7 @@
         {
           "name": "Coral",
           "image-name": "Coral.svg",
-          "glass": false,
+          "glass": true,
           "fill-specializations": [
             {
               "value": {
@@ -152,7 +152,7 @@
         {
           "name": "Blue",
           "image-name": "Blue.svg",
-          "glass": false,
+          "glass": true,
           "fill-specializations": [
             {
               "value": {
@@ -176,7 +176,7 @@
         {
           "name": "Gold",
           "image-name": "Gold.svg",
-          "glass": false,
+          "glass": true,
           "fill-specializations": [
             {
               "value": {

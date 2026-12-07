@@ -35,6 +35,7 @@ async function nativeCommand(tool,args,signal) {
   try {
     await writeFile(base+".tmp",JSON.stringify({epoch,deadline,tool,args}),{mode:0o600});
     await rename(base+".tmp",base+".request");
+    let interval = 12;
     while (Date.now()<deadline) {
       signal?.throwIfAborted();
       try {
@@ -43,7 +44,8 @@ async function nativeCommand(tool,args,signal) {
         if (r.image) return [{type:"image",mimeType:"image/jpeg",data:r.image}];
         return [{type:"text",text:JSON.stringify(r.result)}];
       } catch(e) { if(e.code!=="ENOENT") throw e; }
-      await delay(90,undefined,{signal});
+      await delay(interval,undefined,{signal});
+      interval = Math.min(240,interval*2);
     }
     throw Error(tool + " did not respond before the request expired.");
   } finally {

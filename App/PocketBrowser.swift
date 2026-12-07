@@ -1,12 +1,101 @@
 import SwiftUI
 import WebKit
+import QuickLook
+import Security
 
 @MainActor
-final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    enum Profile:String,CaseIterable {
+        case agent,personal,privatePage
+        var title:String {
+            switch self {
+            case .agent:String(localized:"Pi’s Page")
+            case .personal:String(localized:"My Page")
+            case .privatePage:String(localized:"Private Page")
+            }
+        }
+        fileprivate var legacyKey:String {
+            switch self { case .agent:"Pi’s page"; case .personal:"My page"; case .privatePage:"Private page" }
+        }
+    }
+    static let personalStoreID = UUID(uuidString:"485F5D4F-C7BC-426E-9F52-8E4336C923C8")!
+    let profile:Profile
+    init(profile:Profile = .agent) {
+        self.profile = profile
+        super.init()
+        guard profile != .privatePage else { return }
+        let defaults = UserDefaults.standard
+        let old = "browserSession." + profile.legacyKey
+        if defaults.data(forKey:stateKey) == nil, let previous = defaults.data(forKey:old) {
+            defaults.set(previous,forKey:stateKey)
+        }
+        defaults.removeObject(forKey:old)
+        if profile == .agent, defaults.stringArray(forKey:historyKey) == nil, let shared = defaults.stringArray(forKey:"browserHistory") {
+            defaults.set(shared,forKey:historyKey)
+            defaults.removeObject(forKey:"browserHistory")
+        }
+        visits = defaults.stringArray(forKey:historyKey) ?? []
+    }
+    private var historyKey:String { "browserHistory." + profile.rawValue }
+    var downloadDirectory: () -> URL = { Workspace().documents }
+    private var downloadTargets: [ObjectIdentifier: URL] = [:]
+    @Published var downloads: [ObjectIdentifier: Progress] = [:]
+    @Published var downloaded: URL?
+    @Published var child: WKWebView?
+    private var dialogDismiss: (() -> Void)?
+    private var lastTermination: Date?
+    private var sessionTrust: [String: Data] = [:]
+    private var agentDialog: String?
+    private var parking: UIView?
+    private var activeSearches = Set<URL>()
+    private var pageReadyMessage: String?
+    private var privateMode: Bool { profile == .privatePage }
+    private var hasWebView = false
+    private var stateKey: String { "browserSession." + profile.rawValue }
+    func parkIfNeeded() {
+        guard web.window == nil, let window = Self.window else { return }
+        let host = parking ?? UIView(frame: window.bounds)
+        host.frame = window.bounds; host.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        host.isUserInteractionEnabled = false; host.accessibilityElementsHidden = true
+        if host.superview == nil { window.insertSubview(host, at:0) }
+        web.frame = host.bounds; web.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+        host.addSubview(web); parking = host
+    }
+    private static var window: UIWindow? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }?.keyWindow
+    }
+    func hide() { visible = false; dialogDismiss?(); dialogDismiss = nil }
+    func saveInteraction() {
+        guard !privateMode, hasWebView, let interaction = web.interactionState as? Data else { return }
+        UserDefaults.standard.set(interaction,forKey:stateKey)
+    }
+
     @Published private(set) var location = ""
     @Published private var addressDraft: String?
     private var editingLocation: String?
-    private var locationObservation: NSKeyValueObservation?
+    private var observations = [NSKeyValueObservation]()
+    @Published private(set) var progress = 0.0
+    @Published private(set) var agentAction:String?
+    @Published private(set) var failedAddress:URL?
+    @Published private(set) var secure = false
+    private var attemptedAddress:URL?
+    @Published private(set) var visits:[String] = []
+    var visible = false
+    func clearHistory() {
+        visits = []
+        UserDefaults.standard.removeObject(forKey:stateKey)
+        UserDefaults.standard.removeObject(forKey:historyKey)
+        if let old = storedWeb {
+            if let operation = pendingPage { completePage(operation.navigation,error:PocketError(String(localized:"Page history was cleared."))) }
+            old.navigationDelegate = nil; old.uiDelegate = nil
+            old.stopLoading(); old.removeFromSuperview()
+            observations.removeAll(); parking?.removeFromSuperview(); parking = nil
+            child = nil; storedWeb = nil; hasWebView = false
+            title = ""; location = ""; addressDraft = nil; canGoBack = false; canGoForward = false
+            errorMessage = nil; failedAddress = nil; loading = false
+            webGeneration = UUID()
+        }
+    }
     @Published var title = ""
     @Published var loading = false
     @Published var canGoBack = false
@@ -21,10 +110,28 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private let directory = Workspace().state.appendingPathComponent("browser-ipc", isDirectory: true)
     private lazy var script = Bundle.main.url(forResource:"PocketBrowser", withExtension:"js").flatMap { try? String(contentsOf:$0, encoding:.utf8) }
 
-    lazy var web: WKWebView = {
+    @Published private(set) var webGeneration = UUID()
+    private var storedWeb:WKWebView?
+    var web:WKWebView {
+        if let storedWeb { return storedWeb }
+        let created = makeWebView()
+        storedWeb = created
+        return created
+    }
+    private func makeWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
+        config.websiteDataStore = privateMode ? .nonPersistent() : profile == .personal ? WKWebsiteDataStore(forIdentifier:Self.personalStoreID) : .default()
+        config.allowsInlineMediaPlayback = true
+        config.ignoresViewportScaleLimits = true
+        config.applicationNameForUserAgent = "PocketPi/" + (Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1")
         if let script {
+            let consoleBridge = """
+            (() => { const original = console.error; console.error = function(...args) {
+                try { window.dispatchEvent(new CustomEvent("pocketpi-console-error", {detail: args.filter(v => typeof v === "string").join(" ").slice(0,300)})); } catch {}
+                return original.apply(this,args);
+            }; })()
+            """
+            config.userContentController.addUserScript(WKUserScript(source:consoleBridge,injectionTime:.atDocumentStart,forMainFrameOnly:true,in:.page))
             config.userContentController.addUserScript(WKUserScript(source:script, injectionTime:.atDocumentStart,
                                                                       forMainFrameOnly:true, in:world))
         }
@@ -33,17 +140,31 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
         let frame = scene?.keyWindow?.bounds ?? CGRect(x:0,y:0,width:390,height:700)
         let view = WKWebView(frame:frame, configuration:config)
+        view.isOpaque = false; view.backgroundColor = .systemBackground; view.scrollView.backgroundColor = .systemBackground
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = true
-        locationObservation = view.observe(\.url) { [weak self] view, _ in
-            Task { @MainActor [weak self, weak view] in
-                guard let view else { return }
-                self?.updateLocation(view.url)
-            }
+        view.isInspectable = UserDefaults.standard.object(forKey:"webInspector") as? Bool ?? true
+        view.isFindInteractionEnabled = true
+        view.underPageBackgroundColor = .systemBackground
+        let refresh = UIRefreshControl()
+        refresh.addAction(UIAction { [weak view] _ in view?.reload() },for:.valueChanged)
+        view.scrollView.refreshControl = refresh
+        func observe<Value>(_ key:KeyPath<WKWebView,Value>) {
+            observations.append(view.observe(key,options:[.new]) { [weak self] view,_ in
+                Task { @MainActor in self?.update(view) }
+            })
         }
+        observe(\.url)
+        observe(\.title)
+        observe(\.canGoBack)
+        observe(\.canGoForward)
+        observe(\.estimatedProgress)
+        observe(\.hasOnlySecureContent)
+        if !privateMode, let state = UserDefaults.standard.data(forKey:stateKey) { view.interactionState = state }
+        hasWebView = true
         return view
-    }()
+    }
 
     var address: String {
         get { addressDraft ?? location }
@@ -54,13 +175,13 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         if editing {
             editingLocation = location
         } else {
-            if let editingLocation, editingLocation != location { addressDraft = nil }
+            addressDraft = nil
             editingLocation = nil
         }
     }
 
     func submitAddress() throws {
-        try navigate(address)
+        try loadAddress(BrowserAddress.resolve(address,search:{ try SearchConfiguration.load().resultsURL(for:$0) }))
         addressDraft = nil
     }
 
@@ -81,7 +202,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         }
         try Data(epoch.utf8).write(to:directory.appendingPathComponent("epoch"), options:.atomic)
         let fd = open(directory.path,O_EVTONLY)
-        guard fd >= 0 else { throw PocketError("The browser connection could not start.") }
+        guard fd >= 0 else { throw PocketError(String(localized:"The browser connection could not start.")) }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask:.write,queue:.main)
         source.setCancelHandler { close(fd) }
         source.setEventHandler { [weak self] in self?.scan() }
@@ -91,95 +212,120 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
 
     private func scan() {
-        guard !processing else { return }
         let files = FileManager.default
         let requests = (try? files.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil)) ?? []
-        guard let file = requests.first(where: {
-            $0.pathExtension == "request" && UUID(uuidString:$0.deletingPathExtension().lastPathComponent) != nil
-            && !files.fileExists(atPath:$0.deletingPathExtension().appendingPathExtension("reply").path)
-        }) else { return }
-        processing = true
+        for file in requests where file.pathExtension == "request" && UUID(uuidString:file.deletingPathExtension().lastPathComponent) != nil {
+            guard !activeSearches.contains(file), !files.fileExists(atPath:file.deletingPathExtension().appendingPathExtension("reply").path) else { continue }
+            let search = (try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize).map { $0 <= 131072 } == true &&
+                ((try? Data(contentsOf:file)).flatMap { try? JSONSerialization.jsonObject(with:$0) as? [String:Any] }?["tool"] as? String == "web_search")
+            if !search && processing { continue }
+            if !search { processing = true }
+            activeSearches.insert(file)
+            handle(file, search:search)
+        }
+    }
+    private func handle(_ file:URL, search:Bool) {
+        let files = FileManager.default
         Task {
+            defer { activeSearches.remove(file); if !search { processing = false }; scan() }
             let reply = file.deletingPathExtension().appendingPathExtension("reply")
             do {
                 guard let size = try file.resourceValues(forKeys:[.fileSizeKey]).fileSize, size <= 131072,
                       let req = try JSONSerialization.jsonObject(with:Data(contentsOf:file)) as? [String:Any],
                       req["epoch"] as? String == epoch, let deadline = req["deadline"] as? Double,
                       deadline > Date().timeIntervalSince1970 * 1000, let args = req["args"] as? [String:Any] else {
-                    throw PocketError("Expired or unreadable browser request.")
+                    throw PocketError(String(localized:"Expired or unreadable browser request."))
                 }
                 let result:[String:Any]
                 switch req["tool"] as? String ?? "browser" {
-                case "browser": result = try await perform(args)
+                case "browser":
+                    agentAction = (args["action"] as? String ?? "browse").capitalized
+                    defer { agentAction = nil }
+                    parkIfNeeded()
+                    agentDialog = nil
+                    var reply = try await perform(args,deadline: Date(timeIntervalSince1970:deadline / 1000))
+                    if let agentDialog { reply["dialog"] = agentDialog; self.agentDialog = nil }
+                    result = reply
                 case "web_search":
                     let page = try await WebSearch.lookup(args["query"] as? String ?? "",limit:args["count"] as? Int ?? 5)
                     result = ["result":page.record]
-                default: throw PocketError("Unknown native tool.")
+                default: throw PocketError(String(localized:"Unknown native tool."))
                 }
-                guard JSONSerialization.isValidJSONObject(result) else { throw PocketError("WebKit returned an unreadable result.") }
+                guard JSONSerialization.isValidJSONObject(result) else { throw PocketError(String(localized:"WebKit returned an unreadable result.")) }
                 if files.fileExists(atPath:file.path) { try JSONSerialization.data(withJSONObject:result).write(to:reply,options:.atomic) }
             } catch {
                 if files.fileExists(atPath:file.path) {
                     try? JSONSerialization.data(withJSONObject:["error":error.localizedDescription]).write(to:reply,options:.atomic)
                 }
             }
-            processing = false
-            scan()
         }
     }
 
     @discardableResult func navigate(_ address: String) throws -> WKNavigation {
-        let text = address.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard !text.isEmpty, let url = URL(string:text.contains(":") ? text : "https://" + text),
-              ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
-            throw PocketError("Enter an HTTP or HTTPS address.")
-        }
+        try loadAddress(BrowserAddress.resolve(address))
+    }
+
+    func retry() {
+        if let failedAddress { _ = try? loadAddress(failedAddress) }
+        else { web.reload() }
+    }
+
+    @discardableResult private func loadAddress(_ url:URL) throws -> WKNavigation {
+        attemptedAddress = url
+        failedAddress = nil
         errorMessage = nil
-        guard let navigation = web.load(URLRequest(url:url)) else { throw PocketError("WebKit could not open that address.") }
+        guard let navigation = web.load(URLRequest(url:url)) else { throw PocketError(String(localized:"WebKit could not open that address.")) }
         loading = true
         return navigation
     }
 
-    private func perform(_ args: [String:Any]) async throws -> [String:Any] {
+    private func perform(_ args: [String:Any],deadline:Date) async throws -> [String:Any] {
         let action = args["action"] as? String
         let navigation:WKNavigation
         switch action {
         case "open": navigation = try navigate(args["url"] as? String ?? "")
         case "back":
-            guard let previous = web.goBack() else { throw PocketError("No previous page.") }
+            guard let previous = web.goBack() else { throw PocketError(String(localized:"No previous page.")) }
             navigation = previous
         case "forward":
-            guard let next = web.goForward() else { throw PocketError("No next page.") }
+            guard let next = web.goForward() else { throw PocketError(String(localized:"No next page.")) }
             navigation = next
         case "screenshot":
-            guard web.bounds.width > 0 else { throw PocketError("Open the Browser tab to capture its visible contents.") }
+            guard web.window != nil else { throw PocketError(String(localized:"Open the Browser tab to capture its visible contents.")) }
             let config = WKSnapshotConfiguration()
             config.snapshotWidth = 800
-            let picture = try await web.takeSnapshot(configuration:config)
-            guard let bytes = picture.jpegData(compressionQuality:0.72) else { throw PocketError("The page could not be captured.") }
+            let picture: UIImage = try await bounded(until:deadline) { done in
+                web.takeSnapshot(with:config) { image,error in
+                    if let image { done(.success(image)) } else { done(.failure(error ?? PocketError(String(localized:"Couldn’t capture this page.")))) }
+                }
+            }
+            guard let bytes = picture.jpegData(compressionQuality:0.72) else { throw PocketError(String(localized:"The page could not be captured.")) }
             return ["image":bytes.base64EncodedString()]
         case "snapshot","click","fill":
-            guard let scheme = web.url?.scheme, ["https","http"].contains(scheme), script != nil else { throw PocketError("Open a web page first.") }
-            let result: Any = try await withCheckedThrowingContinuation { continuation in
-                web.callAsyncJavaScript("return globalThis.pocketBrowser.perform(request)",
-                    arguments:["request":args], in:nil, in:world) { reply in
-                        if case let .failure(error) = reply,
-                           let detail = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String {
-                            continuation.resume(throwing:PocketError(detail))
-                        } else { continuation.resume(with:reply) }
-                    }
+            guard let scheme = web.url?.scheme, ["https","http"].contains(scheme), script != nil else { throw PocketError(String(localized:"Open a webpage first.")) }
+            if action == "click" || action == "fill" { try await authorizeAction(until:deadline) }
+            let result: Any = try await bounded(until:deadline) { done in
+                web.callAsyncJavaScript("return globalThis.pocketBrowser.perform(request)", arguments:["request":args], in:nil, in:world) { reply in
+                    if case let .failure(error) = reply, let detail = (error as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String {
+                        done(.failure(PocketError(detail)))
+                    } else { done(reply) }
+                }
             }
             return ["result":result]
-        default: throw PocketError("Unknown browser operation.")
+        default: throw PocketError(String(localized:"Unknown browser operation."))
         }
+        pageReadyMessage = nil
         try await withCheckedThrowingContinuation { (reply:CheckedContinuation<Void,Error>) in
             pendingPage = (navigation,reply)
             pageTimeout = Task { [weak self] in
-                do { try await Task.sleep(for:.seconds(25)) } catch { return }
-                self?.completePage(navigation,error:PocketError("The page is still loading."))
+                do { try await Task.sleep(for:.seconds(max(0,min(12,deadline.timeIntervalSinceNow-0.5)))) } catch { return }
+                self?.pageReadyMessage = "The page is still loading."
+                self?.completePage(navigation)
             }
         }
-        return ["result":["url":web.url?.absoluteString ?? "", "title":web.title ?? ""]]
+        var result = ["url":web.url?.absoluteString ?? "", "title":web.title ?? ""]
+        if let pageReadyMessage { result["status"] = pageReadyMessage }
+        return ["result":result]
     }
 
     private func completePage(_ navigation:WKNavigation?,error:Error? = nil) {
@@ -190,36 +336,208 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         if let error { pending.reply.resume(throwing:error) } else { pending.reply.resume() }
     }
     private func update(_ view: WKWebView) {
+        let old = location
         updateLocation(view.url)
+        if !old.isEmpty && location != old && !view.isLoading { completePage(pendingPage?.navigation) }
         title = view.title ?? ""
+        progress = view.estimatedProgress
+        secure = view.url?.scheme == "https" && view.hasOnlySecureContent
         loading = view.isLoading
         canGoBack = view.canGoBack
         canGoForward = view.canGoForward
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { errorMessage=nil; update(webView) }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { update(webView); completePage(navigation) }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        webView.evaluateJavaScript("document.readyState",in:nil,in:world) { [weak self] result in
+            if case .success(let state) = result, state as? String != "loading" { self?.completePage(navigation) }
+        }
+        // DOMContentLoaded can precede subresource completion by many seconds.
+        webView.callAsyncJavaScript("if (document.readyState === 'loading') await new Promise(r => document.addEventListener('DOMContentLoaded', r, {once:true})); return true",arguments:[:],in:nil,in:world) { [weak self] result in
+            if case .success = result { self?.completePage(navigation) }
+        }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        update(webView)
+        webView.scrollView.refreshControl?.endRefreshing()
+        if !privateMode, let url = webView.url, ["http","https"].contains(url.scheme?.lowercased() ?? "") {
+            visits = Array(([url.absoluteString] + visits.filter { $0 != url.absoluteString }).prefix(100))
+            UserDefaults.standard.set(visits,forKey:historyKey)
+            saveInteraction()
+        }
+        completePage(navigation)
+    }
+    func webView(_ webView:WKWebView,requestMediaCapturePermissionFor origin:WKSecurityOrigin,initiatedByFrame frame:WKFrameInfo,type:WKMediaCaptureType,decisionHandler:@escaping (WKPermissionDecision) -> Void) {
+        decisionHandler(visible && frame.isMainFrame ? .prompt : .deny)
+    }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { didFail(webView,navigation,error) }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { didFail(webView,navigation,error) }
     private func didFail(_ webView: WKWebView,_ navigation:WKNavigation?,_ error: Error) {
         update(webView)
-        if (error as NSError).code != NSURLErrorCancelled { errorMessage = error.localizedDescription }
+        webView.scrollView.refreshControl?.endRefreshing()
+        if (error as NSError).code != NSURLErrorCancelled {
+            failedAddress = ((error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? attemptedAddress
+            errorMessage = "Couldn’t load " + (failedAddress?.host ?? "this page") + ". " + error.localizedDescription
+            UIAccessibility.post(notification:.announcement,argument:errorMessage)
+        }
         completePage(navigation,error:error)
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        let message = "The web page closed. Reload it to continue."
+        if visible && (lastTermination == nil || Date().timeIntervalSince(lastTermination!) > 60) {
+            lastTermination = Date(); webView.reload(); return
+        }
+        let message = "The webpage closed. Reload it to continue."
         update(webView); errorMessage = message
         completePage(pendingPage?.navigation,error:PocketError(message))
     }
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let scheme = action.request.url?.scheme?.lowercased(), ["http","https","about"].contains(scheme)
-        else { decisionHandler(.cancel); return }
-        decisionHandler(.allow)
+        guard let url = action.request.url, let scheme = url.scheme?.lowercased() else { decisionHandler(.cancel); return }
+        if action.shouldPerformDownload && ["http","https","blob","data"].contains(scheme) { decisionHandler(.download); return }
+        if ["http","https","about"].contains(scheme) && url.host != "apps.apple.com" || (action.targetFrame?.isMainFrame == false && ["blob","data"].contains(scheme)) {
+            decisionHandler(.allow); return
+        }
+        decisionHandler(.cancel)
+        guard visible, action.navigationType == .linkActivated else { return }
+        if ["mailto","tel","sms"].contains(scheme) || url.host == "apps.apple.com" {
+            presentQuestion(title:url.host ?? scheme.capitalized,message:"Open this link in another app?",fields:[],accept:"Open") { answer in
+                if answer != nil { UIApplication.shared.open(url) }
+            }
+        } else { errorMessage = "This link can’t be opened here." }
+    }
+    func webView(_ webView:WKWebView, decidePolicyFor response:WKNavigationResponse, decisionHandler:@escaping (WKNavigationResponsePolicy)->Void) {
+        let attachment = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField:"Content-Disposition")?.lowercased().hasPrefix("attachment") == true
+        decisionHandler(attachment || !response.canShowMIMEType ? .download : .allow)
+    }
+    func webView(_ webView:WKWebView,navigationAction:WKNavigationAction,didBecome download:WKDownload) { download.delegate = self }
+    func webView(_ webView:WKWebView,navigationResponse:WKNavigationResponse,didBecome download:WKDownload) { download.delegate = self }
+    func download(_ download:WKDownload,decideDestinationUsing response:URLResponse,suggestedFilename:String,completionHandler:@escaping (URL?)->Void) {
+        let root = downloadDirectory().appendingPathComponent("Downloads",isDirectory:true)
+        let name = (suggestedFilename as NSString).lastPathComponent
+        guard !["",".","..","/"].contains(name), Folders.workspacePath(root,root:downloadDirectory()) != nil else { completionHandler(nil); return }
+        do {
+            try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+            var file = root.appendingPathComponent(name)
+            let base = file.deletingPathExtension().lastPathComponent, ext = file.pathExtension
+            var i = 2
+            while FileManager.default.fileExists(atPath:file.path) || downloadTargets.values.contains(file) {
+                file = root.appendingPathComponent("\(base) (\(i))" + (ext.isEmpty ? "" : "." + ext)); i += 1
+            }
+            downloadTargets[ObjectIdentifier(download)] = file
+            downloads[ObjectIdentifier(download)] = download.progress
+            completionHandler(file)
+        } catch { errorMessage = error.localizedDescription; completionHandler(nil) }
+    }
+    func downloadDidFinish(_ download:WKDownload) {
+        downloaded = downloadTargets.removeValue(forKey:ObjectIdentifier(download))
+        downloads.removeValue(forKey:ObjectIdentifier(download))
+        UIAccessibility.post(notification:.announcement,argument:"Download finished")
+    }
+    func download(_ download:WKDownload,didFailWithError error:Error,resumeData:Data?) {
+        if let file = downloadTargets.removeValue(forKey:ObjectIdentifier(download)) { try? FileManager.default.removeItem(at:file) }
+        downloads.removeValue(forKey:ObjectIdentifier(download)); errorMessage = error.localizedDescription
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if action.targetFrame == nil, let url = action.request.url { try? navigate(url.absoluteString) }
-        return nil
+        guard action.targetFrame == nil, visible, child == nil else { return nil }
+        let page = WKWebView(frame:.zero,configuration:configuration)
+        page.uiDelegate = self; child = page
+        return page
+    }
+    func webViewDidClose(_ webView:WKWebView) { if child === webView { child = nil } }
+}
+
+@MainActor private final class BrowserReply<Value> {
+    var completion: CheckedContinuation<Value,Error>?
+    var timer: Task<Void,Never>?
+    func resolve(_ result:Result<Value,Error>) {
+        guard let completion else { return }
+        self.completion = nil; timer?.cancel(); timer = nil; completion.resume(with:result)
+    }
+}
+
+extension PocketBrowser {
+    private func bounded<T>(until deadline:Date, _ start: (@escaping (Result<T,Error>)->Void)->Void) async throws -> T {
+        let reply = BrowserReply<T>()
+        return try await withCheckedThrowingContinuation { continuation in
+            reply.completion = continuation
+            reply.timer = Task {
+                do { try await Task.sleep(for:.seconds(max(0,deadline.timeIntervalSinceNow - 0.4))) } catch { return }
+                reply.resolve(.failure(PocketError(String(localized:"The page didn’t respond in time."))))
+            }
+            start { result in reply.resolve(result) }
+        }
+    }
+    var origin: String? {
+        guard let url = web.url, let scheme = url.scheme, let host = url.host else { return nil }
+        return scheme + "://" + host.lowercased() + (url.port.map { ":\($0)" } ?? "")
+    }
+    func policy(_ origin:String) -> String {
+        (UserDefaults.standard.dictionary(forKey:"browserSitePermissions")?[origin] as? String) ?? "default"
+    }
+    func setPolicy(_ value:String,for origin:String) {
+        var values = UserDefaults.standard.dictionary(forKey:"browserSitePermissions") as? [String:String] ?? [:]
+        values[origin] = value == "default" ? nil : value
+        UserDefaults.standard.set(values,forKey:"browserSitePermissions"); objectWillChange.send()
+    }
+    private func authorizeAction(until deadline:Date) async throws {
+        guard let site = origin else { throw PocketError(String(localized:"Open a website first.")) }
+        let override = policy(site), global = AgentControls.load().browserChanges
+        if global == "deny" || override == "deny" { throw PocketError(String(localized:"Page interactions are disabled for this site.")) }
+        if override == "allow" || (override == "default" && global == "allow") { return }
+        let allowed:Bool
+        do {
+            allowed = try await bounded(until:deadline) { done in
+                presentQuestion(title:site,message:"Allow Pi to interact with this page?",fields:[],accept:"Allow once") { done(.success($0 != nil)) }
+            }
+        } catch { dialogDismiss?(); throw error }
+        guard allowed, origin == site else { throw PocketError(String(localized:"Permission to interact with this page was declined or the page changed.")) }
+    }
+    private func presentQuestion(title:String,message:String,fields:[(name:String,value:String,secure:Bool)],accept:String,completion:@escaping ([String]?)->Void) {
+        guard dialogDismiss == nil, var presenter = Self.window?.rootViewController else { completion(nil); return }
+        while let child = presenter.presentedViewController { presenter = child }
+        guard !presenter.isBeingDismissed, !(presenter is UIAlertController) else { completion(nil); return }
+        let alert = UIAlertController(title:title,message:String(message.prefix(1200)),preferredStyle:.alert)
+        for field in fields { alert.addTextField { text in text.placeholder = field.name; text.text = field.value; text.isSecureTextEntry = field.secure } }
+        var answered = false
+        func answer(_ values:[String]?) {
+            guard !answered else { return }
+            answered = true; self.dialogDismiss = nil; completion(values)
+        }
+        alert.addAction(UIAlertAction(title:"Cancel",style:.cancel) { _ in answer(nil) })
+        alert.addAction(UIAlertAction(title:accept,style:.default) { [weak alert] _ in answer(alert?.textFields?.map { $0.text ?? "" } ?? []) })
+        dialogDismiss = { [weak alert] in alert?.dismiss(animated:false); answer(nil) }
+        presenter.present(alert,animated:true)
+    }
+    func webView(_ webView:WKWebView,runJavaScriptAlertPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping ()->Void) {
+        guard visible else { agentDialog = String(message.prefix(600)); completionHandler(); return }
+        presentQuestion(title:frame.securityOrigin.host,message:message,fields:[],accept:"OK") { _ in completionHandler() }
+    }
+    func webView(_ webView:WKWebView,runJavaScriptConfirmPanelWithMessage message:String,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping (Bool)->Void) {
+        guard visible else { agentDialog = String(message.prefix(600)); completionHandler(false); return }
+        presentQuestion(title:frame.securityOrigin.host,message:message,fields:[],accept:"Confirm") { completionHandler($0 != nil) }
+    }
+    func webView(_ webView:WKWebView,runJavaScriptTextInputPanelWithPrompt prompt:String,defaultText:String?,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping (String?)->Void) {
+        guard visible else { agentDialog = String(prompt.prefix(600)); completionHandler(nil); return }
+        presentQuestion(title:frame.securityOrigin.host,message:prompt,fields:[("Response",defaultText ?? "",false)],accept:"Submit") { completionHandler($0?.first) }
+    }
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace, host = space.host
+        if [NSURLAuthenticationMethodHTTPBasic,NSURLAuthenticationMethodHTTPDigest].contains(space.authenticationMethod) {
+            guard visible, challenge.previousFailureCount < 2 else { completionHandler(.cancelAuthenticationChallenge,nil); return }
+            presentQuestion(title:host,message:space.realm ?? "Sign in to this website.",fields:[("Username","",false),("Password","",true)],accept:"Sign in") { values in
+                guard let values, values.count == 2 else { completionHandler(.cancelAuthenticationChallenge,nil); return }
+                completionHandler(.useCredential,URLCredential(user:values[0],password:values[1],persistence:.none))
+            }
+        } else if space.authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = space.serverTrust,
+                  !SecTrustEvaluateWithError(trust,nil), BrowserAddress.isLocal(host), visible,
+                  let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first {
+            let key = host + ":" + String(space.port), pin = SecCertificateCopyData(leaf) as Data
+            if sessionTrust[key] == pin { completionHandler(.useCredential,URLCredential(trust:trust)); return }
+            presentQuestion(title:"Untrusted certificate",message:"Visit \(host) with this certificate for this session?",fields:[],accept:"Visit anyway") { answer in
+                if answer != nil { self.sessionTrust[key] = pin; completionHandler(.useCredential,URLCredential(trust:trust)) }
+                else { completionHandler(.cancelAuthenticationChallenge,nil) }
+            }
+        } else { completionHandler(.performDefaultHandling,nil) }
     }
 }
 
@@ -227,12 +545,15 @@ private struct WebPage: UIViewRepresentable {
     let web: WKWebView
     let editingAddress:Bool
     let dismissAddress:() -> Void
+    var scrolling: ((Bool)->Void)? = nil
     final class Coordinator:NSObject {
         var dismiss:(() -> Void)?
+        var scrolling:((Bool)->Void)?
         var bounces = false
         @objc func scrollEnded(_ pan:UIPanGestureRecognizer) {
             guard pan.state == .ended, let view = pan.view else { return }
             let travel = pan.translation(in:view)
+            if abs(travel.y) > 55 { scrolling?(travel.y < 0) }
             if travel.y > 40 && travel.y > abs(travel.x)*1.35 && pan.velocity(in:view).y >= -40 { dismiss?() }
         }
     }
@@ -240,9 +561,11 @@ private struct WebPage: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         context.coordinator.bounces = web.scrollView.alwaysBounceVertical
         web.scrollView.panGestureRecognizer.addTarget(context.coordinator,action:#selector(Coordinator.scrollEnded(_:)))
+        web.accessibilityElementsHidden = false
         return web
     }
     func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.scrolling = scrolling
         context.coordinator.dismiss = editingAddress ? dismissAddress : nil
         view.scrollView.alwaysBounceVertical = editingAddress || context.coordinator.bounces
         view.scrollView.keyboardDismissMode = editingAddress ? .interactive : .none
@@ -256,36 +579,155 @@ private struct WebPage: UIViewRepresentable {
 
 struct BrowserView: View {
     @ObservedObject var browser: PocketBrowser
-    @FocusState private var editing: Bool
-    var body: some View {
-            ZStack {
-                WebPage(web:browser.web,editingAddress:editing,dismissAddress:{ editing = false })
-                if browser.location.isEmpty && !browser.loading {
-                    ContentUnavailableView("Browse with Pi",systemImage:"safari",
-                          description:Text("Open a page here or ask Pi to open one in the conversation.")).allowsHitTesting(false)
+    @Binding var profile:PocketBrowser.Profile
+    let backToChat:()->Void
+    @FocusState private var editing:Bool
+    @State private var showHistory = false
+    @State private var confirmClear = false
+    @State private var preview:URL?
+    @State private var keyboardVisible = false
+    @State private var collapsed = false
+    @State private var desktop = false
+    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.openURL) private var openURL
+    private var regular:Bool { width == .regular && UIDevice.current.userInterfaceIdiom == .pad }
+    private var title:String { browser.title.isEmpty ? profile.title : browser.title }
+    var body:some View {
+        ZStack {
+            WebPage(web:browser.web,editingAddress:editing,dismissAddress:{ editing = false },scrolling:{ down in
+                if !regular && !editing && !keyboardVisible && collapsed != down { collapsed = down }
+            }).id(browser.webGeneration)
+            if browser.location.isEmpty && !browser.loading {
+                ContentUnavailableView(profile == .privatePage ? "Private browsing" : "Open a website",systemImage:"globe",
+                    description:Text(profile == .agent ? "Pi can navigate and interact with this page during a chat." : "Enter a website address or search with your chosen service.")).allowsHitTesting(false)
+            }
+        }
+        .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement:.topBarLeading) {
+                Button("Back to Chat",systemImage:"bubble.left") { backToChat() }.labelStyle(.iconOnly)
+                if regular { historyButton(back:true); historyButton(back:false) }
+            }
+            if regular { ToolbarItem(placement:.principal) { addressField.frame(minWidth:190,idealWidth:380,maxWidth:480) } }
+            ToolbarItemGroup(placement:.primaryAction) {
+                if regular { reload }
+                pageMenu
+            }
+        }
+        .sheet(isPresented:$showHistory) {
+            NavigationStack {
+                List(browser.visits,id:\.self) { address in Button(address) { navigate(address); showHistory = false }.foregroundStyle(.primary) }
+                .navigationTitle("History")
+                .overlay { if browser.visits.isEmpty { ContentUnavailableView("No browsing history",systemImage:"clock") } }
+                .toolbar {
+                    ToolbarItem(placement:.cancellationAction) { Button("Clear",role:.destructive) { confirmClear = true }.disabled(browser.visits.isEmpty) }
+                    ToolbarItem(placement:.confirmationAction) { SheetClose { showHistory = false } }
+                }
+                .confirmationDialog("Clear browsing history?",isPresented:$confirmClear,titleVisibility:.visible) {
+                    Button("Clear History",role:.destructive,action:browser.clearHistory)
                 }
             }
-            .navigationTitle(browser.title.isEmpty ? "Browser" : browser.title).navigationBarTitleDisplayMode(.inline)
-            .safeAreaInset(edge:.bottom) {
-                VStack(spacing:6) {
-                    if let issue = browser.errorMessage { Text(issue).font(.footnote).foregroundStyle(.secondary) }
-                    HStack {
-                        Button("Back",systemImage:"chevron.backward") { browser.web.goBack() }.disabled(!browser.canGoBack)
-                        Button("Forward",systemImage:"chevron.forward") { browser.web.goForward() }.disabled(!browser.canGoForward)
-                        TextField("Website address",text:$browser.address).focused($editing).keyboardType(.URL).submitLabel(.go)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
-                            .onSubmit {
-                                do { try browser.submitAddress(); editing = false }
-                                catch { browser.errorMessage=error.localizedDescription }
-                            }
-                        Button(browser.loading ? "Stop loading" : "Reload",systemImage:browser.loading ? "xmark" : "arrow.clockwise") {
-                            if browser.loading { browser.web.stopLoading() } else { browser.web.reload() }
-                        }
-                    }.labelStyle(.iconOnly).controlSize(.large)
-                }.padding(.horizontal).padding(.vertical,8).background(.bar)
+        }
+        .sheet(isPresented:Binding(get:{ browser.child != nil },set:{ if !$0 { browser.child = nil } })) {
+            if let popup = browser.child {
+                NavigationStack {
+                    WebPage(web:popup,editingAddress:false,dismissAddress:{})
+                        .navigationTitle(popup.url?.host ?? "Website").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { SheetClose { browser.child = nil } }
+                }
             }
-            .dismissKeyboardOnDownwardSwipe(while:editing) { editing = false }
-            .onChange(of:editing) { browser.setAddressEditing(editing) }
-            .onDisappear { editing = false; browser.setAddressEditing(false) }
+        }
+        .quickLookPreview($preview)
+        .overlay(alignment:.top) {
+            if let issue = browser.errorMessage {
+                HStack { IssueLabel(issue); Button("Try Again",action:browser.retry); Button("Dismiss",systemImage:"xmark") { browser.errorMessage = nil }.labelStyle(.iconOnly) }
+                .font(.footnote).padding(8).background(.regularMaterial,in:RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous)).padding()
+            } else if browser.loading { ProgressView(value:browser.progress).accessibilityLabel("Loading page") }
+        }
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            VStack(spacing:PocketSpacing.tight) {
+                if let action = browser.agentAction { Label("Pi is using the browser · " + action,systemImage:"cursorarrow").font(.footnote) }
+                ForEach(Array(browser.downloads.keys),id:\.self) { key in
+                    if let progress = browser.downloads[key] { ProgressView(progress).accessibilityLabel("Downloading") }
+                }
+                if let file = browser.downloaded {
+                    HStack { Button("Preview " + file.lastPathComponent) { preview = file }; ShareLink(item:file); Button("Dismiss",systemImage:"xmark") { browser.downloaded = nil }.labelStyle(.iconOnly) }
+                }
+                if !regular && (!keyboardVisible || editing) {
+                    if collapsed && !editing { Button(browser.web.url?.host ?? "Website Address") { collapsed = false; editing = true }.frame(minHeight:30) }
+                    else { HStack(spacing:PocketSpacing.tight) { historyButton(back:true); historyButton(back:false); addressField; reload }.padding(.horizontal,8) }
+                }
+            }.background(.bar)
+        }
+        .dismissKeyboardOnDownwardSwipe(while:editing) { editing = false }
+        .onChange(of:editing) { browser.setAddressEditing(editing); if editing { collapsed = false } }
+        .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
+        .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
+        .onChange(of:scene) { if scene != .active { browser.saveInteraction() } }
+        .onAppear { browser.visible = true; browser.web.allowsBackForwardNavigationGestures = !regular }
+        .onDisappear { browser.hide(); editing = false; browser.setAddressEditing(false); browser.saveInteraction() }
     }
+    private var pageMenu:some View {
+        Menu {
+            Picker("Page",selection:$profile) { ForEach(PocketBrowser.Profile.allCases,id:\.self) { Text($0.title).tag($0) } }
+            Button("Stop Loading") { browser.web.stopLoading() }.keyboardShortcut(".",modifiers:.command).disabled(!browser.loading)
+            Button("Find on Page",systemImage:"magnifyingglass") { browser.web.findInteraction?.presentFindNavigator(showingReplace:false) }.keyboardShortcut("f")
+            Button("Website Address",systemImage:"link") { collapsed = false; editing = true }.keyboardShortcut("l")
+            Button("History",systemImage:"clock") { showHistory = true }.keyboardShortcut("y").disabled(profile == .privatePage)
+            if let url = browser.web.url {
+                ShareLink(item:url)
+                Button("Copy Link",systemImage:"doc.on.doc") { UIPasteboard.general.url = url }
+                Button("Open in Default Browser",systemImage:"arrow.up.forward.app") { openURL(url) }
+                if profile == .agent, let origin = browser.origin {
+                    Picker("Pi access to " + (url.host ?? "site"),selection:Binding(get:{ browser.policy(origin) },set:{ browser.setPolicy($0,for:origin) })) {
+                        Text("Use default").tag("default"); Text("Ask").tag("ask"); Text("Allow").tag("allow"); Text("Never").tag("deny")
+                    }
+                }
+            }
+            Button(desktop ? "Request mobile website" : "Request desktop website") {
+                desktop.toggle(); browser.web.configuration.defaultWebpagePreferences.preferredContentMode = desktop ? .desktop : .mobile
+                browser.web.reload()
+            }
+            Button("Zoom in",systemImage:"plus.magnifyingglass") { browser.web.pageZoom = min(3,browser.web.pageZoom + 0.25) }.keyboardShortcut("+")
+            Button("Zoom Out",systemImage:"minus.magnifyingglass") { browser.web.pageZoom = max(0.5,browser.web.pageZoom - 0.25) }.keyboardShortcut("-")
+        } label: { Label("Page actions",systemImage:"ellipsis").frame(minWidth:44,minHeight:44) }
+    }
+    private var addressField: some View {
+        HStack(spacing:PocketSpacing.tight) {
+            if !editing && !browser.location.isEmpty {
+                Image(systemName:browser.secure ? "lock.fill" : "lock.open").font(.caption).accessibilityLabel(browser.secure ? "Secure" : "Not secure")
+            }
+            TextField("Search or enter website name",text:$browser.address)
+                .accessibilityIdentifier("Website Address").focused($editing).keyboardType(.URL).submitLabel(.go)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .onKeyPress(.escape) { guard editing else { return .ignored }; editing = false; browser.setAddressEditing(false); return .handled }
+                .onSubmit { do { try browser.submitAddress(); editing = false } catch { browser.errorMessage = error.localizedDescription } }
+                .onReceive(NotificationCenter.default.publisher(for:UITextField.textDidBeginEditingNotification)) { note in
+                    if editing, let field = note.object as? UITextField { DispatchQueue.main.async { field.selectAll(nil) } }
+                }
+            if editing && !browser.address.isEmpty {
+                Button("Clear Address",systemImage:"xmark.circle.fill") { browser.address = "" }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
+            }
+        }.padding(.horizontal,10).frame(minHeight:44).background(.quaternary,in:Capsule())
+         .contextMenu {
+             Button("Paste and Go") { if let value = UIPasteboard.general.string { browser.address = value; do { try browser.submitAddress(); editing = false } catch { browser.errorMessage = error.localizedDescription } } }
+             ForEach(browser.visits.prefix(4),id:\.self) { address in Button(address) { navigate(address) } }
+         }
+    }
+    private func historyButton(back:Bool) -> some View {
+        let entries = back ? Array(browser.web.backForwardList.backList.reversed()) : browser.web.backForwardList.forwardList
+        return Button { if back { browser.web.goBack() } else { browser.web.goForward() } } label: {
+            Image(systemName:back ? "chevron.backward" : "chevron.forward").frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel(back ? "Back" : "Forward").disabled(back ? !browser.canGoBack : !browser.canGoForward)
+         .keyboardShortcut(back ? "[" : "]",modifiers:.command)
+         .contextMenu { ForEach(entries,id:\.self) { item in Button(item.title ?? item.url.absoluteString) { browser.web.go(to:item) } } }
+    }
+    private var reload:some View {
+        Button { if browser.loading { browser.web.stopLoading() } else { browser.retry() } } label: {
+            Image(systemName:browser.loading ? "xmark" : "arrow.clockwise").frame(width:44,height:44).contentShape(Rectangle())
+        }.accessibilityLabel(browser.loading ? "Stop Loading" : "Reload").keyboardShortcut("r")
+         .disabled(browser.web.url == nil && browser.failedAddress == nil && !browser.loading)
+    }
+    private func navigate(_ value:String) { do { try browser.navigate(value); editing = false } catch { browser.errorMessage = error.localizedDescription } }
 }

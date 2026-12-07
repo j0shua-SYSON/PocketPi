@@ -22,10 +22,14 @@ caret_source=Sources/SwiftTerm/iOS/iOSCaretView.swift
 if [[ $(git -C work/swiftterm hash-object "$caret_source") == 461d357bb3a2a16c3ddd282c2adae171d43f1c7b ]]; then
   git -C work/swiftterm restore --source=HEAD --worktree -- "$caret_source"
 fi
-if git -C work/swiftterm apply --check "$caret_patch" 2>/dev/null; then
-  git -C work/swiftterm apply "$caret_patch"
-else
-  git -C work/swiftterm apply --reverse --check "$caret_patch"
+input_patch="$PWD/AppSupport/swiftterm-input.patch"
+if ! git -C work/swiftterm apply --reverse --check "$input_patch" 2>/dev/null; then
+  if git -C work/swiftterm apply --check "$caret_patch" 2>/dev/null; then
+    git -C work/swiftterm apply "$caret_patch"
+  else
+    git -C work/swiftterm apply --reverse --check "$caret_patch"
+  fi
+  git -C work/swiftterm apply "$input_patch"
 fi
 cp work/swiftterm/LICENSE work/resources/SwiftTerm-LICENSE.txt
 python3 -m venv work/venv

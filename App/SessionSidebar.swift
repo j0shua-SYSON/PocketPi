@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SessionSidebar: View {
-    @ObservedObject var book: Notebook
+    @Bindable var book:Notebook
     @Binding var destination: Destination
     let open: (SavedSession) -> Void
     let newChat: () -> Void
@@ -10,93 +10,138 @@ struct SessionSidebar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = ""
     @State private var searching = false
+    @State private var removing:SavedSession?
+    @State private var renameTarget:SavedSession?
+    @State private var reading:SavedSession?
     @State private var renaming = false
     @State private var proposedName = ""
-    @FocusState private var searchFocused: Bool
-    private enum DayGroup:String,CaseIterable {
-        case today = "Today", yesterday = "Yesterday", week = "Previous 7 days", earlier = "Earlier"
-        static func group(_ date:Date) -> Self {
-            let calendar = Calendar.current
-            if calendar.isDateInToday(date) { return .today }
-            if calendar.isDateInYesterday(date) { return .yesterday }
-            let start = calendar.startOfDay(for:Date())
-            if let week = calendar.date(byAdding:.day,value:-6,to:start), date >= week { return .week }
-            return .earlier
+    private enum DayGroup:Hashable {
+        case today,yesterday,lastWeek,lastMonth,month(Date),year(Int)
+        var title:LocalizedStringResource {
+            switch self {
+            case .today:"Today"
+            case .yesterday:"Yesterday"
+            case .lastWeek:"Previous 7 Days"
+            case .lastMonth:"Previous 30 Days"
+            case .month(let date):"\(date,format:.dateTime.month(.wide))"
+            case .year(let year):"\(String(year))"
+            }
         }
     }
+    @State private var groups:[(DayGroup,[SavedSession])] = []
+    @State private var pinned:[SavedSession] = []
+    @FocusState private var searchFocused: Bool
+    private func regroup() {
+        var groups = [(DayGroup,[SavedSession])](), pinned = [SavedSession]()
+        let calendar = Calendar.autoupdatingCurrent, today = calendar.startOfDay(for:Date())
+        for row in book.sessions {
+            if book.pinnedSessions.contains(row.id) { pinned.append(row); continue }
+            let days = calendar.dateComponents([.day],from:calendar.startOfDay(for:row.date),to:today).day ?? 0
+            let title:DayGroup
+            switch days {
+            case ...0: title = .today
+            case 1: title = .yesterday
+            case 2...8: title = .lastWeek
+            case 9...30: title = .lastMonth
+            default: title = calendar.component(.year,from:row.date) == calendar.component(.year,from:today) ? .month(calendar.dateInterval(of:.month,for:row.date)?.start ?? row.date) : .year(calendar.component(.year,from:row.date))
+            }
+            if groups.last?.0 == title { groups[groups.count-1].1.append(row) } else { groups.append((title,[row])) }
+        }
+        self.groups = groups; self.pinned = pinned
+    }
+    private var selection:Binding<String?> {
+        Binding(get:{ destination == .chat ? book.sessionPath ?? "section.Chat" : "section." + destination.rawValue },set:{ value in
+            if let value, value.hasPrefix("section."),let tab = Destination(rawValue:String(value.dropFirst(8))) { destination = tab }
+            else if let row = book.sessions.first(where:{ $0.id == value }) { select(row) }
+        })
+    }
+    private func select(_ row:SavedSession) {
+        let cwd = book.folders.first { $0.id == book.currentFolder }?.point ?? "/workspace"
+        if row.id == book.sessionPath || book.canStartSession && row.cwd == cwd { open(row) } else { reading = row }
+    }
     private var matches: [SavedSession] {
-        search.isEmpty ? book.sessions : book.sessions.filter { $0.name.localizedCaseInsensitiveContains(search) }
+        search.isEmpty ? book.sessions : book.sessions.filter { $0.name.localizedStandardContains(search) }
     }
 
     var body: some View {
-        List {
-            if searching {
-                HStack(spacing:8) {
-                    Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Find a conversation",text:$search)
-                        .focused($searchFocused).autocorrectionDisabled().submitLabel(.search)
-                    if !search.isEmpty {
-                        Button("Clear search",systemImage:"xmark.circle.fill") { search = "" }
-                            .labelStyle(.iconOnly).foregroundStyle(.secondary)
-                    }
-                }.listRowBackground(Color.clear)
-            }
-            if !searching && showsDestinations {
+        List(selection:showsDestinations ? selection : nil) {
+            if showsDestinations {
                 Section {
                     ForEach(Destination.allCases,id:\.self) { item in
                         Button { destination = item } label: {
-                            Label(item.rawValue,systemImage:item.symbol)
-                                .symbolRenderingMode(.monochrome).foregroundStyle(.primary)
+                            HStack {
+                                Label(String(localized:item.title),systemImage:item.symbol)
+                                    .symbolRenderingMode(.monochrome).foregroundStyle(.primary)
+                                if item == .chat && book.busy { Spacer(); ProgressView().controlSize(.mini).accessibilityLabel("Pi is replying") }
+                            }
                         }
-                        .listRowBackground(destination == item ? Color.primary.opacity(0.075) : Color.clear)
+                        .tag("section." + item.rawValue)
                         .accessibilityAddTraits(destination == item ? .isSelected : [])
                     }
                 }
             }
-            if !searching && matches.contains(where:{ book.pinnedSessions.contains($0.id) }) {
+            if search.isEmpty && !pinned.isEmpty {
                 Section("Pinned") {
-                    ForEach(matches.filter { book.pinnedSessions.contains($0.id) }) { sessionRow($0) }
+                    ForEach(pinned) { sessionRow($0) }
                 }
             }
-            if searching {
+            if !search.isEmpty {
                 Section("Search results") { ForEach(matches) { sessionRow($0) } }
             } else {
-                let groups = Dictionary(grouping:matches.filter { !book.pinnedSessions.contains($0.id) },by:{ DayGroup.group($0.date) })
-                ForEach(DayGroup.allCases,id:\.self) { group in
-                    if let sessions = groups[group] { Section(group.rawValue) { ForEach(sessions) { sessionRow($0) } } }
+                ForEach(groups.indices,id:\.self) { index in
+                    Section(String(localized:groups[index].0.title)) { ForEach(groups[index].1) { sessionRow($0) } }
                 }
             }
             if matches.isEmpty {
-                Text(search.isEmpty ? "No conversations yet" : "No matching conversations").foregroundStyle(.secondary)
-                    .listRowSeparator(.hidden)
+                if book.listingSessions { ProgressView("Loading chats…") }
+                else if !search.isEmpty { ContentUnavailableView.search(text:search) }
+                else { ContentUnavailableView("No chats yet",systemImage:"bubble.left",description:Text("Start a chat or choose another folder.")) }
+            }
+            if (book.busy || !book.ready) && !showsDestinations {
+                Button(book.busy ? "Return to current task" : "Return to chat",systemImage:"bubble.left") {
+                    open(SavedSession(id:book.sessionPath ?? "",name:"Current chat",date:Date()))
+                }
             }
         }
-        .listStyle(.plain)
+        .modifier(ChatListAppearance(sidebar:showsDestinations))
+        .onChange(of:book.sessions,initial:true) { _,_ in regroup() }
+        .onChange(of:book.pinnedSessions) { _,_ in regroup() }
+        .searchable(text:$search,isPresented:$searching,prompt:"Search chats")
+        .refreshable { book.refreshSessions() }
+        .animation(.pocketLayout(reduceMotion),value:book.sessions.map(\.id))
+        .animation(.pocketLayout(reduceMotion),value:book.pinnedSessions)
+        .sheet(item:$reading) { item in SessionReader(session:item,file:book.sessionFile(item.id),stopTask:book.busy ? book.stop : nil) }
+        .confirmationDialog("Delete chat?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),titleVisibility:.visible,presenting:removing) { item in
+            Button("Delete",role:.destructive) { book.removeSession(item) }
+        } message: { item in Text("“" + item.name + "” and its draft will be deleted from this device.") }
         .navigationTitle(showsDestinations ? "PocketPi" : "Chats")
         .toolbarTitleDisplayMode(showsDestinations ? .inlineLarge : .large)
         .toolbar {
             ToolbarItem(placement:.primaryAction) {
-                Button(searching ? "Close search" : "Find a conversation",systemImage:searching ? "xmark" : "magnifyingglass") {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration:0.2)) { searching.toggle() }
-                    if searching { searchFocused = true } else { search = "" }
-                }.keyboardShortcut("f",modifiers:.command)
+                Menu {
+                    Picker("Chats",selection:$book.browseAllFolders) {
+                        Text("Working folder").tag(false)
+                        Text("All folders").tag(true)
+                    }
+                } label: { Label("Chat folders",systemImage:"line.3.horizontal.decrease") }
+
             }
         }
         .safeAreaInset(edge:.bottom,alignment:.trailing) {
             HStack {
                 Button("Settings",systemImage:"gearshape",action:settings).labelStyle(.iconOnly)
-                    .sidebarAction(circular:true).keyboardShortcut(",",modifiers:.command)
+                    .sidebarAction(circular:true).accessibilityIdentifier("settings-sidebar")
                 Spacer()
-                Button("New chat",systemImage:"square.and.pencil",action:newChat)
-                .sidebarAction(circular:false)
-                .keyboardShortcut("n",modifiers:.command).disabled(!book.canStartSession)
-            }.padding(.horizontal,16).padding(.vertical,10)
+                Button("New Chat",systemImage:"square.and.pencil",action:newChat)
+                .sidebarAction(circular:false).accessibilityIdentifier("new-chat-toolbar")
+                .disabled(!book.canStartSession)
+            }.padding(.horizontal,16).padding(.vertical,10).background(.bar)
         }
         .onChange(of:searching) { if searching { searchFocused = true } }
-        .alert("Rename chat",isPresented:$renaming) {
-            TextField("Conversation title",text:$proposedName)
+        .alert("Rename Chat…",isPresented:$renaming) {
+            TextField("Chat title",text:$proposedName)
             Button("Cancel",role:.cancel) {}
-            Button("Save") { book.send("set_session_name",["name":proposedName]) }
+            Button("Save") { if let renameTarget { book.renameSession(renameTarget,to:proposedName) } }.keyboardShortcut(.defaultAction)
                 .disabled(proposedName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
         }
     }
@@ -105,41 +150,51 @@ struct SessionSidebar: View {
         let selected = destination == .chat && (book.openingSession?.id ?? book.sessionPath) == session.id
         let pinned = book.pinnedSessions.contains(session.id)
         return Button {
-            open(session)
+            select(session)
             searchFocused = false
         } label: {
-            HStack(spacing:10) {
-                Text(session.name).font(.body.weight(selected ? .semibold : .regular)).lineLimit(2)
-                    .multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
+            HStack(spacing:PocketSpacing.small) {
+                VStack(alignment:.leading,spacing:PocketSpacing.tight) {
+                    Text(session.name).font(.body).adaptiveLines(2)
+                    Text(session.date,format:.dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
+                }.multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
+                if selected && book.busy { ProgressView().controlSize(.mini).accessibilityLabel("Pi is replying") }
                 if pinned { Image(systemName:"pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true) }
                 if !showsDestinations { Image(systemName:"chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true) }
             }.foregroundStyle(.primary).padding(.horizontal,12).padding(.vertical,8)
                 .frame(minHeight:46).contentShape(Rectangle())
         }
-        .buttonStyle(SessionButtonStyle(selected:selected))
-        .disabled(!book.ready || book.busy || book.creatingSession)
-        .listRowSeparator(.hidden).listRowBackground(Color.clear)
+        .tag(session.id).buttonStyle(SessionButtonStyle(selected:false)).hoverEffect(.highlight)
+        .contentShape(.contextMenuPreview,RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous))
+        .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top:2,leading:10,bottom:2,trailing:10))
-        .accessibilityValue(session.date.formatted(date:.abbreviated,time:.shortened))
+        .accessibilityValue((pinned ? String(localized:"Pinned") + ", " : "") + session.date.formatted(date:.abbreviated,time:.shortened))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
-            if selected && book.openingSession == nil {
-                Button("Rename chat",systemImage:"pencil") { proposedName = session.name; renaming = true }
-            }
+            Button("Rename Chat…",systemImage:"pencil") { renameTarget = session; proposedName = session.name; renaming = true }
+            if let file = book.sessionFile(session.id) { ShareLink(item:file) { Label("Export Chat",systemImage:"square.and.arrow.up") } }
+            Button("Delete",systemImage:"trash",role:.destructive) { removing = session }
         }
         .swipeActions(edge:.trailing,allowsFullSwipe:false) {
+            Button("Delete",systemImage:"trash",role:.destructive) { removing = session }
+        }
+        .swipeActions(edge:.leading,allowsFullSwipe:true) {
             Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
         }
     }
 }
 
+private struct ChatListAppearance:ViewModifier {
+    let sidebar:Bool
+    func body(content:Content) -> some View { if sidebar { content.listStyle(.sidebar) } else { content.listStyle(.plain) } }
+}
 private struct SessionButtonStyle:ButtonStyle {
     let selected:Bool
     func makeBody(configuration:Configuration) -> some View {
         configuration.label.background {
-            RoundedRectangle(cornerRadius:13,style:.continuous)
-                .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : (selected ? 0.075 : 0)))
+            RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous)
+                .fill(configuration.isPressed || selected ? PocketFill.selected : Color.clear)
         }
     }
 }

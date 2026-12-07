@@ -1,7 +1,14 @@
 from datetime import datetime, timedelta, timezone
+import contextlib
+import io
+import plistlib
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from zipfile import ZipFile
 
-from check_signing import check_identity, profile_allows
+from check_signing import check_identity, inspect, profile_allows
 
 
 class SigningIdentityTests(unittest.TestCase):
@@ -39,6 +46,49 @@ class SigningIdentityTests(unittest.TestCase):
         ]:
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, error):
                 check_identity(self.bundle, self.profile, {**self.signed, key: value})
+
+    def test_share_group_must_match_profile_and_signature(self):
+        key = "com.apple.security.application-groups"
+        group = "group.com.j0shua.PocketPi"
+        with self.assertRaisesRegex(ValueError, "profile must authorize"):
+            check_identity(self.bundle, self.profile, self.signed, [group])
+        self.profile["Entitlements"][key] = [group]
+        with self.assertRaisesRegex(ValueError, "signed App Groups"):
+            check_identity(self.bundle, self.profile, self.signed, [group])
+        self.signed[key] = [group]
+        self.assertIn("Ad hoc", check_identity(self.bundle, self.profile, self.signed, [group]))
+
+    def test_signed_archive_validates_each_extension_identity(self):
+        root = Path(__file__).resolve().parents[1] / "work" / "tmp"
+        root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=root) as directory:
+            ipa = Path(directory) / "fixture.ipa"
+
+            def write_fixture(share_id):
+                with ZipFile(ipa, "w") as archive:
+                    for suffix, point in [("", None), (".Share", "com.apple.share-services"), (".Status", "com.apple.widgetkit-extension")]:
+                        path = "Payload/PocketPi.app"
+                        if suffix:
+                            path += "/PlugIns/" + suffix[1:] + ".appex"
+                        identifier = share_id if suffix == ".Share" else self.bundle + suffix
+                        info = {"CFBundleIdentifier": identifier, "CFBundleExecutable": "binary"}
+                        if point:
+                            info["NSExtension"] = {"NSExtensionPointIdentifier": point}
+                        archive.writestr(path + "/Info.plist", plistlib.dumps(info))
+                        archive.writestr(path + "/binary", b"fixture")
+                        archive.writestr(path + "/embedded.mobileprovision", identifier.encode())
+
+            def profile(payload, folder):
+                entitlements = {"application-identifier": "LEGACY1234." + payload.decode(),
+                                "com.apple.security.application-groups": ["group.com.j0shua.PocketPi"]}
+                return {**self.profile, "Entitlements": entitlements}
+
+            with patch("check_signing.decode_profile", side_effect=profile), patch("check_signing.sys.platform", "win32"), contextlib.redirect_stdout(io.StringIO()):
+                write_fixture(self.bundle + ".Share")
+                self.assertEqual(inspect(ipa), 2)
+                write_fixture(self.bundle + ".Wrong")
+                with self.assertRaisesRegex(ValueError, "extension bundle ID"):
+                    inspect(ipa)
 
     def test_profile_types_and_expiration(self):
         self.profile["Entitlements"]["get-task-allow"] = True

@@ -3,16 +3,21 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 xcodebuild -quiet -project PocketPi.xcodeproj -scheme PocketPi -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath work/device -clonedSourcePackagesDirPath "$PWD/work/packages" -packageCachePath "$PWD/work/cache/swiftpm" \
-  -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build
+  -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
 mkdir -p work/package/Payload
 ditto work/device/Build/Products/Release-iphoneos/PocketPi.app work/package/Payload/PocketPi.app
 python3 - <<'PY'
-import plistlib
+import os,plistlib
 from pathlib import Path
 app = Path("work/package/Payload/PocketPi.app")
 with (app / "Info.plist").open("rb") as stream:
     info = plistlib.load(stream)
 assert info["CFBundleIdentifier"] == "com.j0shua.PocketPi"
+assert str(info["CFBundleVersion"]) == os.environ.get("GITHUB_RUN_NUMBER","1")
+assert (app / "PrivacyInfo.xcprivacy").is_file()
+for name in ("Share","Status"):
+    extension = app / "PlugIns" / ("PocketPi" + name + ".appex")
+    assert plistlib.loads((extension / "Info.plist").read_bytes())["CFBundleIdentifier"] == "com.j0shua.PocketPi." + name
 assert set(info["UIDeviceFamily"]) == {1, 2}
 assert info["UIFileSharingEnabled"] and info["LSSupportsOpeningDocumentsInPlace"]
 for key in ["CFBundleIcons", "CFBundleIcons~ipad"]:

@@ -40,8 +40,15 @@ async function login(provider) {
       await runtime.refresh({providers:[provider],allowNetwork:true,signal:AbortSignal.any([signal,AbortSignal.timeout(12000)])});
     } catch { /* The credential is already committed by Pi. */ }
     emit({outcome:"connected"});
-  } catch {
-    emit({outcome:signal.aborted ? "cancelled" : "failed"});
+  } catch (error) {
+    // Provider errors can contain redirect URLs, API keys or full HTTP response bodies.
+    const name = String(error?.name || "").toLowerCase();
+    const status = Number(error?.status || error?.statusCode);
+    const message = name.includes("timeout") ? "The provider took too long to respond." :
+      status === 401 || status === 403 ? "The provider declined authorization. Check the account and try again." :
+      status === 429 ? "The provider is rate limiting sign-in. Try again later." :
+      "The provider could not finish authorization. Reconnect or enter the authorization code manually.";
+    emit({outcome:signal.aborted ? "cancelled" : "failed",message});
   } finally { input.close(); process.stdin.pause(); }
 }
 input.on("line",line=>{

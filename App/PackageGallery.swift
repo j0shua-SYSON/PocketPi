@@ -1,4 +1,5 @@
 import SwiftUI
+import SafariServices
 
 struct PackageGallery: View {
     private enum Tab:Hashable { case discover, installed }
@@ -6,54 +7,45 @@ struct PackageGallery: View {
         let item:GalleryPackage?
         let source:String?
     }
-    @ObservedObject var book:Notebook
-    let close:() -> Void
+    @Bindable var book:Notebook
+    var close:(() -> Void)? = nil
     @StateObject private var catalog = PackageCatalog()
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var tab = Tab.discover
     @State private var query = ""
     @State private var installedQuery = ""
     @State private var completedQuery:String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var searchTerm:String? {
         tab == .discover ? query.trimmingCharacters(in:.whitespacesAndNewlines) : nil
     }
 
     var body: some View {
-        VStack(spacing:0) {
-            if typeSize.isAccessibilitySize {
-                tabPicker.pickerStyle(.menu).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal)
-            } else {
-                tabPicker.pickerStyle(.segmented).padding(.horizontal,20)
-            }
-            List {
-                if let operation = book.packageOperation {
-                    ProgressView {
-                        VStack(alignment:.leading) {
-                            Text("Changing package…")
-                            Text(verbatim:GalleryPackage.npmIdentity(operation)?.name ?? operation).font(.caption)
-                        }
-                    }
-                }
-                if let error = book.packageError {
-                    Section {
-                        Text(verbatim:error)
-                        Button("Dismiss",action:book.clearPackageError)
-                    } header: { Text("Package change failed") }
+        List {
+                if book.packageOperation != nil { PackageProgress(book:book) }
+                if let error = book.packageError { PackageProblem(book:book,error:error) }
+                if let error = book.packageReadError {
+                    Section("Couldn’t read installed packages") { IssueLabel(error); Button("Try Again",action:book.refreshPackages) }
                 }
                 if tab == .discover { discovery } else { installed }
-            }
-            .listStyle(.insetGrouped)
-            .scrollDismissesKeyboard(.interactively)
         }
-        .padding(.top,8)
+        .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
+        .overlay { emptyState }
+        .animation(reduceMotion ? nil : .default,value:catalog.packages.map(\.id))
         .frame(maxWidth:760).frame(maxWidth:.infinity)
         .background(Color(uiColor:.systemGroupedBackground))
         .navigationTitle("Packages").navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for:DetailsRoute.self) { route in
-            PackageDetails(book:book,item:route.item,originalSource:route.source,close:close)
+            PackageDetails(book:book,item:route.source.flatMap { GalleryPackage.npmIdentity($0)?.name }.flatMap { catalog.metadata[$0] } ?? route.item,originalSource:route.source,close:close)
         }
-        .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done",action:close).accessibilityIdentifier("gallery-done") } }
+         .toolbar {
+            ToolbarItem(placement:.principal) {
+                if typeSize.isAccessibilitySize { tabPicker.pickerStyle(.menu) } else { tabPicker.pickerStyle(.segmented) }
+            }
+            if let close { ToolbarItem(placement:.confirmationAction) { SheetClose(action:close).accessibilityIdentifier("gallery-done") } }
+        }
         .pickerSearch(tab == .discover ? "Search Pi packages" : "Search installed packages",text:tab == .discover ? $query : $installedQuery)
         .task(id:searchTerm) {
             guard let term = searchTerm, completedQuery != term else { return }
@@ -74,11 +66,10 @@ struct PackageGallery: View {
 
     @ViewBuilder private var discovery: some View {
         let current = completedQuery == searchTerm
-        ForEach(current ? catalog.packages : [],id:\.id) { item in
+        ForEach(catalog.packages,id:\.id) { item in
             NavigationLink(value:DetailsRoute(item:item,source:nil)) {
-                VStack(alignment:.leading,spacing:5) {
-                    Text(verbatim:item.id).font(.headline)
-                    if !item.summary.isEmpty { Text(verbatim:item.summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 2) }
+                VStack(alignment:.leading,spacing:PocketSpacing.tight) {
+                    PocketRow(title:item.id,detail:item.summary)
                     if book.installedPackages.contains(where:{ item.matches(source:$0) }) {
                         Label("Installed",systemImage:"checkmark.circle").font(.caption).foregroundStyle(.secondary)
                     }
@@ -86,52 +77,53 @@ struct PackageGallery: View {
             }
             .accessibilityIdentifier("gallery-package-" + item.id)
         }
-        if !current || catalog.loading {
-            ProgressView(catalog.packages.isEmpty ? "Finding packages…" : "Loading packages…")
+        if (!current || catalog.loading) && !catalog.packages.isEmpty {
+            DelayedProgress("Loading packages…",inline:true)
                 .frame(maxWidth:.infinity).padding(.vertical)
         } else if let error = catalog.error {
             Section {
-                Text(verbatim:error).font(.subheadline)
-                Button("Retry") {
+                IssueLabel(error).font(.subheadline)
+                Button("Try Again") {
                     Task {
                         if catalog.canLoadMore { await catalog.loadMore() }
                         else { await search(searchTerm ?? "") }
                     }
                 }
-            } header: { Text("Couldn’t load packages") }
+            }
         } else if catalog.canLoadMore {
-            Button("Load more packages") { Task { await catalog.loadMore() } }
-        } else if catalog.packages.isEmpty {
-            if query.isEmpty { ContentUnavailableView("No packages found",systemImage:"shippingbox") }
-            else { ContentUnavailableView.search(text:query) }
+            ProgressView().accessibilityLabel("Loading more packages").task { await catalog.loadMore() }
         }
+    }
+    @ViewBuilder private var emptyState: some View {
+        if book.packageOperation == nil && book.packageError == nil && book.packageReadError == nil {
+            if tab == .discover && catalog.packages.isEmpty && catalog.error == nil {
+                if catalog.loading || completedQuery != searchTerm { DelayedProgress("Finding packages…") }
+                else if query.isEmpty { ContentUnavailableView("No packages found",systemImage:"shippingbox") }
+                else { ContentUnavailableView.search(text:query) }
+            } else if tab == .installed && sources.isEmpty {
+                if !book.installedPackagesLoaded { DelayedProgress("Loading packages…") }
+                else if !installedQuery.isEmpty { ContentUnavailableView.search(text:installedQuery) }
+                else { ContentUnavailableView { Label("No installed packages",systemImage:"shippingbox") } actions: { Button("Discover Packages") { tab = .discover } } }
+            }
+        }
+    }
+    private var sources: [String] {
+        book.installedPackages.filter { installedQuery.isEmpty || $0.localizedStandardContains(installedQuery) }
     }
 
     @ViewBuilder private var installed: some View {
-        let term = installedQuery.trimmingCharacters(in:.whitespacesAndNewlines)
-        let sources = book.installedPackages.filter { term.isEmpty || $0.localizedCaseInsensitiveContains(term) }
         ForEach(sources,id:\.self) { source in
-            let item = catalog.packages.first { $0.matches(source:source) }
+            let item = GalleryPackage.npmIdentity(source).flatMap { catalog.metadata[$0.name] }
             let identity = GalleryPackage.npmIdentity(source)
             NavigationLink(value:DetailsRoute(item:item,source:source)) {
-                VStack(alignment:.leading,spacing:4) {
+                VStack(alignment:.leading,spacing:PocketSpacing.tight) {
                     Text(verbatim:identity?.name ?? source).font(.headline)
                     if let spec = identity?.specification { Text(verbatim:spec).font(.caption).foregroundStyle(.secondary) }
+                    if item?.newer(than:source) == true { Label("Update available",systemImage:"arrow.down.circle").font(.caption) }
                 }.padding(.vertical,3)
             }
             .accessibilityIdentifier("installed-package-" + source)
-        }
-        if sources.isEmpty {
-            if !term.isEmpty { ContentUnavailableView.search(text:term) }
-            else if !book.canConfigure && !book.ready && book.packageOperation == nil && book.status != "Pi stopped" {
-                ProgressView("Reading installed packages…").frame(maxWidth:.infinity).padding(.vertical)
-            } else {
-                ContentUnavailableView {
-                    Label("No installed packages",systemImage:"shippingbox")
-                } actions: {
-                    Button("Discover packages") { tab = .discover }
-                }
-            }
+            .task(id:source) { await catalog.readMetadata(source) }
         }
     }
 
@@ -142,10 +134,12 @@ struct PackageGallery: View {
 }
 
 private struct PackageDetails: View {
-    @ObservedObject var book:Notebook
+    @Bindable var book:Notebook
     let item:GalleryPackage?
     let originalSource:String?
-    let close:() -> Void
+    let close:(() -> Void)?
+    @State private var confirmInstall = false
+    @State private var website: PackageLink?
     @State private var confirmingRemoval = false
     private enum Change:Equatable { case install, remove }
     @State private var change:Change?
@@ -166,62 +160,62 @@ private struct PackageDetails: View {
     var body: some View {
         List {
             Section {
-                VStack(alignment:.leading,spacing:8) {
+                VStack(alignment:.leading,spacing:PocketSpacing.small) {
                     Image(systemName:"shippingbox").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
                     Text(verbatim:item?.id ?? originalSource.flatMap(GalleryPackage.npmIdentity)?.name ?? originalSource ?? "")
                         .font(.title2.bold()).accessibilityAddTraits(.isHeader)
                     if let item, !item.summary.isEmpty { Text(verbatim:item.summary).foregroundStyle(.secondary) }
                 }.padding(.vertical,6)
-                if let source = installedSource, let spec = GalleryPackage.npmIdentity(source)?.specification {
-                    LabeledContent("Requested version",value:spec)
+                if let source = installedSource {
+                    Label("Installed",systemImage:"checkmark.circle.fill").foregroundStyle(.green)
+                    if let version = GalleryPackage.npmIdentity(source)?.specification { LabeledContent("Installed version",value:version) }
                 }
-                if let item { LabeledContent("Registry version", value:item.version) }
+                if let item {
+                    LabeledContent("Latest version", value:item.version)
+                    if let publisher = item.publisher { LabeledContent("Publisher",value:publisher) }
+                    if let published = item.published { LabeledContent("Published", value:String(published.prefix(10))) }
+                    if let downloads = item.downloads { LabeledContent("Weekly downloads",value:downloads.formatted()) }
+                }
             }
             Section("Source") {
                 Text(verbatim:installedSource ?? originalSource ?? item?.source ?? "")
                     .font(.callout.monospaced()).textSelection(.enabled)
-                if let homepage = item?.homepage { Link("Homepage",destination:homepage) }
-                if let repository = item?.repository { Link("Repository",destination:repository) }
+                if let homepage = item?.homepage { Button { website = PackageLink(url:homepage) } label: { LabeledContent("Homepage",value:homepage.host ?? homepage.absoluteString) } }
+                if let repository = item?.repository { Button { website = PackageLink(url:repository) } label: { LabeledContent("Repository",value:repository.host ?? repository.absoluteString) } }
             }
-            Section {
-                if changingThisPackage {
-                    ProgressView(change == .remove ? "Removing package…" : change == .install ? "Installing package…" : "Changing package…")
-                } else if let source = installedSource {
-                    Button("Remove package",role:.destructive) { confirmingRemoval = true }
-                        .disabled(!book.canChangeConfiguration)
-                        .accessibilityIdentifier("gallery-remove")
-                        .confirmationDialog("Remove this package?",isPresented:$confirmingRemoval,titleVisibility:.visible) {
-                            Button("Remove",role:.destructive) {
-                                change = .remove
-                                book.clearPackageError()
-                                book.removePackage(source)
-                            }
+            if changingThisPackage { Section { PackageProgress(book:book) } }
+            if let item, installedSource == nil || installedSource.map(item.newer(than:)) == true {
+                Section {
+                    Button(installedSource == nil ? "Install package" : "Update to " + item.version) { confirmInstall = true }
+                        .disabled(!book.canChangeConfiguration).accessibilityIdentifier("gallery-install")
+                        .confirmationDialog("Install " + item.id + "?",isPresented:$confirmInstall,titleVisibility:.visible) {
+                            Button("Install version " + item.version) {
+                                change = .install; book.clearPackageError(); book.installPackage(item)
+                            }.accessibilityIdentifier("confirm-gallery-install")
                             Button("Cancel",role:.cancel) {}
-                        } message: { Text(verbatim:source) }
-                } else if let item {
-                    Button("Install package",systemImage:"plus") {
-                        change = .install
-                        book.clearPackageError()
-                        book.installPackage(item)
-                    }.disabled(!book.canChangeConfiguration)
-                     .accessibilityIdentifier("gallery-install")
-                }
-                if change != nil, let error = book.packageError {
-                    Text(verbatim:error).foregroundStyle(.red).accessibilityFocused($errorFocused)
-                }
-            } footer: {
-                if !book.canChangeConfiguration && book.packageOperation == nil {
-                    Text("Package changes are available when Pi is ready and idle.")
-                } else if let item, installedSource == nil {
-                    Text("Install version " + item.version + " in Pi. Package extensions can use the tools and files available to your agent.")
-                }
+                        } message: { Text("Its extensions can read and change the files available to Pi and use its tools. Pi restarts to apply the package.") }
+                } footer: { Text("Chat is unavailable while Pi applies package changes.") }
+            }
+            if let error = book.packageError { Section { PackageProblem(book:book,error:error) } }
+            if let source = installedSource, !changingThisPackage {
+                Section {
+                    Button("Remove Package",role:.destructive) { confirmingRemoval = true }
+                        .disabled(!book.canChangeConfiguration).accessibilityIdentifier("gallery-remove")
+                        .confirmationDialog("Remove " + (GalleryPackage.npmIdentity(source)?.name ?? source) + "?",isPresented:$confirmingRemoval,titleVisibility:.visible) {
+                            Button("Remove",role:.destructive) { change = .remove; book.clearPackageError(); book.removePackage(source) }
+                            Button("Cancel",role:.cancel) {}
+                        } message: { Text("Pi restarts. This package’s commands and tools are removed.") }
+                } footer: { if !book.canConfigure { Text("Pi is restarting to load the package.") } }
             }
         }
+        .sheet(item:$website) { SafariPage(url:$0.url).ignoresSafeArea() }
+        .sensoryFeedback(.success,trigger:installedSource)
+        .sensoryFeedback(.error,trigger:book.packageError) { _,new in new != nil }
         .listStyle(.insetGrouped)
         .frame(maxWidth:760).frame(maxWidth:.infinity)
         .background(Color(uiColor:.systemGroupedBackground))
-        .navigationTitle("Package details").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done",action:close).accessibilityIdentifier("gallery-done") } }
+        .navigationTitle("Package Details").navigationBarTitleDisplayMode(.inline)
+        .toolbar { if let close { ToolbarItem(placement:.confirmationAction) { SheetClose(action:close).accessibilityIdentifier("gallery-done") } } }
         .onChange(of:book.packageError) { _,error in if change != nil && error != nil { errorFocused = true } }
         .onChange(of:installedSource) { old,new in
             if change == .install && old == nil && new != nil {
@@ -231,5 +225,38 @@ private struct PackageDetails: View {
                 UIAccessibility.post(notification:.announcement,argument:"Package removed")
             }
         }
+    }
+}
+
+
+private struct PackageLink: Identifiable { let url: URL; var id: URL { url } }
+private struct SafariPage: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url:url) }
+    func updateUIViewController(_ view: SFSafariViewController, context: Context) {}
+}
+struct PackageProgress: View {
+    let book:Notebook
+    var body: some View {
+        NoticeLayout {
+            ProgressView()
+            VStack(alignment:.leading) {
+                Text(book.packageCaption ?? "Applying package…")
+                if !book.packageProgress.isEmpty { Text(verbatim:book.packageProgress).font(.caption).adaptiveLines(1) }
+            }
+            Spacer()
+            Button("Cancel",action:book.rpc.cancelPackage).buttonStyle(.borderless)
+        }
+    }
+}
+struct PackageProblem: View {
+    let book: Notebook
+    let error: String
+    var body: some View {
+        VStack(alignment:.leading,spacing:PocketSpacing.small) {
+            IssueLabel(error)
+            if !book.packageDetails.isEmpty { ErrorDetails(detail:book.packageDetails) }
+            HStack { Button("Try Again",action:book.retryPackage).disabled(!book.canChangeConfiguration); Button("Dismiss",action:book.clearPackageError) }
+        }.buttonStyle(.borderless)
     }
 }

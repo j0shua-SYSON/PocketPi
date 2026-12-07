@@ -1,16 +1,39 @@
 import SwiftUI
 import UIKit
 
+private final class PlainCopyTextView:UITextView {
+    override func copy(_ sender:Any?) {
+        let range = selectedRange
+        guard range.length > 0,NSMaxRange(range) <= textStorage.length else { super.copy(sender); return }
+        UIPasteboard.general.string = (textStorage.string as NSString).substring(with:range)
+    }
+}
+
 struct SelectableReply:UIViewRepresentable {
     let paragraphs:[AssistantText.Block]
     var literal:String?
+    var language = ""
+    var maxLines:Int = 0
+    var plain = false
     var onSelection:() -> Void = {}
+
+    var openLink:((URL) -> Void)?
 
     final class Coordinator:NSObject,UITextViewDelegate {
         var paragraphs:[AssistantText.Block]?
         var literal:String?
         var category:UIContentSizeCategory?
+        var lineLimit = -1
+        var bold = false
+        var cachedWidth:CGFloat?
+        var cachedHeight:CGFloat = 0
         var onSelection:() -> Void = {}
+        var openLink:((URL) -> Void)?
+        func textView(_ textView:UITextView,primaryActionFor textItem:UITextItem,defaultAction:UIAction) -> UIAction? {
+            guard case .link(let url) = textItem.content, let openLink,
+                  ["http","https"].contains(url.scheme?.lowercased() ?? "") else { return defaultAction }
+            return UIAction { _ in openLink(url) }
+        }
         func textViewDidChangeSelection(_ textView:UITextView) {
             if textView.isFirstResponder && textView.selectedRange.length > 0 { onSelection() }
         }
@@ -18,12 +41,13 @@ struct SelectableReply:UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context:Context) -> UITextView {
-        let view = UITextView()
+        let view = PlainCopyTextView()
         view.isEditable = false
         view.isSelectable = true
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
+        view.scrollsToTop = false
         view.contentInsetAdjustmentBehavior = .never
         view.adjustsFontForContentSizeCategory = true
         view.delegate = context.coordinator
@@ -33,21 +57,34 @@ struct SelectableReply:UIViewRepresentable {
     func updateUIView(_ view:UITextView,context:Context) {
         let coordinator = context.coordinator
         coordinator.onSelection = onSelection
+        coordinator.openLink = openLink
         let category = view.traitCollection.preferredContentSizeCategory
-        guard coordinator.paragraphs != paragraphs || coordinator.literal != literal || coordinator.category != category else { return }
+        let bold = UIAccessibility.isBoldTextEnabled
+        guard coordinator.paragraphs != paragraphs || coordinator.literal != literal || coordinator.category != category || coordinator.lineLimit != maxLines || coordinator.bold != bold else { return }
+        coordinator.lineLimit = maxLines; coordinator.bold = bold; coordinator.cachedWidth = nil
+        view.linkTextAttributes = [.foregroundColor:UIColor.link,.underlineStyle:NSUnderlineStyle.single.rawValue]
+        view.accessibilityTextualContext = literal == nil ? .narrative : .sourceCode
         coordinator.paragraphs = paragraphs
         coordinator.literal = literal
         coordinator.category = category
         view.accessibilityIdentifier = literal == nil ? "assistant-output" : "output-text"
-        view.isScrollEnabled = literal != nil
+        view.isScrollEnabled = false
+        view.textContainer.maximumNumberOfLines = maxLines
         let content:NSAttributedString
         if let literal {
-            let font = UIFontMetrics(forTextStyle:.callout).scaledFont(for:.monospacedSystemFont(ofSize:16,weight:.regular),compatibleWith:view.traitCollection)
-            content = NSAttributedString(string:literal,attributes:[.font:font,.foregroundColor:UIColor.label])
+            let font = UIFontMetrics(forTextStyle:.callout).scaledFont(for:.monospacedSystemFont(ofSize:14,weight:.regular),compatibleWith:view.traitCollection)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.baseWritingDirection = .leftToRight
+            let code = NSMutableAttributedString(string:literal,attributes:[.font:font,.foregroundColor:UIColor.label,.paragraphStyle:paragraph])
+            if SourceHighlight.languages.contains(language.lowercased()) { SourceHighlight.apply(to:code) }
+            view.textContainer.widthTracksTextView = true
+            view.alwaysBounceHorizontal = false
+            view.accessibilityTextualContext = .sourceCode
+            content = code
         } else { content = formatted(traits:view.traitCollection) }
         let selection = view.selectedRange
         let oldLength = view.textStorage.length
-        if view.isFirstResponder, selection.length > 0, oldLength <= content.length,
+        if oldLength > 0, oldLength <= content.length,
            content.attributedSubstring(from:NSRange(location:0,length:oldLength)).isEqual(to:view.textStorage) {
             view.textStorage.append(content.attributedSubstring(from:NSRange(location:oldLength,length:content.length-oldLength)))
         } else {
@@ -58,32 +95,115 @@ struct SelectableReply:UIViewRepresentable {
     }
     func sizeThatFits(_ proposal:ProposedViewSize,uiView:UITextView,context:Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
-        if literal != nil, let height = proposal.height { return CGSize(width:width,height:height) }
-        let height = uiView.sizeThatFits(CGSize(width:width,height:CGFloat.greatestFiniteMagnitude)).height
-        return CGSize(width:width,height:ceil(height))
+        let cache = context.coordinator
+        if cache.cachedWidth == width { return CGSize(width:width,height:cache.cachedHeight) }
+        var height = uiView.sizeThatFits(CGSize(width:width,height:CGFloat.greatestFiniteMagnitude)).height
+        if maxLines > 0 {
+            let font = uiView.attributedText.length > 0 ? uiView.attributedText.attribute(.font,at:0,effectiveRange:nil) as? UIFont : nil
+            height = min(height,(font?.lineHeight ?? 20)*CGFloat(maxLines)+4)
+        }
+        cache.cachedWidth = width; cache.cachedHeight = ceil(height)
+        return CGSize(width:width,height:cache.cachedHeight)
     }
     private func formatted(traits:UITraitCollection) -> NSAttributedString {
         let result = NSMutableAttributedString(string:"")
-        for (index,block) in paragraphs.enumerated() {
-            let base = UIFont.preferredFont(forTextStyle:block.style == .heading ? .headline : .body,compatibleWith:traits)
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = 3
-            paragraph.paragraphSpacing = 9
-            let inline = (try? AttributedString(markdown:block.text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(block.text)
-            for run in inline.runs {
-                let intent = run.inlinePresentationIntent ?? []
-                var font = intent.contains(.code) ? UIFont.monospacedSystemFont(ofSize:base.pointSize,weight:.regular) : base
-                var styles = font.fontDescriptor.symbolicTraits
-                if intent.contains(.stronglyEmphasized) { styles.insert(.traitBold) }
-                if intent.contains(.emphasized) { styles.insert(.traitItalic) }
-                if let descriptor = font.fontDescriptor.withSymbolicTraits(styles) { font = UIFont(descriptor:descriptor,size:font.pointSize) }
-                var attributes:[NSAttributedString.Key:Any] = [.font:font,.foregroundColor:UIColor.label,.paragraphStyle:paragraph]
-                if let url = run.link { attributes[.link] = url }
-                if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-                result.append(NSAttributedString(string:String(inline[run.range].characters),attributes:attributes))
-            }
-            if index < paragraphs.count-1 { result.append(NSAttributedString(string:"\n",attributes:[.font:base,.paragraphStyle:paragraph])) }
+        for block in paragraphs {
+            if result.length > 0 { result.append(NSAttributedString(string:"\n")) }
+            if plain {
+                result.append(NSAttributedString(string:block.text,attributes:[.font:UIFont.preferredFont(forTextStyle:.body,compatibleWith:traits),.foregroundColor:UIColor.label]))
+            } else { result.append(ReplyMarkdown.render(block.text,traits:traits)) }
         }
         return result
+    }
+}
+
+@MainActor enum ReplyMarkdown {
+    private static let cache:NSCache<NSString,NSAttributedString> = {
+        let values = NSCache<NSString,NSAttributedString>()
+        values.totalCostLimit = 4*1024*1024
+        return values
+    }()
+    static func render(_ source:String,traits:UITraitCollection) -> NSAttributedString {
+        let cacheKey = (traits.preferredContentSizeCategory.rawValue + (UIAccessibility.isBoldTextEnabled ? ":bold:" : ":") + source) as NSString
+        if let cached = cache.object(forKey:cacheKey) { return cached }
+        let text = (try? AttributedString(markdown:source,options:.init(interpretedSyntax:.full,failurePolicy:.returnPartiallyParsedIfPossible))) ?? AttributedString(source)
+        let output = NSMutableAttributedString(string:"")
+        var lastLeaf:Int?, lastRow:Int?, lastList:Int?
+        for run in text.runs {
+            let parts = run.presentationIntent?.components ?? []
+            let leaf = parts.first?.identity
+            var heading = 0, depth = 0, ordinal:Int?, listID:Int?, ordered:Bool?, quote = false
+            var rowID:Int?, cell:Int?, tableHeader = false, rule = false, codeBlock = false
+            for part in parts {
+                switch part.kind {
+                case .header(let level): heading = level
+                case .listItem(let index): if listID == nil { ordinal = index; listID = part.identity }
+                case .orderedList: depth += 1; if ordered == nil { ordered = true }
+                case .unorderedList: depth += 1; if ordered == nil { ordered = false }
+                case .blockQuote: quote = true
+                case .tableRow: rowID = part.identity
+                case .tableHeaderRow: rowID = part.identity; tableHeader = true
+                case .tableCell(let i): cell = i
+                case .thematicBreak: rule = true
+                case .codeBlock: codeBlock = true
+                default: break
+                }
+            }
+            let style:UIFont.TextStyle = heading == 1 ? .title2 : heading == 2 ? .title3 : heading > 0 || tableHeader ? .headline : .body
+            let base = UIFont.preferredFont(forTextStyle:style,compatibleWith:traits)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = base.pointSize * 0.12
+            paragraph.paragraphSpacing = listID == nil ? base.pointSize * 0.5 : 3
+            paragraph.lineBreakStrategy = [.standard,.hangulWordPriority]
+            let indent = CGFloat(depth) * base.pointSize + (quote ? base.pointSize : 0)
+            paragraph.headIndent = indent
+            paragraph.firstLineHeadIndent = max(0,indent - (listID == nil ? 0 : base.pointSize))
+            paragraph.defaultTabInterval = cell == nil ? base.pointSize : 6 * base.pointSize
+            let intent = run.inlinePresentationIntent ?? []
+            let code = codeBlock || intent.contains(.code)
+            var font = code ? UIFont.monospacedSystemFont(ofSize:base.pointSize * 0.92,weight:.regular) : base
+            var flags = font.fontDescriptor.symbolicTraits
+            if intent.contains(.stronglyEmphasized) || heading > 0 || tableHeader { flags.insert(.traitBold) }
+            if intent.contains(.emphasized) || quote { flags.insert(.traitItalic) }
+            if let descriptor = font.fontDescriptor.withSymbolicTraits(flags) { font = UIFont(descriptor:descriptor,size:font.pointSize) }
+            var attributes:[NSAttributedString.Key:Any] = [.font:font,.foregroundColor:quote ? UIColor.secondaryLabel : UIColor.label,.paragraphStyle:paragraph]
+            if heading > 0 { attributes[.accessibilityTextHeadingLevel] = NSNumber(value:heading) }
+            if code { attributes[.backgroundColor] = UIColor.tertiarySystemFill }
+            if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if leaf != lastLeaf {
+                if output.length > 0 {
+                    let separator = cell != nil && rowID == lastRow ? "\t" : "\n"
+                    output.append(NSAttributedString(string:separator,attributes:[.font:base,.paragraphStyle:paragraph]))
+                }
+                if let listID,listID != lastList {
+                    let marker = ordered == true ? (ordinal ?? 1).formatted() + ". " : "• "
+                    output.append(NSAttributedString(string:marker,attributes:attributes))
+                }
+                lastList = listID; lastLeaf = leaf; lastRow = rowID
+            }
+            if let link = run.link { attributes[.link] = link; attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+            output.append(NSAttributedString(string:rule ? "────" : String(text[run.range].characters),attributes:attributes))
+        }
+        cache.setObject(output,forKey:cacheKey,cost:output.length*8 + cacheKey.length*2)
+        return output
+    }
+}
+
+private enum SourceHighlight {
+    static let languages:Set<String> = ["swift","js","javascript","ts","typescript","python","py","bash","sh","json","c","cpp","rust","go","ruby"]
+    static let tokens = try? NSRegularExpression(pattern:#"(?m)(?://|#)[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:func|let|var|const|if|else|return|def|class|struct|enum|import|from|for|while|true|false|null|nil|async|await|throw|try|fn|function|export)\b|\b\d+(?:\.\d+)?\b"#)
+    static func apply(to text:NSMutableAttributedString) {
+        let source = text.string as NSString
+        let end = min(source.length,24000)
+        tokens?.enumerateMatches(in:text.string,range:NSRange(location:0,length:end)) { match,_,_ in
+            guard let range = match?.range else { return }
+            let token = source.substring(with:range)
+            let color:UIColor
+            if token.hasPrefix("#") || token.hasPrefix("//") { color = .secondaryLabel }
+            else if token.hasPrefix("\"") || token.hasPrefix("'") { color = .systemRed }
+            else if token.first?.isNumber == true { color = .systemIndigo }
+            else { color = .systemPurple }
+            text.addAttribute(.foregroundColor,value:color,range:range)
+        }
     }
 }
