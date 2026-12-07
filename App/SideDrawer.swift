@@ -31,7 +31,9 @@ struct SideDrawer<Drawer:View,Content:View>: UIViewControllerRepresentable {
     func updateUIViewController(_ controller:DrawerController,context:Context) {
         let binding:Binding<Bool> = $isOpen
         controller.report = { (open:Bool) in binding.wrappedValue = open }
-        controller.drawerHost.rootView = hosted(drawer)
+        var drawerRoot:DrawerRoot = hosted(drawer)
+        drawerRoot.insets = controller.drawerInsets
+        controller.drawerHost.rootView = drawerRoot
         controller.contentHost.rootView = hosted(content)
         controller.swipeEnabled = swipeEnabled
         controller.request(open:isOpen)
@@ -47,9 +49,29 @@ struct DrawerRoot:View {
     let content:AnyView
     let book:Notebook
     let scenePhase:ScenePhase
+    /// The drawer's safe area, measured on the container (see `DrawerInsets`); nil for the chat side.
+    var insets:DrawerInsets? = nil
     var body:some View {
-        content.environment(book).environment(\.scenePhase,scenePhase)
+        Group {
+            if let insets { DrawerInsetContent(content:content,insets:insets) } else { content }
+        }
+        .environment(book)
+        .environment(\.scenePhase,scenePhase)
     }
+}
+
+/// The drawer is scaled while it opens, and UIKit measures a view's safe area through its transform: measured at 95%
+/// it comes out about 20 points short at the top, and opening only changes the transform, so that short value stayed.
+/// The drawer's hosting controller therefore ignores UIKit's container safe area, and the container, which never
+/// moves or scales, passes in the insets.
+@MainActor @Observable final class DrawerInsets {
+    var value = EdgeInsets()
+}
+
+private struct DrawerInsetContent:View {
+    let content:AnyView
+    let insets:DrawerInsets
+    var body:some View { content.safeAreaPadding(insets.value) }
 }
 
 /// Holds the drawer and the chat card. One progress value, 0 (closed) to 1 (open), drives every visual: the card's
@@ -58,6 +80,8 @@ struct DrawerRoot:View {
 @MainActor final class DrawerController:UIViewController,UIGestureRecognizerDelegate {
     let drawerHost:UIHostingController<DrawerRoot>
     let contentHost:UIHostingController<DrawerRoot>
+    /// The drawer's safe area, measured on this controller's unscaled view.
+    let drawerInsets:DrawerInsets
     /// Writes SwiftUI's binding.
     var report:((Bool) -> Void)?
     var swipeEnabled = true { didSet { if swipeEnabled != oldValue { updatePan() } } }
@@ -96,7 +120,11 @@ struct DrawerRoot:View {
     private var fixedCorners = true
 
     init(drawer:DrawerRoot,content:DrawerRoot,open:Bool) {
-        drawerHost = UIHostingController(rootView:drawer)
+        let insets = DrawerInsets()
+        drawerInsets = insets
+        var root = drawer
+        root.insets = insets
+        drawerHost = UIHostingController(rootView:root)
         contentHost = UIHostingController(rootView:content)
         progress = open ? 1 : 0
         target = open
@@ -131,6 +159,8 @@ struct DrawerRoot:View {
         addChild(drawerHost)
         addChild(contentHost)
         drawerHost.view.backgroundColor = .systemBackground
+        // Keyboard avoidance stays with UIKit; the rest of the drawer's safe area comes from `drawerInsets`.
+        drawerHost.safeAreaRegions = .keyboard
         contentHost.view.backgroundColor = .systemBackground
         drawerWrap.addSubview(drawerHost.view)
         card.addSubview(contentHost.view)
@@ -159,8 +189,21 @@ struct DrawerRoot:View {
         rest(announce:false)
     }
 
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        updateDrawerInsets()
+    }
+
+    /// The drawer touches the top, bottom and leading edges of the screen, never the trailing one.
+    private func updateDrawerInsets() {
+        let safe:UIEdgeInsets = view.safeAreaInsets
+        let value = EdgeInsets(top:safe.top,leading:rtl ? safe.right : safe.left,bottom:safe.bottom,trailing:0)
+        if drawerInsets.value != value { drawerInsets.value = value }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        updateDrawerInsets()
         let size = view.bounds.size
         let corners = traitCollection.userInterfaceIdiom == .phone && (view.window?.safeAreaInsets.bottom ?? 0) > 0
         guard size != laidOut || corners != fixedCorners else { return }
