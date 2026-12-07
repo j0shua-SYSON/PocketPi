@@ -102,6 +102,23 @@ final class QualityOfLifeTests: XCTestCase {
         XCTAssertNoThrow(try PocketMCP.file("notes/today.md"))
     }
 
+    func testChatSearchFindsMessagesNotToolOutput() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let lines = [
+            #"{"type":"session","cwd":"/workspace"}"#,
+            #"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"Please fix the Parser crash on empty input"}]}}"#,
+            #"{"type":"message","message":{"role":"toolResult","content":[{"type":"text","text":"zebra appears only in tool output"}]}}"#,
+        ]
+        let chat = folder.appendingPathComponent("a.jsonl")
+        try Data(lines.joined(separator:"\n").utf8).write(to:chat)
+        let found = ChatSearch.find("parser crash",in:[(id:"a",url:chat)])
+        XCTAssertEqual(found["a"], "Please fix the Parser crash on empty input")
+        XCTAssertTrue(ChatSearch.find("zebra",in:[(id:"a",url:chat)]).isEmpty)
+        XCTAssertTrue(ChatSearch.find("x",in:[(id:"a",url:chat)]).isEmpty)
+    }
+
     func testAllowedCommandsSurviveDecoding() throws {
         let data = Data("{\"version\":2,\"commands\":\"ask\",\"allowedCommands\":[\"npm test\"]}".utf8)
         let controls = try JSONDecoder().decode(AgentControls.self,from:data)

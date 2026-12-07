@@ -283,7 +283,7 @@ struct PocketMCPSection: View {
             Text("Lets agents on your computer, such as Claude Code, Cursor or VS Code, use this iPhone’s calendar, reminders, contacts, photos, location and notifications, PocketPi Files, and Pi. They need the token; a new token disconnects them. iPhone Data uses the same iOS permissions as Pi.")
         }
         .task(id:mcp.enabled) { if mcp.enabled { token = mcp.token } }
-        .sensoryFeedback(.success,trigger:copied)
+        .haptic(.success,trigger:copied)
     }
     private func copy(_ text:String) { UIPasteboard.general.string = text; copied += 1 }
 }

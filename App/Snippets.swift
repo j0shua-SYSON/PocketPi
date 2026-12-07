@@ -83,7 +83,7 @@ struct SnippetsView: View {
                     else { store.items.append(saved) }
                 }
             }
-            .sensoryFeedback(.selection,trigger:inserted)
+            .haptic(.selection,trigger:inserted)
         }
     }
 }

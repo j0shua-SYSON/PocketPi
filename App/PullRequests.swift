@@ -365,7 +365,7 @@ private struct PullRequestDetail: View {
         .confirmationDialog("Merge #\(pull.number) into \(pull.base.ref)?",isPresented:$confirmMerge,titleVisibility:.visible) {
             Button("Merge") { Task { await merge() } }
         }
-        .sensoryFeedback(.success,trigger:merged)
+        .haptic(.success,trigger:merged)
     }
 
     private func refresh() async {

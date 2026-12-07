@@ -109,9 +109,9 @@ struct LiveCanvas: View {
             .onChange(of:book.composerID) { pending = nil; selection = nil; picking = false }
             // Cancelling the sources closes their file handles when the view goes away (iPad rebuilds it per visit).
             .onDisappear { watch.pause(); picking = false }
-            .sensoryFeedback(.success,trigger:sent) { _,new in new }
-            .sensoryFeedback(.error,trigger:pageError != nil) { _,new in new }
-            .sensoryFeedback(.selection,trigger:selection) { _,new in new != nil }
+            .haptic(.success,trigger:sent) { _,new in new }
+            .haptic(.error,trigger:pageError != nil) { _,new in new }
+            .haptic(.selection,trigger:selection) { _,new in new != nil }
             .sheet(isPresented:$inspecting) { if let directory { CanvasSource(directory:directory,paths:watch.paths) } }
             .sheet(isPresented:$showConsole) {
                 CanvasConsole(entries:logs,clear:{ logs = [] }) { text in

@@ -69,8 +69,8 @@ struct ProjectSetupView: View {
                 }
             }
             .interactiveDismissDisabled(running)
-            .sensoryFeedback(.success,trigger:result) { _,new in new == 0 }
-            .sensoryFeedback(.error,trigger:result) { _,new in new != nil && new != 0 }
+            .haptic(.success,trigger:result) { _,new in new == 0 }
+            .haptic(.error,trigger:result) { _,new in new != nil && new != 0 }
             .task { source = (try? String(contentsOf:script,encoding:.utf8)) ?? "" }
         }
     }

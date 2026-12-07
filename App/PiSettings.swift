@@ -8,6 +8,7 @@ struct PiSettingsView: View {
     @State private var saveError:String?
     @State private var confirmReset = false
     @State private var welcome = false
+    @AppStorage(Haptics.key) private var haptics = true
     @State private var loaded = false
     @State private var controls = AgentControls()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -56,6 +57,9 @@ struct PiSettingsView: View {
                     NavigationLink { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty) } label: { Label("Web Search",systemImage:"globe") }
                 }
                 AppLockSettings()
+                Section {
+                    Toggle("Haptics",isOn:$haptics)
+                } footer: { Text("Taps and vibrations when you send, when Pi finishes, and for other actions.") }
                 Section {
                     Picker("Messages During a Task",selection:$duringTurn) {
                         Text("Add to the Task").tag("steer"); Text("Send After the Task").tag("followUp")

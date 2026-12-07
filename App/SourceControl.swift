@@ -171,7 +171,7 @@ struct SourceControlView: View {
                     Task { await run(String(localized:"Discarding changes"),command) }
                 }
             } message: { change in Text(change.untracked ? "“\(change.name)” isn’t in Git yet, so it will be deleted." : "“\(change.name)” goes back to its last committed version. This can’t be undone.") }
-            .sensoryFeedback(.success,trigger:done)
+            .haptic(.success,trigger:done)
     }
 
     @ViewBuilder private var content: some View {

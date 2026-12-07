@@ -66,7 +66,7 @@ struct PocketServerView: View {
                 .presentationDetents([.medium])
             }
         }
-        .sensoryFeedback(.success,trigger:copied)
+        .haptic(.success,trigger:copied)
     }
 
     private func webSection(link:String,web:String) -> some View {

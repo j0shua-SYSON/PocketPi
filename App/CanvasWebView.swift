@@ -488,7 +488,7 @@ struct CanvasWebView: UIViewRepresentable {
         }
         private func playHaptic(_ style:String) {
             // At most twenty a second, so a page can't buzz continuously.
-            guard Date().timeIntervalSince(lastHaptic) > 0.05 else { return }
+            guard Haptics.enabled, Date().timeIntervalSince(lastHaptic) > 0.05 else { return }
             lastHaptic = Date()
             switch style {
             case "success": UINotificationFeedbackGenerator().notificationOccurred(.success)

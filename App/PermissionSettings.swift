@@ -58,7 +58,7 @@ struct PermissionSettings: View {
         .alert("Couldn’t save permissions",isPresented:Binding(get:{ problem != nil },set:{ if !$0 { problem = nil } })) {
             Button("OK",role:.cancel) {}
         } message: { Text(verbatim:problem ?? "") }
-        .sensoryFeedback(.selection,trigger:controls)
+        .haptic(.selection,trigger:controls)
     }
 
     private func symbol(_ level:AgentControls.Level) -> String {

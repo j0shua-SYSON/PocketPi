@@ -241,7 +241,7 @@ struct CodeEditor: View {
         if let error = failure ?? coordination.map({ $0 as Error }) { problem = error.localizedDescription; return }
         saved = text
         diskDate = (try? url.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        if Haptics.enabled { UINotificationFeedbackGenerator().notificationOccurred(.success) }
     }
 }
 

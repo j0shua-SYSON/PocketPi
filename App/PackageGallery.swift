@@ -224,8 +224,8 @@ private struct PackageDetails: View {
             }
         }
         .sheet(item:$website) { SafariPage(url:$0.url).ignoresSafeArea() }
-        .sensoryFeedback(.success,trigger:installedSource) { old,new in change != nil && old != new }
-        .sensoryFeedback(.error,trigger:book.packageError) { _,new in new != nil }
+        .haptic(.success,trigger:installedSource) { old,new in change != nil && old != new }
+        .haptic(.error,trigger:book.packageError) { _,new in new != nil }
         .listStyle(.insetGrouped)
         .frame(maxWidth:760).frame(maxWidth:.infinity)
         .background(Color(uiColor:.systemGroupedBackground))

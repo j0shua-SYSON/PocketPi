@@ -261,7 +261,7 @@ final class PocketTerminalDisplay:TerminalView, TerminalViewDelegate {
     }
     func bell(source:TerminalView) {
         guard window != nil else { return }
-        if CHHapticEngine.capabilitiesForHardware().supportsHaptics { feedback.impactOccurred(); feedback.prepare() }
+        if Haptics.enabled, CHHapticEngine.capabilitiesForHardware().supportsHaptics { feedback.impactOccurred(); feedback.prepare() }
         else {
             bellLabel.text = "  Bell  "; bellLabel.font = .preferredFont(forTextStyle:.caption1)
             bellLabel.backgroundColor = .secondarySystemBackground; bellLabel.textColor = .label
@@ -392,8 +392,8 @@ final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
             display.metaModifier = false; updateAlt()
         }
         switch name {
-        case "Ctrl": display.controlModifier.toggle(); feedback.selectionChanged(); updateControl()
-        case "Alt": display.metaModifier.toggle(); feedback.selectionChanged(); updateAlt()
+        case "Ctrl": display.controlModifier.toggle(); if Haptics.enabled { feedback.selectionChanged() }; updateControl()
+        case "Alt": display.metaModifier.toggle(); if Haptics.enabled { feedback.selectionChanged() }; updateAlt()
         case "Home","End","PgUp","PgDn":
             let sequence = ["Home":"\u{1b}[H","End":"\u{1b}[F","PgUp":"\u{1b}[5~","PgDn":"\u{1b}[6~"]
             if let bytes = sequence[name]?.utf8 { display.send(data:Array(bytes)[...]) }

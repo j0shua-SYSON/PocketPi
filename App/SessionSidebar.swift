@@ -9,6 +9,8 @@ struct SessionSidebar: View {
     let showsDestinations:Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = ""
+    /// Chats whose messages contain the search, with an excerpt.
+    @State private var contentMatches: [String:String] = [:]
     @State private var searching = false
     @State private var removing:SavedSession?
     @State private var renameTarget:SavedSession?
@@ -72,7 +74,21 @@ struct SessionSidebar: View {
         if row.id == book.sessionPath || book.canStartSession && row.cwd == cwd { open(row) } else { reading = row }
     }
     private var matches: [SavedSession] {
-        search.isEmpty ? book.sessions : book.sessions.filter { $0.name.localizedStandardContains(search) }
+        search.isEmpty ? book.sessions : book.sessions.filter { $0.name.localizedStandardContains(search) || contentMatches[$0.id] != nil }
+    }
+    /// Looks inside the chats a moment after typing stops.
+    private func searchContents() async {
+        let query = search.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard query.count >= 2 else { contentMatches = [:]; return }
+        try? await Task.sleep(for:.milliseconds(300))
+        guard !Task.isCancelled else { return }
+        var files:[(id:String,url:URL)] = []
+        for session in book.sessions {
+            if let url = book.sessionFile(session.id) { files.append((id:session.id,url:url)) }
+        }
+        let work = Task.detached(priority:.userInitiated) { ChatSearch.find(query,in:files) }
+        let found = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        if !Task.isCancelled { contentMatches = found }
     }
     private var folderName:String { book.folders.first { $0.id == book.currentFolder }?.name ?? "PocketPi" }
     private func folderName(for cwd:String) -> String {
@@ -195,11 +211,13 @@ struct SessionSidebar: View {
                     .background(Color(uiColor:.systemBackground))
                     .safeAreaInset(edge:.top,spacing:0) { drawerHeader }
                     .safeAreaInset(edge:.bottom,spacing:0) { drawerButtons }
-                    .sensoryFeedback(.selection,trigger:taps)
-                    .sensoryFeedback(.impact(weight:.medium,intensity:0.8),trigger:book.pinnedSessions)
+                    .haptic(.selection,trigger:taps)
+                    .haptic(.impact(weight:.medium,intensity:0.8),trigger:book.pinnedSessions)
+                    .task(id:search) { await searchContents() }
             } else {
                 list
                     .searchable(text:$search,isPresented:$searching,prompt:"Search Chats")
+                    .task(id:search) { await searchContents() }
                     // Like Mail's mailbox scope: search this folder or every folder.
                     .searchScopes($book.browseAllFolders,activation:.onSearchPresentation) {
                         Text(folderName).tag(false)
@@ -367,6 +385,9 @@ struct SessionSidebar: View {
                 Text(session.name).font(.body).foregroundStyle(Color.primary).adaptiveLines(2)
                 Text(verbatim:book.browseAllFolders ? rowDate(session.date) + " · " + folderName(for:session.cwd) : rowDate(session.date))
                     .font(.footnote).foregroundStyle(Color.secondary).lineLimit(1)
+                if !search.isEmpty, !session.name.localizedStandardContains(search), let excerpt = contentMatches[session.id] {
+                    Text(verbatim:excerpt).font(.caption).foregroundStyle(Color.secondary).lineLimit(2)
+                }
             }.multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
             if selected && book.busy { ProgressView().controlSize(.small).accessibilityLabel("Pi is working") }
             if pinned { Image(systemName:"pin.fill").font(.caption).foregroundStyle(Color.secondary).accessibilityHidden(true) }

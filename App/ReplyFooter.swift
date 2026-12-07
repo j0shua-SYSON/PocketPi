@@ -103,7 +103,7 @@ struct CopyAction:View {
                 .contentShape(Rectangle())
         }.buttonStyle(PocketPress()).accessibilityLabel(title)
          .accessibilityValue(copied ? String(localized:"Copied") : "")
-         .sensoryFeedback(.success,trigger:copied) { _,new in new }
+         .haptic(.success,trigger:copied) { _,new in new }
          .task(id:copied) {
              guard copied else { return }
              do { try await Task.sleep(for:.seconds(2)); withAnimation(.snappy(duration:0.2)) { copied = false } } catch {}

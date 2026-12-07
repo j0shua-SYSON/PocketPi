@@ -986,8 +986,8 @@ private struct ConversationView: View {
         .background(Color(uiColor:.systemBackground))
         .safeAreaInset(edge:.top,spacing:0) { chatNotices }
         // Failures are felt as well as seen: a crash, or a message that couldn't be sent.
-        .sensoryFeedback(.error,trigger:book.runtimeFailure != nil) { _,failed in failed }
-        .sensoryFeedback(.error,trigger:book.pending.filter { $0.error != nil }.count) { old,new in new > old }
+        .haptic(.error,trigger:book.runtimeFailure != nil) { _,failed in failed }
+        .haptic(.error,trigger:book.pending.filter { $0.error != nil }.count) { old,new in new > old }
     }
     private var conversation:some View {
         chatCanvas
@@ -1491,13 +1491,13 @@ private struct ConversationView: View {
         }
         .onChange(of:dictation.problem) { _,problem in if let problem { attachmentIssue[book.composerID] = problem } }
         .onChange(of:book.composerID) { if dictation.isActive { dictation.stop() } }
-        .sensoryFeedback(.impact(weight:.light),trigger:dictation.isActive)
+        .haptic(.impact(weight:.light),trigger:dictation.isActive)
         // A message leaving, a new chat, a model change and Pi finishing each have their own feel.
-        .sensoryFeedback(.impact(weight:.light,intensity:0.8),trigger:sentMessages)
-        .sensoryFeedback(.impact(weight:.medium,intensity:0.6),trigger:newChats)
-        .sensoryFeedback(.selection,trigger:book.model?.id) { old,new in old != nil && new != nil }
-        .sensoryFeedback(.impact(flexibility:.soft,intensity:0.7),trigger:book.busy) { old,new in old && !new && book.runtimeFailure == nil }
-        .sensoryFeedback(.impact, trigger: book.stopping) { _,new in new }
+        .haptic(.impact(weight:.light,intensity:0.8),trigger:sentMessages)
+        .haptic(.impact(weight:.medium,intensity:0.6),trigger:newChats)
+        .haptic(.selection,trigger:book.model?.id) { old,new in old != nil && new != nil }
+        .haptic(.impact(flexibility:.soft,intensity:0.7),trigger:book.busy) { old,new in old && !new && book.runtimeFailure == nil }
+        .haptic(.impact, trigger: book.stopping) { _,new in new }
         .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.bottom,8)
         .animation(.pocketLayout(reduceMotion),value:attachments.count)
         .animation(.pocketLayout(reduceMotion),value:book.busy)

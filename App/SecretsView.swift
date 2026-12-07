@@ -67,7 +67,7 @@ struct SecretsView: View {
         .alert("Couldn’t save the secret",isPresented:Binding(get:{ problem != nil },set:{ if !$0 { problem = nil } })) {
             Button("OK",role:.cancel) {}
         } message: { Text(verbatim:problem ?? "") }
-        .sensoryFeedback(.success,trigger:copied)
+        .haptic(.success,trigger:copied)
     }
 
     private func row(_ name:String,value:String,everyProject:Bool) -> some View {

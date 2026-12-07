@@ -71,7 +71,7 @@ struct SideDrawer<Drawer: View, Content: View>: View {
         }
         // Tab and navigation containers inside lay out their own bars, safe areas and keyboard.
         .ignoresSafeArea()
-        .sensoryFeedback(.impact(weight:.light,intensity:0.6),trigger:isOpen)
+        .haptic(.impact(weight:.light,intensity:0.6),trigger:isOpen)
     }
 
     /// About 85% of a phone's width, capped so the strip of content stays generous on larger screens.

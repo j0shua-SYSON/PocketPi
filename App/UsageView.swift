@@ -231,7 +231,7 @@ struct UsageView: View {
             .frame(height:180)
         }
         .padding(.vertical,4)
-        .sensoryFeedback(.selection,trigger:focus?.id)
+        .haptic(.selection,trigger:focus?.id)
     }
 
     @ViewBuilder private func ranked(_ title:String,_ rows:[Ranking]) -> some View {
