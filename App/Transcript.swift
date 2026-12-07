@@ -236,6 +236,8 @@ struct TranscriptLine: View {
     var onSelection:() -> Void = {}
     var continueReply:(() -> Void)?
     var branch:(() -> Void)?
+    /// Undo Pi's file changes since this message and continue from it in a new branch.
+    var rewind:(() -> Void)? = nil
     var regenerate:(() -> Void)?
     var openFile:((String) -> Void)?
     var memory:DisclosureMemory?
@@ -253,6 +255,7 @@ struct TranscriptLine: View {
                     Button("Copy",systemImage:"doc.on.doc") { UIPasteboard.general.string = line.text }
                     Button("Select Text",systemImage:"selection.pin.in.out") { selectingText = true }
                     if let branch { Button("Edit in New Branch",systemImage:"arrow.triangle.branch") { branch() } }
+                    if let rewind { Button("Rewind to Here…",systemImage:"clock.arrow.circlepath") { rewind() } }
                 }
             }
             .sheet(isPresented:$selectingText) { SelectionSheet(text:line.reply?.text ?? line.text) }

@@ -163,6 +163,8 @@ private struct ConversationView: View {
     @State private var writing = false
     @State private var focusNextComposer = false
     @State private var showPalette = false
+    @State private var rewindTarget: Line?
+    @State private var rewindFiles: Int?
     private enum ToolSheet: String, Identifiable { case sourceControl, secrets, usage; var id: String { rawValue } }
     @State private var toolSheet: ToolSheet?
     // Haptic triggers: each change plays its feedback once.
@@ -399,6 +401,12 @@ private struct ConversationView: View {
             if row.cwd == cwd && book.canStartSession { book.openSession(row) } else { externalReader = row }
         }
     }
+    private func requestRewind(_ line:Line) {
+        Task {
+            rewindFiles = await book.rewindCount(for:line)
+            rewindTarget = line
+        }
+    }
     private func rememberFocus() { focusAfterPicker = writing ? book.composerID : nil }
     private func restoreFocus() {
         if focusAfterPicker == book.composerID && destination == .chat { writing = true }
@@ -414,6 +422,16 @@ private struct ConversationView: View {
             TextField("Chat title",text:$proposedTitle)
             Button("Save") { if let row = book.sessions.first(where:{ $0.id == book.sessionPath }) { book.renameSession(row,to:proposedTitle) } }.keyboardShortcut(.defaultAction)
             Button("Cancel",role:.cancel) {}
+        }
+        .confirmationDialog("Rewind to before this message?",isPresented:Binding(get:{ rewindTarget != nil },set:{ if !$0 { rewindTarget = nil } }),
+                            titleVisibility:.visible,presenting:rewindTarget) { line in
+            Button("Rewind",role:.destructive) { Task { await book.rewind(to:line) } }
+        } message: { _ in
+            if let files = rewindFiles, files > 0 {
+                Text("Pi’s \(files) file changes since this message are undone, and the chat continues from here in a new branch with your message ready to edit. This chat is kept.")
+            } else {
+                Text("Pi hasn’t changed any files since this message. The chat continues from here in a new branch with your message ready to edit. This chat is kept.")
+            }
         }
         .confirmationDialog("Delete this chat?",isPresented:$deleteChat,titleVisibility:.visible) {
             Button("Delete",role:.destructive) { if let row = book.sessions.first(where:{ $0.id == book.sessionPath }) { book.removeSession(row) } }
@@ -981,6 +999,7 @@ private struct ConversationView: View {
             TranscriptLine(line:line,working:index == active,expanded:activityExpansion(line.id),onSelection:{ followsTail = false },
                            continueReply:index == lines.count - 1 && !book.busy ? { book.submit("Continue") } : nil,
                            branch:line.kind == .user && book.canStartSession && line.entryID != nil ? { book.branch(from:line) } : nil,
+                           rewind:line.kind == .user && book.canStartSession && line.entryID != nil ? { requestRewind(line) } : nil,
                            regenerate:regeneration(for:index),openFile:{ path in
                                let cwd = book.folders.first { $0.id == book.currentFolder }?.point ?? "/workspace"
                                if let url = WorkspacePath.url(path,folders:book.folders,cwd:cwd) { previewFile = url }
