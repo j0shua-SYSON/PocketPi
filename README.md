@@ -17,6 +17,7 @@ If **Open** stalls in Files, copy the folder in the Files app. In PocketPi, open
 
 | To… | Open… |
 | --- | --- |
+| Switch chats | On iPhone, tap the menu button at the top left of the chat, or swipe from the left edge, to slide out your chats. Pinned chats stay at the top; the folder name at the top switches working folders. On iPad, chats are in the sidebar. **⌘K** (or **Go To…** in the chat menu) searches chats, folders, models, commands and actions. |
 | Work on an existing directory | **Folders → +**. Open a PocketPi workspace folder and tap **Use This Folder**, or choose **Browse Files App…** for another location. Pi works directly in the selected folder. |
 | Change models | Tap the model beside the message field, then choose a provider. Recent choices and provider defaults appear first, followed by featured releases. **More Models** opens the rest of Pi’s catalog. Your choice is remembered across launches. |
 | Attach a photo or file | Tap **+** in the composer. **Attach File** lists your working folder and offers **Browse Files App…** for other locations. **Sketch** lets you draw with Apple Pencil or a finger, and **Attach and Build in Canvas** asks Pi to turn the drawing into a page. Choose a model that supports photos. |

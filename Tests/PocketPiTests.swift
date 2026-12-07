@@ -493,7 +493,8 @@ final class PocketPiTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:newChat)],timeout:30),.completed,app.debugDescription)
         newChat.tap()
         XCTAssertTrue(app.staticTexts["What would you like to build?"].waitForExistence(timeout:25))
-        if UIDevice.current.userInterfaceIdiom != .pad { app.navigationBars.buttons.element(boundBy:0).tap() }
+        // iPhone keeps the chat list in a drawer opened from the chat's top-left button.
+        if UIDevice.current.userInterfaceIdiom != .pad { app.buttons["open-chats"].firstMatch.tap() }
         let savedChat = app.buttons["Model identity"].firstMatch
         XCTAssertTrue(savedChat.waitForExistence(timeout:15),app.debugDescription)
         capture(app,"Chat picker")

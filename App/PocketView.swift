@@ -162,6 +162,9 @@ private struct ConversationView: View {
     @State private var writing = false
     @State private var focusNextComposer = false
     @State private var showPalette = false
+    // Haptic triggers: each change plays its feedback once.
+    @State private var sentMessages = 0
+    @State private var newChats = 0
     /// What the palette chose, run once it has closed so the action can present its own sheet.
     @State private var paletteAction:(() -> Void)?
     @State private var dictation = Dictation()
@@ -214,6 +217,7 @@ private struct ConversationView: View {
         message.text = composerFocus.committedText(fallback: draft)
         let snapshot = message
         func finish() {
+            sentMessages += 1
             followsTail = true
             attachmentIssue[origin] = nil
             for item in snapshot.attachments { item.keepSentFile() }
@@ -624,12 +628,27 @@ private struct ConversationView: View {
                      .toolbar { if destination == .chat { chatActions } }
                 }.navigationSplitViewStyle(.balanced)
             } else {
+                // iPhone: the chat is the main screen and the chat list is a drawer that pushes everything aside.
+                SideDrawer(isOpen:Binding(get:{ !compactChatOpen },set:{ compactChatOpen = !$0 }),edgeSwipe:destination == .chat) {
+                    sidebar
+                } content: {
+                    phoneTabs
+                }
+            }
+        }
+    }
+    private var phoneTabs: some View {
                 TabView(selection:$destination) {
                     NavigationStack {
-                        sidebar.navigationDestination(isPresented:$compactChatOpen) {
-                            conversation.navigationTitle(chatTitle).navigationBarTitleDisplayMode(.inline)
-                                .toolbar { chatActions }
-                        }
+                        conversation.navigationTitle(chatTitle).navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement:.topBarLeading) {
+                                    Button("Chats",systemImage:"line.3.horizontal") { writing = false; compactChatOpen = false }
+                                        .accessibilityHint("Shows your chats")
+                                        .accessibilityIdentifier("open-chats")
+                                }
+                                chatActions
+                            }
                     }
                         .tabItem { Label("Chat",systemImage:Destination.chat.symbol) }.tag(Destination.chat).badge(unreadReply ? 1 : 0)
                     NavigationStack { browserScreen }
@@ -641,8 +660,9 @@ private struct ConversationView: View {
                     NavigationStack { canvas }
                         .tabItem { Label("Canvas",systemImage:Destination.canvas.symbol) }.tag(Destination.canvas)
                 }
-            }
-        }
+                // Leaving the chat (a tab, Manage Folders) closes the drawer; opening it puts the keyboard away.
+                .onChange(of:destination) { if destination != .chat && !compactChatOpen { compactChatOpen = true } }
+                .onChange(of:compactChatOpen) { if !compactChatOpen { writing = false } }
     }
     private func askFromCanvas(_ request:String) {
         // A starter from the empty canvas lands in the composer, ready to send or edit.
@@ -1032,6 +1052,7 @@ private struct ConversationView: View {
         return { book.branch(from:last,regenerate:true) }
     }
     private func newChat() {
+        newChats += 1
         // An empty chat is already new: just show it, even while Pi is still starting.
         if !book.currentChatIsEmpty {
             guard book.canStartSession else { return }
@@ -1399,6 +1420,11 @@ private struct ConversationView: View {
         .onChange(of:dictation.problem) { _,problem in if let problem { attachmentIssue[book.composerID] = problem } }
         .onChange(of:book.composerID) { if dictation.isActive { dictation.stop() } }
         .sensoryFeedback(.impact(weight:.light),trigger:dictation.isActive)
+        // A message leaving, a new chat, a model change and Pi finishing each have their own feel.
+        .sensoryFeedback(.impact(weight:.light,intensity:0.8),trigger:sentMessages)
+        .sensoryFeedback(.impact(weight:.medium,intensity:0.6),trigger:newChats)
+        .sensoryFeedback(.selection,trigger:book.model?.id) { old,new in old != nil && new != nil }
+        .sensoryFeedback(.impact(flexibility:.soft,intensity:0.7),trigger:book.busy) { old,new in old && !new && book.runtimeFailure == nil }
         .sensoryFeedback(.impact, trigger: book.stopping) { _,new in new }
         .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.bottom,8)
         .animation(.pocketLayout(reduceMotion),value:attachments.count)
