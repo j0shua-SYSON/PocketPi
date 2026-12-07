@@ -39,33 +39,54 @@ private struct WorkspacePickerPresentation:ViewModifier {
     let onDismiss:() -> Void
     let picked:(PickedDocument) -> Void
     @State private var browseAfterDismiss = false
+    @State private var copyAfterDismiss = false
     @State private var request:UUID?
+    @State private var copying = false
+    @State private var importError:String?
     @StateObject private var selection = FilesSelection()
 
     func body(content:Content) -> some View {
         content.background {
-            FilesPresenter(selection:selection,request:request,kind:kind,root:root) { document in
+            FilesPresenter(selection:selection,request:request,copy:copying,kind:kind,root:root) { documents in
                 request = nil
-                if let document { document.forEach(picked); onDismiss() } else { showWorkspace = true }
+                guard let documents else { showWorkspace = true; return }
+                do {
+                    // A folder Files copied in becomes a folder in PocketPi Files, then it's used like any other.
+                    var results = documents
+                    if copying && kind.selectsFolder { results = try documents.map { try FilesImport.installFolder($0,in:root) } }
+                    results.forEach(picked)
+                    onDismiss()
+                } catch {
+                    importError = error.localizedDescription
+                    showWorkspace = true
+                }
             }.frame(width:0,height:0)
         }
         .sheet(isPresented:$showWorkspace,onDismiss:{
-            if browseAfterDismiss {
-                browseAfterDismiss = false
+            if browseAfterDismiss || copyAfterDismiss {
+                copying = copyAfterDismiss
+                browseAfterDismiss = false; copyAfterDismiss = false
                 request = UUID()
             } else { onDismiss() }
         }) {
             WorkspacePicker(kind:kind,root:root,openFiles:{
                 browseAfterDismiss = true
                 showWorkspace = false
-            },picked:picked)
+            },copyFiles:kind == .folder ? {
+                copyAfterDismiss = true
+                showWorkspace = false
+            } : nil,picked:picked)
         }
+        .alert("Couldn’t import from Files",isPresented:Binding(get:{ importError != nil },set:{ if !$0 { importError = nil } })) {
+            Button("OK",role:.cancel) {}
+        } message: { Text(verbatim:importError ?? "") }
     }
 }
 
 private struct FilesPresenter:UIViewControllerRepresentable {
     let selection:FilesSelection
     let request:UUID?
+    let copy:Bool
     let kind:WorkspaceSelectionKind
     let root:URL
     let finished:([PickedDocument]?) -> Void
@@ -93,7 +114,7 @@ private struct FilesPresenter:UIViewControllerRepresentable {
                 }
                 ancestor = controller.parent
             }
-            owner.selection.present(id,from:self,kind:owner.kind,root:owner.root,finished:owner.finished)
+            owner.selection.present(id,from:self,kind:owner.kind,copy:owner.copy,finished:owner.finished)
         }
         private func retryWhenAvailable() {
             guard !retryPending else { return }
@@ -114,18 +135,20 @@ private struct FilesPresenter:UIViewControllerRepresentable {
 
     func canPresent(_ id:UUID) -> Bool { id != lastRequest && active == nil }
 
-    func present(_ id:UUID,from host:UIViewController,kind:WorkspaceSelectionKind,root:URL,finished:@escaping ([PickedDocument]?) -> Void) {
+    func present(_ id:UUID,from host:UIViewController,kind:WorkspaceSelectionKind,copy:Bool,finished:@escaping ([PickedDocument]?) -> Void) {
         guard canPresent(id) else { return }
         // UIKit can defer attaching its presentingViewController until after present() returns.
         lastRequest = id
-        inPlace = true
+        // Only a folder Pi works in has to be opened in place. Files are copied in: opening in place needs Files to
+        // grant this app lasting access, which re-signed builds (enterprise, ad hoc, sideloaded) can be refused,
+        // leaving Open and taps in the picker doing nothing.
+        inPlace = kind.selectsFolder && !copy
         let picker = UIDocumentPickerViewController(forOpeningContentTypes:[kind.type],asCopy:!inPlace)
         self.finished = finished
         active = picker
         picker.delegate = self
         picker.allowsMultipleSelection = kind == .attachment
         picker.shouldShowFileExtensions = true
-        picker.directoryURL = root
         picker.presentationController?.delegate = self
         host.present(picker,animated:true)
     }
@@ -152,6 +175,7 @@ private struct WorkspacePicker: View {
     let kind: WorkspaceSelectionKind
     let root: URL
     let openFiles:() -> Void
+    let copyFiles:(() -> Void)?
     let picked: (PickedDocument) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var path: [URL] = []
@@ -176,7 +200,7 @@ private struct WorkspacePicker: View {
     }
 
     private func directory(_ url: URL) -> some View {
-        WorkspaceDirectory(kind: kind, url: url, root: root, copying:copying,openFiles:openFiles,paste:paste,selectedFiles: selectingFiles ? Set(selectedFiles) : nil,select: { url in
+        WorkspaceDirectory(kind: kind, url: url, root: root, copying:copying,openFiles:openFiles,copyFiles:copyFiles,paste:paste,selectedFiles: selectingFiles ? Set(selectedFiles) : nil,select: { url in
             if selectingFiles {
                 if selectedFiles.contains(url) { selectedFiles.removeAll { $0 == url } } else { selectedFiles.append(url) }
             } else { finish(PickedDocument(url)) }
@@ -266,6 +290,8 @@ struct WorkspaceDirectory: View {
     let root: URL
     let copying:Bool
     let openFiles: () -> Void
+    /// Folders only: Files copies the folder in, for when it won't open one in place.
+    var copyFiles: (() -> Void)? = nil
     let paste:([NSItemProvider]) -> Void
     var selectedFiles: Set<URL>?
     let select: (URL) -> Void
@@ -349,6 +375,11 @@ struct WorkspaceDirectory: View {
             Button(action:openFiles) {
                 sourceLabel(String(localized:"Browse Files App…"),detail:String(localized:"iCloud Drive, On My iPhone and other locations"),symbol:"folder")
             }.buttonStyle(.plain).accessibilityIdentifier("browse-in-files")
+            if let copyFiles {
+                Button(action:copyFiles) {
+                    sourceLabel(String(localized:"Copy a Folder from Files…"),detail:String(localized:"If Open does nothing in Files, bring in a copy instead. Pi works on the copy in PocketPi Files."),symbol:"folder.badge.plus")
+                }.buttonStyle(.plain).accessibilityIdentifier("copy-from-files")
+            }
             if copying { DelayedProgress("Copying from Files…",inline:true).frame(minHeight:44) }
             else {
                 HStack(spacing:PocketSpacing.small) {

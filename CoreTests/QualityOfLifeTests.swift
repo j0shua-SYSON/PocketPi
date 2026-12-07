@@ -119,6 +119,35 @@ final class QualityOfLifeTests: XCTestCase {
         XCTAssertTrue(ChatSearch.find("x",in:[(id:"a",url:chat)]).isEmpty)
     }
 
+    func testSigningCheckFlagsWildcardAndMismatchedAppIDs() {
+        XCTAssertTrue(SigningCheck.allows("ABCDE12345.*","ABCDE12345.com.example.app"))
+        XCTAssertTrue(SigningCheck.allows("ABCDE12345.com.example.*","ABCDE12345.com.example.app"))
+        XCTAssertTrue(SigningCheck.allows("ABCDE12345.com.example.app","ABCDE12345.com.example.app"))
+        XCTAssertFalse(SigningCheck.allows("ABCDE12345.*","ZZZZZ99999.com.example.app"))
+        XCTAssertFalse(SigningCheck.allows("ABCDE12345.*","ABCDE12345.*"))
+
+        var good = SigningReport()
+        good.bundleID = "com.example.app"
+        good.readSignature = true
+        good.signedAppID = "ABCDE12345.com.example.app"
+        good.signedGroups = [ShareInbox.group]
+        good.profileAppID = "ABCDE12345.*"
+        XCTAssertEqual(SigningCheck.problems(good), [])
+
+        var wildcard = good
+        wildcard.signedAppID = "ABCDE12345.*"
+        XCTAssertEqual(SigningCheck.problems(wildcard).count, 2)
+
+        var mismatched = good
+        mismatched.signedAppID = "ABCDE12345.com.other.app"
+        XCTAssertEqual(SigningCheck.problems(mismatched).count, 1)
+
+        var noGroup = good
+        noGroup.signedGroups = []
+        XCTAssertEqual(SigningCheck.problems(noGroup).count, 1)
+        XCTAssertTrue(good.summary.contains("No problems found."))
+    }
+
     func testAllowedCommandsSurviveDecoding() throws {
         let data = Data("{\"version\":2,\"commands\":\"ask\",\"allowedCommands\":[\"npm test\"]}".utf8)
         let controls = try JSONDecoder().decode(AgentControls.self,from:data)

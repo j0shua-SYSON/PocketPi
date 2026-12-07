@@ -127,6 +127,9 @@ struct PocketAbout:View {
             LabeledContent("PocketPi",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "")
             LabeledContent("Build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "")
             LabeledContent("Pi",value:"1.8.0")
+            Section {
+                NavigationLink { SigningCheckView() } label: { Label("Signing Check",systemImage:"checkmark.seal") }
+            } footer: { Text("Shows whether this build’s signature can work with Files, sharing and the Keychain.") }
             Section("Support") {
                 Link("User guide",destination:URL(string:"https://github.com/j0shua-SYSON/PocketPi#readme")!)
                 Link("Report an issue",destination:URL(string:"https://github.com/j0shua-SYSON/PocketPi/issues")!)

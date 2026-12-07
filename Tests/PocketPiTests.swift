@@ -767,7 +767,8 @@ final class PocketPiTests: XCTestCase {
             let composer = app.textViews["composer"].firstMatch
             let attached = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
                 let paths = (composer.value as? String ?? "").components(separatedBy:"\n")
-                return paths.filter { $0 == "/workspace/Attach fixture.txt" }.count == copies
+                // Files copies an external pick into Attachments, so match the file wherever it landed.
+                return paths.filter { $0.hasPrefix("/workspace/") && $0.hasSuffix("/Attach fixture.txt") }.count == copies
             },object:nil)
             XCTAssertEqual(XCTWaiter.wait(for:[attached],timeout:20),.completed, app.debugDescription)
         }

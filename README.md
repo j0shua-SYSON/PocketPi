@@ -8,12 +8,12 @@ PocketPi runs the Pi coding agent on iPhone and iPad. It saves files and chat hi
 2. Tap **Connect a Provider** in the empty chat (or the model button beside the message field), then **Add Provider**. Choose a service and sign in or enter its API key. Follow the provider’s instructions in the system sign-in window. For Ollama, LM Studio or a compatible endpoint, enter the server address and model IDs.
 3. Pick a model and ask Pi to work. Try “Create a hello.txt file in this folder.” Find the result in **Files → On My iPhone/iPad → PocketPi**.
 
-If Files stops working after re-signing, run `python3 Scripts/check_signing.py PocketPi-signed.ipa` on macOS or `py Scripts/check_signing.py PocketPi-signed.ipa` on Windows to check the app and extension identities against their embedded profiles offline. The main app and share extension need the same App Group, `group.com.j0shua.PocketPi`, for sharing into a draft.
+If Files stops working after re-signing, open **Settings → About PocketPi → Signing Check** on the device to see whether the signed App ID and App Group still match the app, or run `python3 Scripts/check_signing.py PocketPi-signed.ipa` on macOS or `py Scripts/check_signing.py PocketPi-signed.ipa` on Windows to check the app and extension identities against their embedded profiles offline. The main app and share extension need the same App Group, `group.com.j0shua.PocketPi`, for sharing into a draft.
 macOS also inspects the executable’s signed App ID, and Windows can do the same with `--ldid path/to/ldid.exe` if you already have a local copy. [Apple’s App ID troubleshooting guide](https://developer.apple.com/library/archive/qa/qa1879/_index.html)
 
 ## Everyday use
 
-If **Open** stalls in Files, copy the folder in the Files app. In PocketPi, open **Folders**, tap **+**, then **Paste a Copied Folder** under Other Locations. Pi edits that separate copy. **Browse Files App…** mounts the original folder for shared edits.
+If **Open** does nothing in Files when adding a folder, choose **Copy a Folder from Files…** instead (or copy the folder in the Files app and choose **Paste a Copied Folder**). Pi edits that separate copy in PocketPi Files. **Browse Files App…** mounts the original folder for shared edits. Attached files are always copied in.
 
 | To… | Open… |
 | --- | --- |
