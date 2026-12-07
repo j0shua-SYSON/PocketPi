@@ -693,17 +693,7 @@ struct CanvasWebView: UIViewRepresentable {
                 else { done(.failure(error ?? PocketError(String(localized:"Couldn’t capture the canvas.")))) }
             }
         }
-        // Snapshots come at screen scale (3× on most iPhones). Model providers limit image size, so keep the
-        // long side at 2000 pixels and at most 2× the page's points.
-        let factor = min(2,2000 / max(1,max(image.size.width,image.size.height)))
-        let size = CGSize(width:(image.size.width * factor).rounded(),height:(image.size.height * factor).rounded())
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1; format.opaque = true
-        let scaled = UIGraphicsImageRenderer(size:size,format:format).image { context in
-            (dark ? UIColor.black : UIColor.white).setFill()
-            context.fill(CGRect(origin:.zero,size:size))
-            image.draw(in:CGRect(origin:.zero,size:size))
-        }
+        let scaled = image.fittedForModels(background:dark ? .black : .white)
         guard let jpeg = scaled.jpegData(compressionQuality:0.72) else { throw PocketError(String(localized:"Couldn’t capture the canvas.")) }
         let result:[String:Any] = [
             "title":info["title"] as? String ?? "", "width":Int(width), "height":pageHeight, "appearance":dark ? "dark" : "light",

@@ -305,7 +305,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                     if let image { done(.success(image)) } else { done(.failure(error ?? PocketError(String(localized:"Couldn’t capture this page.")))) }
                 }
             }
-            guard let bytes = picture.jpegData(compressionQuality:0.72) else { throw PocketError(String(localized:"The page could not be captured.")) }
+            guard let bytes = picture.fittedForModels().jpegData(compressionQuality:0.72) else { throw PocketError(String(localized:"The page could not be captured.")) }
             return ["image":bytes.base64EncodedString()]
         case "snapshot","click","fill":
             guard let scheme = web.url?.scheme, ["https","http"].contains(scheme), script != nil else { throw PocketError(String(localized:"Open a webpage first.")) }
@@ -474,6 +474,22 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     func resolve(_ result:Result<Value,Error>) {
         guard let completion else { return }
         self.completion = nil; timer?.cancel(); timer = nil; completion.resume(with:result)
+    }
+}
+
+extension UIImage {
+    /// Snapshots come at screen scale (3× on most iPhones), and model providers limit image size.
+    /// Redraws at most 2000 pixels on the long side and at most 2× the image's points, on an opaque background.
+    func fittedForModels(background:UIColor = .white) -> UIImage {
+        let factor = min(2,2000 / max(1,max(size.width,size.height)))
+        let target = CGSize(width:max(1,(size.width * factor).rounded()),height:max(1,(size.height * factor).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1; format.opaque = true
+        return UIGraphicsImageRenderer(size:target,format:format).image { context in
+            background.setFill()
+            context.fill(CGRect(origin:.zero,size:target))
+            draw(in:CGRect(origin:.zero,size:target))
+        }
     }
 }
 
