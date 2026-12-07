@@ -1143,6 +1143,10 @@ private struct ConversationView: View {
                     if let url = book.sessionFile(session.id) {
                         ShareLink(item:ChatExport(title:session.name,file:url),preview:SharePreview(session.name)) { Label("Export as Markdown…",systemImage:"doc.richtext") }
                         ShareLink(item:url) { Label("Export Session File…",systemImage:"square.and.arrow.up") }
+                        let folder = book.folders.first { $0.id == book.currentFolder }
+                        ShareLink(item:ContinueExport(title:session.name,session:url,project:folder?.resolvedURL,
+                                                      folderName:folder?.name ?? String(localized:"PocketPi Files"),cwd:folder?.point ?? "/workspace"),
+                                  preview:SharePreview(session.name)) { Label("Continue on a Computer…",systemImage:"laptopcomputer") }
                     }
                 }
                 Button("Chat Info",systemImage:"info.circle") { book.send("get_session_stats"); showChatInfo = true }.disabled(!book.ready)

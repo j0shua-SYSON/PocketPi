@@ -49,6 +49,7 @@ struct PiSettingsView: View {
                     }.accessibilityIdentifier("permissions")
                     NavigationLink { SecretsView(book:book) } label: { Label("Secrets",systemImage:"key.horizontal") }
                     NavigationLink { UsageView(book:book) } label: { Label("Usage",systemImage:"chart.bar") }.accessibilityIdentifier("usage")
+                    NavigationLink { PiSetupView(book:book) } label: { Label("Pi Setup on Other Computers",systemImage:"laptopcomputer") }
                     NavigationLink { BackgroundSettings(activity:book.background) } label: { Label("Background Activity",systemImage:"hourglass") }
                     NavigationLink { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty) } label: { Label("Web Search",systemImage:"globe") }
                 }

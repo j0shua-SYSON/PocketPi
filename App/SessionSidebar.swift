@@ -398,6 +398,10 @@ struct SessionSidebar: View {
             if let file = book.sessionFile(session.id) {
                 ShareLink(item:ChatExport(title:session.name,file:file),preview:SharePreview(session.name)) { Label("Export as Markdown…",systemImage:"doc.richtext") }
                 ShareLink(item:file) { Label("Export Session File…",systemImage:"square.and.arrow.up") }
+                let folder = book.folders.first { $0.point == session.cwd }
+                ShareLink(item:ContinueExport(title:session.name,session:file,project:folder?.resolvedURL,
+                                              folderName:folder?.name ?? String(localized:"PocketPi Files"),cwd:session.cwd),
+                          preview:SharePreview(session.name)) { Label("Continue on a Computer…",systemImage:"laptopcomputer") }
             }
             Divider()
             Button("Delete…",systemImage:"trash",role:.destructive) { removing = session }
