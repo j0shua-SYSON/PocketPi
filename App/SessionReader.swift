@@ -26,7 +26,7 @@ struct SessionReader:View {
                 else { DelayedProgress("Opening chat…") }
             }
             .navigationTitle(session.name).navigationBarTitleDisplayMode(.inline)
-            .toolbar { SheetClose { dismiss() } }
+            .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
             .safeAreaInset(edge:.bottom) {
                 VStack {
                     if let stopTask {

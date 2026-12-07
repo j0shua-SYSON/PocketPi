@@ -28,11 +28,15 @@ struct SessionSidebar: View {
             }
         }
     }
-    @State private var groups:[(DayGroup,[SavedSession])] = []
+    private struct SessionGroup:Identifiable {
+        let day:DayGroup
+        var rows:[SavedSession]
+        var id:DayGroup { day }
+    }
+    @State private var groups:[SessionGroup] = []
     @State private var pinned:[SavedSession] = []
-    @FocusState private var searchFocused: Bool
     private func regroup() {
-        var groups = [(DayGroup,[SavedSession])](), pinned = [SavedSession]()
+        var groups = [SessionGroup](), pinned = [SavedSession]()
         let calendar = Calendar.autoupdatingCurrent, today = calendar.startOfDay(for:Date())
         for row in book.sessions {
             if book.pinnedSessions.contains(row.id) { pinned.append(row); continue }
@@ -45,12 +49,13 @@ struct SessionSidebar: View {
             case 9...30: title = .lastMonth
             default: title = calendar.component(.year,from:row.date) == calendar.component(.year,from:today) ? .month(calendar.dateInterval(of:.month,for:row.date)?.start ?? row.date) : .year(calendar.component(.year,from:row.date))
             }
-            if groups.last?.0 == title { groups[groups.count-1].1.append(row) } else { groups.append((title,[row])) }
+            if groups.last?.day == title { groups[groups.count-1].rows.append(row) } else { groups.append(SessionGroup(day:title,rows:[row])) }
         }
-        self.groups = groups; self.pinned = pinned
+        withAnimation(.pocketLayout(reduceMotion)) { self.groups = groups; self.pinned = pinned }
     }
+    /// iPad sidebar selection. Rows carry tags, so taps and arrow keys both go through here.
     private var selection:Binding<String?> {
-        Binding(get:{ destination == .chat ? book.sessionPath ?? "section.Chat" : "section." + destination.rawValue },set:{ value in
+        Binding(get:{ destination == .chat ? book.openingSession?.id ?? book.sessionPath ?? "section.Chat" : "section." + destination.rawValue },set:{ value in
             if let value, value.hasPrefix("section."),let tab = Destination(rawValue:String(value.dropFirst(8))) { destination = tab }
             else if let row = book.sessions.first(where:{ $0.id == value }) { select(row) }
         })
@@ -62,20 +67,24 @@ struct SessionSidebar: View {
     private var matches: [SavedSession] {
         search.isEmpty ? book.sessions : book.sessions.filter { $0.name.localizedStandardContains(search) }
     }
+    private var folderName:String { book.folders.first { $0.id == book.currentFolder }?.name ?? "PocketPi" }
+    private func folderName(for cwd:String) -> String {
+        cwd == "/workspace" ? "PocketPi" : book.folders.first { $0.point == cwd }?.name ?? (cwd as NSString).lastPathComponent
+    }
 
     @ViewBuilder private var destinationSection:some View {
         if showsDestinations {
             Section {
                 ForEach(Destination.allCases,id:\.self) { item in
-                    Button { destination = item } label: {
-                        HStack {
-                            Label(String(localized:item.title),systemImage:item.symbol)
-                                .symbolRenderingMode(.monochrome).foregroundStyle(.primary)
-                            if item == .chat && book.busy { Spacer(); ProgressView().controlSize(.mini).accessibilityLabel("Pi is replying") }
+                    HStack {
+                        Label(String(localized:item.title),systemImage:item.symbol)
+                        if item == .chat && book.busy {
+                            Spacer()
+                            ProgressView().controlSize(.small).accessibilityLabel("Pi is working")
                         }
                     }
                     .tag("section." + item.rawValue)
-                    .accessibilityAddTraits(destination == item ? .isSelected : [])
+                    .accessibilityAddTraits(.isButton)
                 }
             }
         }
@@ -87,22 +96,33 @@ struct SessionSidebar: View {
             }
         }
         if !search.isEmpty {
-            Section("Search results") { ForEach(matches) { sessionRow($0) } }
+            if !matches.isEmpty { Section { ForEach(matches) { sessionRow($0) } } }
         } else {
-            ForEach(groups.indices,id:\.self) { index in
-                Section(String(localized:groups[index].0.title)) { ForEach(groups[index].1) { sessionRow($0) } }
+            ForEach(groups) { group in
+                Section(String(localized:group.day.title)) { ForEach(group.rows) { sessionRow($0) } }
+            }
+        }
+        if showsDestinations && matches.isEmpty && !book.listingSessions {
+            // The sidebar keeps its destinations, so its empty state stays a quiet row.
+            Section("Chats") {
+                Text(search.isEmpty ? "No chats in \(folderName) yet." : "No chats match “\(search)”.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .selectionDisabled()
             }
         }
     }
-    @ViewBuilder private var sessionStatus:some View {
-        if matches.isEmpty {
-            if book.listingSessions { ProgressView("Loading chats…") }
+    @ViewBuilder private var emptyList:some View {
+        if !showsDestinations && matches.isEmpty {
+            if book.listingSessions { ProgressView("Loading Chats…") }
             else if !search.isEmpty { ContentUnavailableView.search(text:search) }
-            else { ContentUnavailableView("No chats yet",systemImage:"bubble.left",description:Text("Start a chat or choose another folder.")) }
-        }
-        if (book.busy || !book.ready) && !showsDestinations {
-            Button(book.busy ? "Return to current task" : "Return to chat",systemImage:"bubble.left") {
-                open(SavedSession(id:book.sessionPath ?? "",name:"Current chat",date:Date()))
+            else {
+                ContentUnavailableView {
+                    Label("No Chats Yet",systemImage:"bubble.left.and.bubble.right")
+                } description: {
+                    Text(book.browseAllFolders ? "Chats you start appear here." : "Chats in \(folderName) appear here.")
+                } actions: {
+                    Button("New Chat",action:newChat).buttonStyle(.borderedProminent).disabled(!book.canOpenNewChat)
+                }
             }
         }
     }
@@ -111,50 +131,51 @@ struct SessionSidebar: View {
         return List(selection:selected) {
             destinationSection
             sessionSections
-            sessionStatus
         }.modifier(ChatListAppearance(sidebar:showsDestinations))
+        .overlay { emptyList }
         .onChange(of:book.sessions,initial:true) { _,_ in regroup() }
         .onChange(of:book.pinnedSessions) { _,_ in regroup() }
-        .searchable(text:$search,isPresented:$searching,prompt:"Search chats")
+        .searchable(text:$search,isPresented:$searching,prompt:"Search Chats")
+        // Like Mail's mailbox scope: search this folder or every folder.
+        .searchScopes($book.browseAllFolders,activation:.onSearchPresentation) {
+            Text(folderName).tag(false)
+            Text("All Folders").tag(true)
+        }
+        .onChange(of:searching) { if !searching && book.browseAllFolders { book.browseAllFolders = false } }
         .refreshable { book.refreshSessions() }
-        .animation(.pocketLayout(reduceMotion),value:book.sessions.map(\.id))
-        .animation(.pocketLayout(reduceMotion),value:book.pinnedSessions)
     }
     private var chatListActions:some View {
         sessionList
         .sheet(item:$reading) { item in SessionReader(session:item,file:book.sessionFile(item.id),stopTask:book.busy ? { book.stop() } : nil) }
-        .confirmationDialog("Delete chat?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),titleVisibility:.visible,presenting:removing) { item in
-            Button("Delete",role:.destructive) { book.removeSession(item) }
-        } message: { item in Text("“" + item.name + "” and its draft will be deleted from this device.") }
+        .confirmationDialog("Delete Chat?",isPresented:Binding(get:{removing != nil},set:{if !$0 { removing = nil }}),titleVisibility:.visible,presenting:removing) { item in
+            Button("Delete Chat",role:.destructive) { book.removeSession(item) }
+        } message: { item in Text("“\(item.name)” and its draft will be deleted from this device.") }
         .navigationTitle(Text(showsDestinations ? "PocketPi" : "Chats"))
-        .toolbarTitleDisplayMode(showsDestinations ? .inlineLarge : .large)
-        .navigationBarItems(trailing:folderFilter)
+        .toolbarTitleDisplayMode(showsDestinations ? .inline : .large)
+        .toolbar { listToolbar }
     }
 
-    private var folderFilter:some View {
-        Menu {
-            Picker("Chats",selection:$book.browseAllFolders) {
-                Text("Working folder").tag(false)
-                Text("All folders").tag(true)
-            }
-        } label: {
-            Label("Chat folders",systemImage:"line.3.horizontal.decrease")
+    private var settingsButton:some View {
+        Button("Settings",systemImage:"gearshape",action:settings)
+            .accessibilityIdentifier("settings-sidebar")
+    }
+    private var newChatButton:some View {
+        Button("New Chat",systemImage:"square.and.pencil",action:newChat)
+            .disabled(!book.canOpenNewChat)
+            .accessibilityIdentifier("new-chat-toolbar")
+    }
+    @ToolbarContentBuilder private var listToolbar:some ToolbarContent {
+        // iPad: New Chat lives in the detail toolbar, which is visible whether or not the sidebar is.
+        if showsDestinations { ToolbarItemGroup(placement:.bottomBar) { settingsButton; Spacer() } }
+        if !showsDestinations {
+            ToolbarItem(placement:.topBarLeading) { settingsButton }
+            ToolbarItem(placement:.topBarTrailing) { newChatButton }
         }
     }
 
     var body:some View {
-        chatListActions.safeAreaInset(edge:.bottom,alignment:.trailing) {
-            HStack {
-                Button("Settings",systemImage:"gearshape",action:settings).labelStyle(.iconOnly)
-                    .sidebarAction(circular:true).accessibilityIdentifier("settings-sidebar")
-                Spacer()
-                Button("New Chat",systemImage:"square.and.pencil",action:newChat)
-                .sidebarAction(circular:false).accessibilityIdentifier("new-chat-toolbar")
-                .disabled(!book.canStartSession)
-            }.padding(.horizontal,16).padding(.vertical,10).background(.bar)
-        }
-        .onChange(of:searching) { if searching { searchFocused = true } }
-        .alert("Rename Chat…",isPresented:$renaming) {
+        chatListActions
+        .alert("Rename Chat",isPresented:$renaming) {
             TextField("Chat title",text:$proposedName)
             Button("Cancel",role:.cancel) {}
             Button("Save") { if let renameTarget { book.renameSession(renameTarget,to:proposedName) } }.keyboardShortcut(.defaultAction)
@@ -162,41 +183,52 @@ struct SessionSidebar: View {
         }
     }
 
+    private func rowDate(_ date:Date) -> String {
+        Calendar.autoupdatingCurrent.isDateInToday(date) ? date.formatted(date:.omitted,time:.shortened) : date.formatted(.dateTime.month(.abbreviated).day())
+    }
+    private func rowLabel(_ session:SavedSession,selected:Bool,pinned:Bool) -> some View {
+        HStack(spacing:PocketSpacing.small) {
+            VStack(alignment:.leading,spacing:2) {
+                Text(session.name).font(.body).foregroundStyle(Color.primary).adaptiveLines(2)
+                Text(verbatim:book.browseAllFolders ? rowDate(session.date) + " · " + folderName(for:session.cwd) : rowDate(session.date))
+                    .font(.footnote).foregroundStyle(Color.secondary).lineLimit(1)
+            }.multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
+            if selected && book.busy { ProgressView().controlSize(.small).accessibilityLabel("Pi is working") }
+            if pinned { Image(systemName:"pin.fill").font(.caption).foregroundStyle(Color.secondary).accessibilityHidden(true) }
+            if !showsDestinations { Image(systemName:"chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color(uiColor:.tertiaryLabel)).accessibilityHidden(true) }
+        }.padding(.vertical,2).frame(minHeight:44).contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func rowContainer(_ session:SavedSession,selected:Bool,pinned:Bool) -> some View {
+        if showsDestinations {
+            rowLabel(session,selected:selected,pinned:pinned).accessibilityAddTraits(.isButton)
+        } else {
+            Button { select(session) } label: { rowLabel(session,selected:selected,pinned:pinned) }
+        }
+    }
+
     private func sessionRow(_ session:SavedSession) -> some View {
         let selected = destination == .chat && (book.openingSession?.id ?? book.sessionPath) == session.id
         let pinned = book.pinnedSessions.contains(session.id)
-        return Button {
-            select(session)
-            searchFocused = false
-        } label: {
-            HStack(spacing:PocketSpacing.small) {
-                VStack(alignment:.leading,spacing:PocketSpacing.tight) {
-                    Text(session.name).font(.body).adaptiveLines(2)
-                    Text(session.date,format:.dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
-                }.multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
-                if selected && book.busy { ProgressView().controlSize(.mini).accessibilityLabel("Pi is replying") }
-                if pinned { Image(systemName:"pin.fill").font(.caption2).foregroundStyle(.secondary).accessibilityHidden(true) }
-                if !showsDestinations { Image(systemName:"chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true) }
-            }.foregroundStyle(.primary).padding(.horizontal,12).padding(.vertical,8)
-                .frame(minHeight:46).contentShape(Rectangle())
-        }
-        .tag(session.id).buttonStyle(SessionButtonStyle(selected:false)).hoverEffect(.highlight)
-        .contentShape(.contextMenuPreview,RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous))
+        return rowContainer(session,selected:selected,pinned:pinned)
+        .tag(session.id)
         .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top:2,leading:10,bottom:2,trailing:10))
-        .accessibilityValue((pinned ? String(localized:"Pinned") + ", " : "") + session.date.formatted(date:.abbreviated,time:.shortened))
+        // The visible date is already part of the row's label; the value only adds what isn't shown as text.
+        .accessibilityValue(pinned ? String(localized:"Pinned") : "")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
-            Button("Rename Chat…",systemImage:"pencil") { renameTarget = session; proposedName = session.name; renaming = true }
-            if let file = book.sessionFile(session.id) { ShareLink(item:file) { Label("Export Chat",systemImage:"square.and.arrow.up") } }
-            Button("Delete",systemImage:"trash",role:.destructive) { removing = session }
+            Button("Rename…",systemImage:"pencil") { renameTarget = session; proposedName = session.name; renaming = true }
+            if let file = book.sessionFile(session.id) { ShareLink(item:file) { Label("Export…",systemImage:"square.and.arrow.up") } }
+            Divider()
+            Button("Delete…",systemImage:"trash",role:.destructive) { removing = session }
         }
         .swipeActions(edge:.trailing,allowsFullSwipe:false) {
-            Button("Delete",systemImage:"trash",role:.destructive) { removing = session }
+            // Not role:.destructive, which removes the row before the confirmation is answered.
+            Button("Delete",systemImage:"trash") { removing = session }.tint(.red)
         }
         .swipeActions(edge:.leading,allowsFullSwipe:true) {
-            Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
+            Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }.tint(.orange)
         }
     }
 }
@@ -204,23 +236,4 @@ struct SessionSidebar: View {
 private struct ChatListAppearance:ViewModifier {
     let sidebar:Bool
     func body(content:Content) -> some View { if sidebar { content.listStyle(.sidebar) } else { content.listStyle(.plain) } }
-}
-private struct SessionButtonStyle:ButtonStyle {
-    let selected:Bool
-    func makeBody(configuration:Configuration) -> some View {
-        configuration.label.background {
-            RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous)
-                .fill(configuration.isPressed || selected ? PocketFill.selected : Color.clear)
-        }
-    }
-}
-
-private extension View {
-    @ViewBuilder func sidebarAction(circular:Bool) -> some View {
-        if #available(iOS 26, *) {
-            self.buttonStyle(.glass).buttonBorderShape(circular ? .circle : .capsule).controlSize(.large)
-        } else {
-            self.buttonStyle(.bordered).buttonBorderShape(circular ? .circle : .capsule).controlSize(.large)
-        }
-    }
 }

@@ -26,7 +26,7 @@ struct SelectableReply:UIViewRepresentable {
         var lineLimit = -1
         var bold = false
         var cachedWidth:CGFloat?
-        var cachedHeight:CGFloat = 0
+        var cachedSize:CGSize = .zero
         var onSelection:() -> Void = {}
         var openLink:((URL) -> Void)?
         func textView(_ textView:UITextView,primaryActionFor textItem:UITextItem,defaultAction:UIAction) -> UIAction? {
@@ -62,7 +62,7 @@ struct SelectableReply:UIViewRepresentable {
         let bold = UIAccessibility.isBoldTextEnabled
         guard coordinator.paragraphs != paragraphs || coordinator.literal != literal || coordinator.category != category || coordinator.lineLimit != maxLines || coordinator.bold != bold else { return }
         coordinator.lineLimit = maxLines; coordinator.bold = bold; coordinator.cachedWidth = nil
-        view.linkTextAttributes = [.foregroundColor:UIColor.link,.underlineStyle:NSUnderlineStyle.single.rawValue]
+        view.linkTextAttributes = [.foregroundColor:UIColor.tintColor,.underlineStyle:NSUnderlineStyle.single.rawValue]
         view.accessibilityTextualContext = literal == nil ? .narrative : .sourceCode
         coordinator.paragraphs = paragraphs
         coordinator.literal = literal
@@ -70,6 +70,7 @@ struct SelectableReply:UIViewRepresentable {
         view.accessibilityIdentifier = literal == nil ? "assistant-output" : "output-text"
         view.isScrollEnabled = false
         view.textContainer.maximumNumberOfLines = maxLines
+        view.textContainer.lineBreakMode = maxLines > 0 ? .byTruncatingTail : .byWordWrapping
         let content:NSAttributedString
         if let literal {
             let font = UIFontMetrics(forTextStyle:.callout).scaledFont(for:.monospacedSystemFont(ofSize:14,weight:.regular),compatibleWith:view.traitCollection)
@@ -96,14 +97,20 @@ struct SelectableReply:UIViewRepresentable {
     func sizeThatFits(_ proposal:ProposedViewSize,uiView:UITextView,context:Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
         let cache = context.coordinator
-        if cache.cachedWidth == width { return CGSize(width:width,height:cache.cachedHeight) }
+        if cache.cachedWidth == width { return cache.cachedSize }
         var height = uiView.sizeThatFits(CGSize(width:width,height:CGFloat.greatestFiniteMagnitude)).height
         if maxLines > 0 {
             let font = uiView.attributedText.length > 0 ? uiView.attributedText.attribute(.font,at:0,effectiveRange:nil) as? UIFont : nil
             height = min(height,(font?.lineHeight ?? 20)*CGFloat(maxLines)+4)
         }
-        cache.cachedWidth = width; cache.cachedHeight = ceil(height)
-        return CGSize(width:width,height:cache.cachedHeight)
+        var used = width
+        if plain && literal == nil {
+            // Message bubbles hug their text instead of always spanning the column.
+            let bounds = uiView.attributedText.boundingRect(with:CGSize(width:width,height:.greatestFiniteMagnitude),options:[.usesLineFragmentOrigin,.usesFontLeading],context:nil)
+            used = min(width,ceil(bounds.width) + 2)
+        }
+        cache.cachedWidth = width; cache.cachedSize = CGSize(width:used,height:ceil(height))
+        return cache.cachedSize
     }
     private func formatted(traits:UITraitCollection) -> NSAttributedString {
         let result = NSMutableAttributedString(string:"")
@@ -191,7 +198,7 @@ struct SelectableReply:UIViewRepresentable {
 
 private enum SourceHighlight {
     static let languages:Set<String> = ["swift","js","javascript","ts","typescript","python","py","bash","sh","json","c","cpp","rust","go","ruby"]
-    static let tokens = try? NSRegularExpression(pattern:#"(?m)(?://|#)[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:func|let|var|const|if|else|return|def|class|struct|enum|import|from|for|while|true|false|null|nil|async|await|throw|try|fn|function|export)\b|\b\d+(?:\.\d+)?\b"#)
+    static let tokens = try? NSRegularExpression(pattern:#"(?m)(?://|#)[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\b(?:func|let|var|const|if|else|return|def|class|struct|enum|import|from|for|while|true|false|null|nil|async|await|throw|try|fn|function|export)\b|\b\d+(?:\.\d+)?\b"#)
     static func apply(to text:NSMutableAttributedString) {
         let source = text.string as NSString
         let end = min(source.length,24000)
@@ -200,10 +207,18 @@ private enum SourceHighlight {
             let token = source.substring(with:range)
             let color:UIColor
             if token.hasPrefix("#") || token.hasPrefix("//") { color = .secondaryLabel }
-            else if token.hasPrefix("\"") || token.hasPrefix("'") { color = .systemRed }
-            else if token.first?.isNumber == true { color = .systemIndigo }
-            else { color = .systemPurple }
+            else if token.hasPrefix("\"") || token.hasPrefix("'") { color = strings }
+            else if token.first?.isNumber == true { color = numbers }
+            else { color = keywords }
             text.addAttribute(.foregroundColor,value:color,range:range)
         }
     }
+    /// System red and purple read below 4.5:1 on the light code background; darker light-mode shades keep
+    /// the same hues legible, and dark mode keeps the system colours.
+    private static func shade(light:UIColor,dark:UIColor) -> UIColor {
+        UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+    }
+    private static let strings = shade(light:UIColor(red:0.70,green:0.11,blue:0.13,alpha:1),dark:.systemRed)
+    private static let numbers = shade(light:UIColor(red:0.20,green:0.22,blue:0.66,alpha:1),dark:.systemIndigo)
+    private static let keywords = shade(light:UIColor(red:0.52,green:0.16,blue:0.58,alpha:1),dark:.systemPurple)
 }

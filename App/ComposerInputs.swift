@@ -35,8 +35,13 @@ enum ComposerInputs {
             let url = document.url
             let name = url.lastPathComponent
             let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType ?? UTType(filenameExtension: url.pathExtension)
-            if type?.conforms(to: .image) == true || CGImageSourceCreateWithURL(url as CFURL, nil) != nil {
-                guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw PocketError(String(localized:"This photo could not be opened.")) }
+            // Files already in the workspace or a connected folder stay paths, so Pi works on the original
+            // (and can read images with its own tools). ImageIO opens a source for any readable file, so only
+            // decodable images from elsewhere take the photo path; text, code and PDFs stay files.
+            let reachable = Folders.workspacePath(url,root:Workspace().documents) != nil
+                || folders.contains { folder in folder.resolvedURL.flatMap { Folders.workspacePath(url,root:$0) } != nil }
+            if !reachable, (type?.conforms(to: .image) ?? true), type?.conforms(to: .pdf) != true,
+               let src = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetType(src) != nil, CGImageSourceGetCount(src) > 0 {
                 let data = try encode(src, maxDimension: 1600, maxBytes: 4_000_000)
                 let item = DraftAttachment(id: id, name: name, path: nil)
                 try FileManager.default.createDirectory(at: DraftAttachment.media, withIntermediateDirectories: true)

@@ -182,21 +182,31 @@ private struct WorkspacePicker: View {
             } else { finish(PickedDocument(url)) }
         })
         .disabled(copying)
-        .safeAreaInset(edge:.bottom) {
-            if let progress { HStack { ProgressView(progress); Button("Cancel Import") { cancelCopy() } }.padding().background(.bar) }
+        .safeAreaInset(edge:.bottom,spacing:0) {
+            if let progress {
+                HStack(spacing:PocketSpacing.control) {
+                    ProgressView(progress).frame(maxWidth:.infinity)
+                    Button("Cancel Import",role:.cancel) { cancelCopy() }.buttonStyle(.bordered)
+                }.noticeBanner()
+            }
         }
-        .navigationTitle(url == root ? kind.title : url.lastPathComponent)
+        .navigationTitle(selectingFiles && !selectedFiles.isEmpty ? String(localized:"\(selectedFiles.count) Selected") : url == root ? kind.title : url.lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if kind == .attachment {
                 ToolbarItem(placement:.confirmationAction) {
                     if selectingFiles {
-                        Button("Attach (\(selectedFiles.count))") { selectedFiles.forEach { record($0); picked(PickedDocument($0)) }; dismiss() }
+                        Button("Attach") { selectedFiles.forEach { record($0); picked(PickedDocument($0)) }; dismiss() }
                             .disabled(selectedFiles.isEmpty)
                     } else { Button("Select") { selectingFiles = true } }
                 }
             }
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { cancelCopy(); dismiss() }.keyboardShortcut(.cancelAction) }
+            ToolbarItem(placement: .cancellationAction) {
+                // In selection mode Cancel leaves selection first, like the Files app.
+                Button("Cancel") {
+                    if selectingFiles { selectingFiles = false; selectedFiles = [] } else { cancelCopy(); dismiss() }
+                }.keyboardShortcut(.cancelAction)
+            }
         }
     }
     private func record(_ url:URL) {
@@ -276,98 +286,175 @@ struct WorkspaceDirectory: View {
     }
     @State private var error: String?
 
+    private var rootName:String { root == Workspace().documents ? String(localized:"PocketPi Files") : root.lastPathComponent }
+    private var showsSources:Bool { url == root && kind != .browse && query.isEmpty }
+    private var visible:[Entry] { shown(query.isEmpty ? (entries ?? []) : matches) }
+
     var body: some View {
         List {
-            if url == root && kind != .browse {
-                Section {
-                    Button("Browse in Files", systemImage: "folder", action: openFiles)
-                } footer: {
-                    Text("For iCloud Drive and other locations. Files you move into PocketPi appear below.")
-                }
-                Section {
-                    if copying { DelayedProgress("Copying from Files…") }
-                    else {
-                        PasteButton(supportedContentTypes:[.fileURL,kind.type],payloadAction:paste)
-                            .accessibilityIdentifier("paste-from-files")
-                    }
-                } header: {
-                    Text("Import a copy")
-                } footer: {
-                    Text(kind.selectsFolder ? "Copy a folder in the Files app, then paste it here. Pi will work in a separate copy saved in PocketPi." : "Copy a file in the Files app, then paste it here.")
-                }
-            }
+            if showsSources { sources }
             if query.isEmpty && url == root && !kind.selectsFolder && !recentFiles.isEmpty {
-                Section("Recently opened") {
-                    ForEach(recentFiles) { entry in
-                        Button { if kind == .browse { preview = entry.url } else { select(entry.url) } } label: { Label(entry.url.lastPathComponent,systemImage:"clock") }
-                        .buttonStyle(.plain)
-                    }
-                }
+                Section("Recent") { ForEach(recentFiles) { row($0,recent:true) } }
             }
-            Section(url == root ? (root == Workspace().documents ? "PocketPi Files" : root.lastPathComponent) : "") {
-                if let error {
-                    Text(error).foregroundStyle(.secondary)
+            if let error {
+                Section {
+                    IssueLabel(error)
                     Button("Try Again") { Task { await load() } }
-                } else if let entries {
-                    if entries.isEmpty { Text(kind.selectsFolder ? "No subfolders. You can use this folder." : kind == .models ? "No JSON files or folders here." : "This folder is empty.").foregroundStyle(.secondary) }
-                    if !query.isEmpty && searching { DelayedProgress("Searching files…") }
-                    if !query.isEmpty && !searching && matches.isEmpty { ContentUnavailableView.search(text:query) }
-                    ForEach(shown(query.isEmpty ? entries : matches)) { entry in
-                        if entry.folder {
-                            NavigationLink(value: entry.url) { Label(entry.url.lastPathComponent, systemImage: "folder") }
-                                .accessibilityValue(String(localized:"Folder")).accessibilityIdentifier("workspace-item-" + entry.url.lastPathComponent)
-                        } else {
-                            Button { if kind == .browse { preview = entry.url } else { select(entry.url) } } label: {
-                                HStack {
-                                    VStack(alignment:.leading,spacing:2) {
-                                        Label(entry.url.lastPathComponent,systemImage:"doc").foregroundStyle(.primary)
-                                        Text(ByteCountFormatter.string(fromByteCount:Int64(entry.size),countStyle:.file) + (entry.modified.map { " · " + $0.formatted(date:.abbreviated,time:.omitted) } ?? "")).font(.caption).foregroundStyle(.secondary)
-                                    }
-                                    if let selectedFiles { Spacer(); Image(systemName:selectedFiles.contains(entry.url) ? "checkmark.circle.fill" : "circle").accessibilityHidden(true) }
-                                }
-                            }.buttonStyle(.plain).accessibilityValue(String(localized:"File")).contextMenu {
-                                Button("Preview",systemImage:"eye") { preview = entry.url }
-                                ShareLink(item:entry.url)
-                            }.accessibilityAddTraits(selectedFiles?.contains(entry.url) == true ? .isSelected : [])
-                                .accessibilityIdentifier("workspace-item-" + entry.url.lastPathComponent)
-                        }
-                    }
-                } else { DelayedProgress("Loading workspace…") }
+                }
+            } else if !visible.isEmpty {
+                Section {
+                    ForEach(visible) { row($0,recent:!query.isEmpty) }
+                } header: {
+                    if !query.isEmpty { Text("Results in \(url == root ? rootName : url.lastPathComponent)") }
+                    else if showsSources { Text(rootName) }
+                }
+            } else if showsSources, entries?.isEmpty == true {
+                Section(rootName) { Text(kind.selectsFolder ? "No folders here yet." : "No files here yet.").foregroundStyle(.secondary) }
             }
         }
+        // Loading, empty and no-result states sit over the list instead of posing as rows.
+        .overlay { if !showsSources || entries == nil { emptyState } }
         .toolbar {
-            if kind.selectsFolder && (url != root || kind == .reconnect) {
+            if kind.selectsFolder && url != root {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Use This Folder") { select(url) }.disabled(entries == nil || error != nil)
                 }
             }
+            ToolbarItem(placement:.secondaryAction) {
+                Picker("Sort By",selection:$sort) {
+                    Label("Name",systemImage:"textformat").tag("name")
+                    Label("Date Modified",systemImage:"calendar").tag("recent")
+                    Label("Size",systemImage:"arrow.up.arrow.down").tag("size")
+                }
+            }
         }
-        .searchable(text:$query,prompt:"Search files")
+        .searchable(text:$query,prompt:Text(String(localized:"Search \(url == root ? rootName : url.lastPathComponent)")))
         .quickLookPreview($preview)
-        .toolbar { ToolbarItem(placement:.secondaryAction) { Picker("Sort files",selection:$sort) { Text("Name").tag("name"); Text("Recently modified").tag("recent"); Text("Size").tag("size") } } }
         .task(id:query) { await search() }
         .task(id: url) { await load() }
         .refreshable { await load() }
     }
 
+    private var sources:some View {
+        Section {
+            Button(action:openFiles) {
+                sourceLabel(String(localized:"Browse Files App…"),detail:String(localized:"iCloud Drive, On My iPhone and other locations"),symbol:"folder")
+            }.buttonStyle(.plain).accessibilityIdentifier("browse-in-files")
+            if copying { DelayedProgress("Copying from Files…",inline:true).frame(minHeight:44) }
+            else {
+                HStack(spacing:PocketSpacing.small) {
+                    sourceLabel(kind.selectsFolder ? String(localized:"Paste a Copied Folder") : String(localized:"Paste a Copied File"),
+                                detail:String(localized:"If Files won’t open an item, copy it there and paste it here."),symbol:"doc.on.clipboard")
+                    PasteButton(supportedContentTypes:[.fileURL,kind.type],payloadAction:paste)
+                        .labelStyle(.iconOnly).buttonBorderShape(.capsule)
+                        .accessibilityIdentifier("paste-from-files")
+                }
+            }
+        } header: { Text("Other Locations") } footer: {
+            if kind.selectsFolder { Text("A pasted folder becomes a separate copy in PocketPi. Browse Files to work on the original.") }
+        }
+    }
+    private func sourceLabel(_ title:String,detail:String,symbol:String) -> some View {
+        HStack(spacing:PocketSpacing.control) {
+            Image(systemName:symbol).font(.title3).foregroundStyle(.tint).frame(width:28)
+            VStack(alignment:.leading,spacing:2) {
+                Text(verbatim:title).foregroundStyle(Color.primary)
+                Text(verbatim:detail).font(.caption).foregroundStyle(Color.secondary)
+            }
+        }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+    }
+    @ViewBuilder private var emptyState:some View {
+        if error == nil {
+            if entries == nil { DelayedProgress("Loading…") }
+            else if !query.isEmpty {
+                if searching && matches.isEmpty { DelayedProgress("Searching…") }
+                else if !searching && matches.isEmpty { ContentUnavailableView.search(text:query) }
+            } else if entries?.isEmpty == true {
+                ContentUnavailableView {
+                    Label(kind.selectsFolder ? "No Subfolders" : "Empty Folder",systemImage:"folder")
+                } description: {
+                    Text(kind.selectsFolder ? "You can use this folder as it is." : kind == .models ? "There are no JSON files here." : "There’s nothing in this folder yet.")
+                }
+            }
+        }
+    }
+    @ViewBuilder private func row(_ entry:Entry,recent:Bool = false) -> some View {
+        if entry.folder {
+            NavigationLink(value: entry.url) { entryLabel(entry,recent:recent) }
+                .accessibilityValue(String(localized:"Folder")).accessibilityIdentifier("workspace-item-" + entry.url.lastPathComponent)
+        } else {
+            let chosen = selectedFiles?.contains(entry.url) == true
+            Button { if kind == .browse { preview = entry.url } else { select(entry.url) } } label: {
+                HStack(spacing:PocketSpacing.small) {
+                    entryLabel(entry,recent:recent)
+                    if selectedFiles != nil {
+                        Image(systemName:chosen ? "checkmark.circle.fill" : "circle").font(.title3)
+                            .foregroundStyle(chosen ? Color.accentColor : Color(uiColor:.tertiaryLabel)).accessibilityHidden(true)
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityValue(String(localized:"File"))
+            .contextMenu {
+                Button("Quick Look",systemImage:"eye") { preview = entry.url }
+                ShareLink(item:entry.url)
+            }
+            .accessibilityAddTraits(chosen ? .isSelected : [])
+            .accessibilityIdentifier("workspace-item-" + entry.url.lastPathComponent)
+        }
+    }
+    private func entryLabel(_ entry:Entry,recent:Bool) -> some View {
+        HStack(spacing:PocketSpacing.control) {
+            Image(systemName:Self.symbol(for:entry)).font(.title3).foregroundStyle(entry.folder ? Color.accentColor : Color.secondary)
+                .frame(width:28).accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:2) {
+                Text(verbatim:entry.url.lastPathComponent).foregroundStyle(Color.primary).lineLimit(2).truncationMode(.middle)
+                if let detail = detail(for:entry,recent:recent) {
+                    Text(verbatim:detail).font(.caption).foregroundStyle(Color.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }.frame(minHeight:44)
+    }
+    /// Search results and recents come from other folders, so they show where they live; others show size and date.
+    private func detail(for entry:Entry,recent:Bool) -> String? {
+        if recent, let path = Folders.workspacePath(entry.url.deletingLastPathComponent(),root:root) {
+            return path.isEmpty ? rootName : rootName + "/" + path
+        }
+        let date = entry.modified.map { $0.formatted(date:.abbreviated,time:.omitted) }
+        if entry.folder { return date }
+        return ([ByteCountFormatter.string(fromByteCount:Int64(entry.size),countStyle:.file)] + [date].compactMap { $0 }).joined(separator:" · ")
+    }
+    static func symbol(for entry:Entry) -> String {
+        if entry.folder { return "folder.fill" }
+        guard let type = UTType(filenameExtension:entry.url.pathExtension) else { return "doc" }
+        if type.conforms(to:.image) { return "photo" }
+        if type.conforms(to:.movie) { return "film" }
+        if type.conforms(to:.audio) { return "waveform" }
+        if type.conforms(to:.pdf) { return "doc.richtext" }
+        if type.conforms(to:.archive) { return "doc.zipper" }
+        if type.conforms(to:.sourceCode) || type.conforms(to:.script) || type.conforms(to:.json) || type.conforms(to:.xml) { return "chevron.left.forwardslash.chevron.right" }
+        if type.conforms(to:.text) { return "doc.text" }
+        return "doc"
+    }
+
     private func search() async {
         let term = query.trimmingCharacters(in:.whitespacesAndNewlines)
-        matches = []
-        guard !term.isEmpty else { searching = false; return }
+        // Keep the previous results on screen while the next keystroke's search runs.
+        guard !term.isEmpty else { matches = []; searching = false; return }
         searching = true
         do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
         let base = url, kind = kind
+        let attachments = Workspace().documents.appendingPathComponent("Attachments",isDirectory:true)
         let scan = Task.detached(priority:.utility) { () -> [Entry] in
             let keys:Set<URLResourceKey> = [.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey,.contentModificationDateKey]
             let iterator = FileManager.default.enumerator(at:base,includingPropertiesForKeys:Array(keys),options:[.skipsHiddenFiles,.skipsPackageDescendants])
             var result:[Entry] = []
             while !Task.isCancelled,let item = iterator?.nextObject() as? URL {
                 guard let value = try? item.resourceValues(forKeys:keys),value.isSymbolicLink != true,
-                      item != Workspace().documents.appendingPathComponent("Attachments",isDirectory:true) else { iterator?.skipDescendants(); continue }
+                      item != attachments else { iterator?.skipDescendants(); continue }
                 guard item.lastPathComponent.localizedStandardContains(term) else { continue }
                 let folder = value.isDirectory == true
                 if !folder && (kind.selectsFolder || value.isRegularFile != true || (kind == .models && item.pathExtension.lowercased() != "json")) { continue }
                 result.append(Entry(url:item,folder:folder,size:value.fileSize ?? 0,modified:value.contentModificationDate))
+                if result.count >= 500 { break }
             }
             return result
         }

@@ -197,7 +197,7 @@ struct WebSearchPanel:View {
         NavigationStack {
             List {
                 if !results.isEmpty {
-                    Section(provider) {
+                    Section {
                         ForEach(results) { hit in
                             if let link = URL(string:hit.url) {
                                 HStack {
@@ -207,26 +207,42 @@ struct WebSearchPanel:View {
                                          Button("Add to Message",systemImage:"plus") { add(link) }
                                          Button("Copy Link",systemImage:"link") { UIPasteboard.general.url = link }
                                      } preview: { Text(hit.title).padding() }
-                                    Spacer()
+                                    Spacer(minLength:0)
                                     Button { add(link) } label: {
-                                        Image(systemName:inserted.contains(hit.url) ? "checkmark.circle.fill" : "plus.circle").frame(width:44,height:44)
-                                    }.buttonStyle(.borderless).disabled(inserted.contains(hit.url)).accessibilityLabel(String(localized:"Add \(hit.title) to message")).accessibilityHint("Adds the link to your message.")
+                                        Image(systemName:inserted.contains(hit.url) ? "checkmark.circle.fill" : "plus.circle")
+                                            .font(.title3).contentTransition(.symbolEffect(.replace)).frame(width:44,height:44).contentShape(Rectangle())
+                                    }.buttonStyle(.borderless).disabled(inserted.contains(hit.url))
+                                     .accessibilityLabel(inserted.contains(hit.url) ? String(localized:"Added to message") : String(localized:"Add \(hit.title) to message"))
+                                     .accessibilityHint("Adds the link to your message.")
                                 }
                             }
                         }
+                    } header: { Text(verbatim:provider).textCase(nil) } footer: {
+                        Text("Tap a result to read it, or + to add its link to your message.")
                     }
                     if provider == "Wiby" { Link("Results from Wiby", destination:URL(string:"https://wiby.me/")!) }
+                    if more && issue.isEmpty {
+                        Section {
+                            if searching && page > 0 { ProgressView().frame(maxWidth:.infinity) }
+                            else { Button("More Results") { start(next:true) } }
+                        }
+                    }
                 }
-                if searching { DelayedProgress("Searching…") }
-                if !issue.isEmpty { IssueLabel(issue); Button("Try Again") { start(next:page > 0) } }
-                if more && !searching && issue.isEmpty { Button("More Results") { start(next:true) } }
-                if !submitted.isEmpty && results.isEmpty && !searching && issue.isEmpty { ContentUnavailableView.search(text:submitted) }
-                Button("Change Search Service") { settings = true }
+                if !issue.isEmpty { Section { IssueLabel(issue); Button("Try Again") { start(next:page > 0) } } }
+                Section { Button("Change Search Service…") { settings = true } }
+            }
+            // Loading and empty states sit over the list instead of posing as rows.
+            .overlay {
+                if searching && results.isEmpty { DelayedProgress("Searching…") }
+                else if !submitted.isEmpty && results.isEmpty && !searching && issue.isEmpty { ContentUnavailableView.search(text:submitted) }
+                else if submitted.isEmpty && results.isEmpty && issue.isEmpty {
+                    ContentUnavailableView("Search the Web",systemImage:"globe",description:Text("Find a page and add its link to your message."))
+                }
             }
             .navigationTitle("Web Search").navigationBarTitleDisplayMode(.inline)
             .pickerSearch("Search the web",text:$query).onSubmit(of:.search) { start(next:false) }
             .navigationDestination(isPresented:$settings) { SearchSettingsView(hasUnsavedChanges:$dirty) }
-            .toolbar { if !popover { SheetClose { dismiss() } } }
+            .toolbar { if !popover { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } } }
             .task(id:submission) {
                 guard submission != nil else { return }
                 do {

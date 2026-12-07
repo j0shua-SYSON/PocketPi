@@ -167,8 +167,12 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
     }
     func sceneChanged(_ phase:ScenePhase) {
         foreground = phase == .active
+        // Each trip to the background gets its own grace period. A persisted "expired" flag used to block
+        // every later request, across launches, after iOS ended background time once.
+        if foreground { graceSpent = false }
         reconcile()
     }
+    private var graceSpent = false
     private var foreground = true
     nonisolated func locationManagerDidChangeAuthorization(_ manager:CLLocationManager) {
         Task { @MainActor [weak self] in self?.reconcile() }
@@ -203,9 +207,9 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
                 }
             } else { stopLocation() }
         } else { stopLocation() }
-        if running && !foreground && continued == nil && !receivingUpdates && grace == .invalid && !expired {
+        if running && !foreground && continued == nil && !receivingUpdates && grace == .invalid && !graceSpent {
             grace = UIApplication.shared.beginBackgroundTask(withName:"Pi work") { [weak self] in
-                MainActor.assumeIsolated { self?.endGrace(); self?.interrupted() }
+                MainActor.assumeIsolated { self?.graceSpent = true; self?.endGrace(); self?.interrupted() }
             }
         } else if !running || foreground || continued != nil { endGrace() }
     }

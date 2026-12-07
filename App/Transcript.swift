@@ -123,16 +123,26 @@ struct Line: Identifiable {
         case "assistant":
             let start = transcript.count
             if let blocks = message["content"] as? [[String:Any]] {
+                // Reasoning that leads into a tool call travels with that step, so a run of tool calls stays one
+                // activity group instead of alternating with standalone "Reasoning" rows.
+                var thought:String?
+                func flushThought() {
+                    if let pending = thought { transcript.append(Line(id:transcript.count,kind:.summary,text:pending,heading:String(localized:"Reasoning"))) }
+                    thought = nil
+                }
                 for block in blocks {
                     if block["type"] as? String == "toolCall", let name = block["name"] as? String {
-                        let tool = ToolCall(id:block["id"] as? String,name:name,arguments:block["arguments"] as? [String:Any] ?? [:])
+                        var tool = ToolCall(id:block["id"] as? String,name:name,arguments:block["arguments"] as? [String:Any] ?? [:])
+                        tool.note = thought; thought = nil
                         appendStep(tool,to:&transcript)
-                    } else if block["type"] as? String == "thinking", let thought = block["thinking"] as? String, !thought.isEmpty {
-                        transcript.append(Line(id:transcript.count,kind:.summary,text:thought,heading:"Reasoning"))
+                    } else if block["type"] as? String == "thinking", let text = block["thinking"] as? String, !text.isEmpty {
+                        thought = thought.map { $0 + "\n\n" + text } ?? text
                     } else if block["type"] as? String == "text", let text = block["text"] as? String, !text.isEmpty {
+                        flushThought()
                         transcript.append(Line(id:transcript.count,kind:.assistant,text:text,authorModel:message["model"] as? String))
                     }
                 }
+                flushThought()
             } else if let text = message["content"] as? String, !text.isEmpty { transcript.append(Line(id:transcript.count,kind:.assistant,text:text)) }
             if message["stopReason"] as? String == "aborted" { transcript.append(Line(id:transcript.count,kind:.notice,text:"Pi stopped before finishing.",heading:"Stopped",wasStopped:true)) }
             else if let error = message["errorMessage"] as? String, !error.isEmpty { transcript.append(Line(id:transcript.count,kind:.failure,text:error)) }
@@ -223,35 +233,50 @@ struct TranscriptLine: View {
     var regenerate:(() -> Void)?
     var openFile:((String) -> Void)?
     var memory:DisclosureMemory?
+    /// The display name of the model that wrote this reply, when known.
+    var authorName:String? = nil
     @State private var selectingText = false
     let openLink:(URL) -> Void
     var body: some View {
+        // Only user messages get a whole-row menu: on replies it fought the text view's own long-press selection.
         content
             .contextMenu {
-                if line.kind == .assistant || line.kind == .user || line.kind == .failure {
+                if line.kind == .user {
+                    Button("Copy",systemImage:"doc.on.doc") { UIPasteboard.general.string = line.text }
                     Button("Select Text",systemImage:"selection.pin.in.out") { selectingText = true }
-                    Button("Copy Text",systemImage:"doc.on.doc") { UIPasteboard.general.string = line.text }
+                    if let branch { Button("Edit in New Branch",systemImage:"arrow.triangle.branch") { branch() } }
                 }
-                if line.kind == .user,let branch { Button("Edit in New Branch",systemImage:"arrow.triangle.branch") { branch() } }
             }
             .sheet(isPresented:$selectingText) { SelectionSheet(text:line.reply?.text ?? line.text) }
     }
+    @ViewBuilder private var summary:some View {
+        let title = line.heading ?? String(localized:"Summary")
+        let details = Group {
+            if line.heading == String(localized:"Reasoning") { Text(verbatim:line.text).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
+            else { AssistantText(source:line.text,openLink:openLink) }
+        }
+        if let memory {
+            DisclosureGroup(isExpanded:memory.binding("summary.\(line.id)")) { details } label: { Text(verbatim:title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary) }
+                .disclosureGroupStyle(TranscriptDisclosure(id:"history-summary"))
+        } else {
+            DisclosureGroup { details } label: { Text(verbatim:title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary) }
+                .disclosureGroupStyle(TranscriptDisclosure(id:"history-summary"))
+        }
+    }
     @ViewBuilder private var content:some View {
         switch line.kind {
-        case .summary:
-            DisclosureGroup(line.heading ?? "Summary") { Text(verbatim:line.text).textSelection(.enabled) }
-                .disclosureGroupStyle(TranscriptDisclosure(id:"history-summary"))
+        case .summary: summary
         case .failure:
-            VStack(alignment:.leading,spacing:PocketSpacing.tight) {
-                IssueLabel(String(localized:"Pi’s response was interrupted. Try again or choose another model."))
+            VStack(alignment:.leading,spacing:PocketSpacing.small) {
+                IssueLabel(Notebook.describeFailure(line.text) ?? String(localized:"Pi’s response was interrupted. Try again or choose another model."))
                 ErrorDetails(detail:line.text)
-                if let regenerate { Button("Try Again",action:regenerate) }
+                if let regenerate { Button("Retry in New Branch",systemImage:"arrow.triangle.branch",action:regenerate).buttonStyle(.bordered) }
             }
         case .notice:
-            VStack(alignment:.leading) {
-                Text(line.heading ?? "Extension").font(.caption).foregroundStyle(.secondary)
+            VStack(alignment:.leading,spacing:PocketSpacing.tight) {
+                Text(verbatim:line.heading ?? String(localized:"Extension")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 Text(verbatim:line.text).textSelection(.enabled)
-                if line.wasStopped,let continueReply { Button("Continue",action:continueReply) }
+                if line.wasStopped,let continueReply { Button("Continue",action:continueReply).buttonStyle(.bordered).padding(.top,PocketSpacing.tight) }
             }
         case .user:
             UserBubble(text:line.text,photos:line.photos,files:line.files).accessibilityElement(children:.contain).accessibilityLabel("Your message").accessibilityInputLabels(["Your message"])
@@ -260,12 +285,14 @@ struct TranscriptLine: View {
             VStack(alignment:.leading,spacing:PocketSpacing.tight) {
                 AssistantText(source:line.text,onSelection:onSelection,openLink:openLink,memory:memory,key:"line.\(line.id)")
                 if line.truncated {
-                    Label("Reply reached the output limit",systemImage:"text.badge.minus").font(.footnote)
-                    if let continueReply { Button("Continue Response",action:continueReply) }
+                    Label("Reply reached the output limit",systemImage:"text.badge.minus").font(.footnote).foregroundStyle(.secondary)
+                    if let continueReply { Button("Continue Response",action:continueReply).buttonStyle(.bordered) }
                 }
-                if let reply = line.reply { ReplyFooter(reply:reply,regenerate:regenerate,openLink:openLink) }
-                if let name = line.authorModel, line.reply != nil { Text(verbatim:name).font(.caption2).foregroundStyle(.secondary) }
-            }
+                if let reply = line.reply {
+                    ReplyFooter(reply:reply,regenerate:regenerate,openLink:openLink)
+                    if let name = authorName ?? line.authorModel { Text(verbatim:name).font(.caption2).foregroundStyle(.tertiary) }
+                }
+            }.accessibilityElement(children:.contain)
         }
     }
 }
@@ -284,8 +311,11 @@ struct UserBubble:View {
                 if !text.isEmpty {
                     let shortened = !expanded && text.count > 1600
                     SelectableReply(paragraphs:[.init(style:.paragraph,text:shortened ? String(text.prefix(1000)) + "…" : text)],plain:true)
-                        .accessibilityLabel("Your message")
-                    if text.count > 1600 { Button(expanded ? "Show less" : "Show full message") { expanded.toggle() }.frame(minHeight:44) }
+                    if text.count > 1600 {
+                        Button { expanded.toggle() } label: {
+                            Text(expanded ? "Show Less" : "Show Full Message").font(.footnote.weight(.medium)).frame(minHeight:44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).foregroundStyle(.tint)
+                    }
                 }
             }.padding(.horizontal,14).padding(.vertical,10)
              .background(PocketFill.selected,in:RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous))
@@ -371,11 +401,14 @@ private struct OutputDisclosure: View {
     private var expanded:Bool { stored?.wrappedValue ?? local }
     var body:some View {
         let rows = text.split(separator:"\n",omittingEmptySubsequences:false)
-        VStack(alignment:.leading,spacing:PocketSpacing.tight) {
-            OutputText(label:title,text:!streaming && !expanded && rows.count > 16 ? rows.prefix(8).joined(separator:"\n") : text)
-            if !streaming && rows.count > 16 {
-                Button(expanded ? "Show fewer lines" : "Show all \(rows.count) lines") { if let stored { stored.wrappedValue.toggle() } else { local.toggle() } }
-                    .frame(minHeight:44)
+        let long = !streaming && rows.count > 20
+        VStack(alignment:.leading,spacing:0) {
+            OutputText(label:title,text:long && !expanded ? rows.prefix(12).joined(separator:"\n") : text,maxLines:0)
+            if long {
+                Button { if let stored { stored.wrappedValue.toggle() } else { local.toggle() } } label: {
+                    Label(expanded ? "Show Fewer Lines" : "Show All \(rows.count) Lines",systemImage:expanded ? "chevron.up" : "chevron.down")
+                        .font(.footnote.weight(.medium)).frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(.tint)
             }
         }.accessibilityIdentifier("code-output")
     }
@@ -389,11 +422,13 @@ struct TranscriptDisclosure:DisclosureGroupStyle {
             Button {
                 withAnimation(.pocketLayout(reduceMotion)) { configuration.isExpanded.toggle() }
             } label: {
-                HStack(spacing:PocketSpacing.small) {
+                // Top-aligned with fixed padding, so the first line sits at the same height whether the label
+                // wraps or not; the timeline dot beside tool steps lines up with it.
+                HStack(alignment:.firstTextBaseline,spacing:PocketSpacing.small) {
                     configuration.label
                     Image(systemName:"chevron.right").font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary).rotationEffect(.degrees(configuration.isExpanded ? 90 : 0)).accessibilityHidden(true)
-                }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
+                }.padding(.vertical,11).frame(maxWidth:.infinity,minHeight:44,alignment:.topLeading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier(id)
              .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
             if configuration.isExpanded { configuration.content.padding(.bottom,8) }
@@ -403,9 +438,14 @@ struct TranscriptDisclosure:DisclosureGroupStyle {
 
 private struct SelectionSheet:View {
     let text:String
+    var monospaced = false
     @Environment(\.dismiss) private var dismiss
     var body:some View {
-        NavigationStack { ScrollView { SelectableReply(paragraphs:[.init(style:.paragraph,text:text)],plain:true).padding() }
+        NavigationStack { ScrollView {
+            Group {
+                if monospaced { SelectableReply(paragraphs:[],literal:text) } else { SelectableReply(paragraphs:[.init(style:.paragraph,text:text)]) }
+            }.padding()
+        }
             .navigationTitle("Select Text").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
         }
@@ -414,37 +454,48 @@ private struct SelectionSheet:View {
 struct OutputText: View {
     let label:String
     let text:String
+    /// Visual lines shown before "Show All Output"; 0 shows everything (code blocks collapse by source line instead).
+    var maxLines = 12
     @ScaledMetric(relativeTo:.callout) private var lineHeight:CGFloat = 22
     @State private var limit = 4000
     @State private var showAll = false
     private var copyLabel:String {
-        switch label {
+        if label.contains("/") { return String(localized:"Copy file contents") }
+        return switch label {
+        case "Code": String(localized:"Copy code")
         case "Error": String(localized:"Copy error output")
         case "Result": String(localized:"Copy result")
         case "Command": String(localized:"Copy command")
         case "Removed": String(localized:"Copy removed text")
         case "Added": String(localized:"Copy added text")
         case "Arguments": String(localized:"Copy arguments")
-        default: String(localized:"Copy \(label) code")
+        default: String(localized:"Copy \(displayLabel) code")
         }
+    }
+    private var displayLabel:String {
+        ["swift":"Swift","js":"JavaScript","javascript":"JavaScript","ts":"TypeScript","typescript":"TypeScript","python":"Python","py":"Python","json":"JSON","bash":"Bash","sh":"Shell","html":"HTML","css":"CSS","rust":"Rust","go":"Go","ruby":"Ruby","c":"C","cpp":"C++"][label.lowercased()] ?? label
+    }
+    private var capped:Bool {
+        maxLines > 0 && (text.count > 600 || text.split(separator:"\n",maxSplits:maxLines,omittingEmptySubsequences:false).count > maxLines)
     }
     var body: some View {
         VStack(alignment:.leading,spacing:PocketSpacing.tight) {
-            HStack {
-                Text(["swift":"Swift","js":"JavaScript","javascript":"JavaScript","ts":"TypeScript","python":"Python","json":"JSON","bash":"Bash","html":"HTML","css":"CSS"][label.lowercased()] ?? label).font(.caption).foregroundStyle(.secondary)
-                Spacer()
+            HStack(spacing:PocketSpacing.small) {
+                Text(verbatim:displayLabel).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength:0)
                 CopyAction(title:copyLabel) { UIPasteboard.general.string = text }
-
-            }
-            if text.isEmpty { Text("No output").font(.caption).foregroundStyle(.secondary) }
+            }.padding(.leading,PocketSpacing.small)
+            if text.isEmpty { Text("No output").font(.caption).foregroundStyle(.secondary).padding([.horizontal,.bottom],PocketSpacing.small) }
             else {
-                let preview = text.prefix(limit)
-                SelectableReply(paragraphs:[],literal:String(preview),language:label,maxLines:12)
-                    .frame(maxWidth:.infinity,alignment:.leading)
-                if text.count > 600 || text.split(separator:"\n",maxSplits:12,omittingEmptySubsequences:false).count > 12 {
-                    Button("Show All Output") { showAll = true }.frame(minHeight:44)
+                SelectableReply(paragraphs:[],literal:String(text.prefix(limit)),language:label,maxLines:maxLines)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,PocketSpacing.small).padding(.bottom,capped ? 0 : PocketSpacing.small)
+                if capped {
+                    Button { showAll = true } label: {
+                        Text("Show All Output").font(.footnote.weight(.medium)).frame(maxWidth:.infinity,minHeight:40,alignment:.leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).foregroundStyle(.tint).padding(.horizontal,PocketSpacing.small)
                 }
             }
-        }.sheet(isPresented:$showAll) { SelectionSheet(text:text) }.padding(8).background(PocketFill.inset,in:RoundedRectangle(cornerRadius:PocketCorner.thumbnail,style:.continuous))
+        }.sheet(isPresented:$showAll) { SelectionSheet(text:text,monospaced:true) }
+         .background(PocketFill.inset,in:RoundedRectangle(cornerRadius:PocketCorner.thumbnail,style:.continuous))
     }
 }

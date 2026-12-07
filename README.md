@@ -5,7 +5,7 @@ PocketPi runs the Pi coding agent on iPhone and iPad. It saves files and chat hi
 ## Get started
 
 1. Open a successful [GitHub Actions build](https://github.com/j0shua-SYSON/PocketPi/actions/workflows/build.yml) and download the unsigned IPA artifact while signed in to GitHub. Sign and sideload it on a device running iOS or iPadOS 17 or later.
-2. Open **Models → Connect a Provider → Add Provider**. Choose a service and sign in or enter its API key. Follow the provider’s instructions in the system sign-in window. For Ollama, LM Studio or a compatible endpoint, enter the server address and model IDs.
+2. Tap **Connect a Provider** in the empty chat (or the model button beside the message field), then **Add Provider**. Choose a service and sign in or enter its API key. Follow the provider’s instructions in the system sign-in window. For Ollama, LM Studio or a compatible endpoint, enter the server address and model IDs.
 3. Pick a model and ask Pi to work. Try “Create a hello.txt file in this folder.” Find the result in **Files → On My iPhone/iPad → PocketPi**.
 
 If Files stops working after re-signing, run `python3 Scripts/check_signing.py PocketPi-signed.ipa` on macOS or `py Scripts/check_signing.py PocketPi-signed.ipa` on Windows to check the app and extension identities against their embedded profiles offline. The main app and share extension need the same App Group, `group.com.j0shua.PocketPi`, for sharing into a draft.
@@ -13,14 +13,14 @@ macOS also inspects the executable’s signed App ID, and Windows can do the sam
 
 ## Everyday use
 
-If **Open** stalls in Files, copy the folder in the Files app. In PocketPi, choose **Folders → Add Folder… → Import a copy → Paste**. Pi edits that separate copy. **Browse in Files** mounts the original folder for shared edits.
+If **Open** stalls in Files, copy the folder in the Files app. In PocketPi, open **Folders**, tap **+**, then **Paste a Copied Folder** under Other Locations. Pi edits that separate copy. **Browse Files App…** mounts the original folder for shared edits.
 
 | To… | Open… |
 | --- | --- |
-| Work on an existing directory | **Folders → Add Folder…**. Open a PocketPi workspace folder and tap **Use This Folder**, or choose **Browse in Files** for another location. Pi works directly in the selected folder. |
+| Work on an existing directory | **Folders → +**. Open a PocketPi workspace folder and tap **Use This Folder**, or choose **Browse Files App…** for another location. Pi works directly in the selected folder. |
 | Change models | Tap the model beside the message field, then choose a provider. Recent choices and provider defaults appear first, followed by featured releases. **More Models** opens the rest of Pi’s catalog. Your choice is remembered across launches. |
-| Attach a photo or file | Tap **+** in the composer. **File** lists your PocketPi workspace and offers **Browse in Files** for other locations. Choose a model that supports photos. |
-| Search the web | Configure a search service in **Settings → Web Search**, then ask Pi to search or choose **+ → Web Search** to add a link to your draft. |
+| Attach a photo or file | Tap **+** in the composer. **Attach File** lists your working folder and offers **Browse Files App…** for other locations. Choose a model that supports photos. |
+| Search the web | Configure a search service in **Settings → Web Search**, then ask Pi to search or choose **+ → Search the Web** to add a link to your draft. |
 | Use a browser | Open **Browser → Pi’s Page** to see and interact with the page Pi controls. **My Page** and **Private Page** are for your own browsing. |
 | Run a shell command | Open **Terminal** for an interactive Linux shell in the current workspace. Esc, Tab, Ctrl, arrows and shell punctuation sit above the keyboard. Switching tabs keeps the shell and its scrollback. |
 | Use a skill or command | Choose **+ → Skills and Commands** to see what Pi has loaded. |

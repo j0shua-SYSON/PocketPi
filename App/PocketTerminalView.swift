@@ -15,6 +15,7 @@ struct TerminalScreen: View {
     @State private var query = ""
     @State private var searching = false
     @State private var matchFound = true
+    @FocusState private var findFocused:Bool
     @State private var confirmEnd = false
     @State private var externalLink:URL?
     @AppStorage("terminalFontSize") private var fontSize = 14.0
@@ -28,26 +29,40 @@ struct TerminalScreen: View {
     var body: some View {
         VStack(spacing:0) {
             if searching {
-                HStack {
-                    TextField("Find in Terminal",text:$query).onSubmit { matchFound = session.display.findNext(query) }
-                    Button("Previous",systemImage:"chevron.up") { matchFound = session.display.findPrevious(query) }
-                    Button("Next",systemImage:"chevron.down") { matchFound = session.display.findNext(query) }
-                    Button("Done") { searching = false }
-                }.labelStyle(.iconOnly).padding(.horizontal)
-                if !matchFound { Text("No matches").font(.footnote) }
-            }
-            if case .stopped(let message) = session.phase {
-                HStack {
-                    Text(message).font(.callout).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Start Shell") { session.start() }.buttonStyle(.bordered).frame(minHeight:44)
-                }.padding(.horizontal).padding(.vertical,6)
+                // Same find bar as Chat: a focused field, inline result, and full-size targets.
+                HStack(spacing:PocketSpacing.tight) {
+                    HStack(spacing:6) {
+                        Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                        TextField("Find in Terminal",text:$query).focused($findFocused).submitLabel(.search)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .onSubmit { matchFound = session.display.findNext(query) }
+                        if !matchFound && !query.isEmpty { Text("No matches").font(.footnote).foregroundStyle(.secondary).fixedSize() }
+                    }.padding(.horizontal,10).frame(minHeight:36).background(PocketFill.inset,in:Capsule())
+                    Button("Previous Match",systemImage:"chevron.up") { matchFound = session.display.findPrevious(query) }
+                        .labelStyle(.iconOnly).frame(width:40,height:44).disabled(query.isEmpty)
+                    Button("Next Match",systemImage:"chevron.down") { matchFound = session.display.findNext(query) }
+                        .labelStyle(.iconOnly).frame(width:40,height:44).disabled(query.isEmpty)
+                    Button("Done") { searching = false; query = ""; matchFound = true }.fontWeight(.semibold).frame(minHeight:44)
+                }.padding(.horizontal,12).padding(.vertical,2).background(.bar)
+                 .onAppear { findFocused = true }
+                 .onChange(of:query) { matchFound = true }
             }
             TerminalSurface(session:session,acceptsInput:visible && session.phase == .running,reduceMotion:reduceMotion,textSize:textSize,pointSize:fontSize,optionMeta:optionMeta,openLink:{ url in
                 if ["http","https"].contains(url.scheme?.lowercased() ?? "") { openLink(url) } else { externalLink = url }
             })
                 .padding(.horizontal,8)
         }
+        // An overlay, not a row: inserting a row resized the terminal grid under the user's output.
+        .overlay(alignment:.top) {
+            if case .stopped(let message) = session.phase {
+                NoticeLayout {
+                    Label { Text(verbatim:message) } icon: { Image(systemName:"stop.circle").foregroundStyle(.secondary) }
+                    Spacer(minLength:0)
+                    Button("Restart Shell",systemImage:"arrow.clockwise") { session.start() }.buttonStyle(.borderedProminent)
+                }.font(.callout).noticeBanner()
+            }
+        }
+        .animation(.pocketLayout(reduced),value:session.phase == .running)
         .overlay {
             if !workspaceReady, let failure {
                 ContentUnavailableView {
@@ -61,22 +76,33 @@ struct TerminalScreen: View {
         }
         .navigationTitle(folderName.isEmpty ? "Terminal" : "Terminal · " + folderName)
         .toolbar(visible && heightClass == .compact ? .hidden : .automatic,for:.tabBar)
-        .animation(reduced ? nil : .default,value:session.phase)
         .toolbar {
             if visible {
                 ToolbarItem(placement:.primaryAction) {
                     Menu {
-                        Button("Paste",systemImage:"doc.on.clipboard") { session.display.paste(nil) }.disabled(session.phase != .running)
-                        Button("Copy Output",systemImage:"doc.on.doc") {
-                            UIPasteboard.general.string = session.display.terminalContentSnapshot(region:.all)?.rows.map(\.text).joined(separator:"\n")
+                        Section {
+                            Button("Paste",systemImage:"doc.on.clipboard") { session.display.paste(nil) }.disabled(session.phase != .running)
+                            Button("Copy Output",systemImage:"doc.on.doc") {
+                                UIPasteboard.general.string = session.display.terminalContentSnapshot(region:.all)?.rows.map(\.text).joined(separator:"\n")
+                            }
+                            Button("Find in Terminal",systemImage:"magnifyingglass") { searching = true }.keyboardShortcut("f")
+                            Button("Clear Output",systemImage:"eraser") { session.display.resetToInitialState() }.keyboardShortcut("k")
                         }
-                        Button("Find in Terminal",systemImage:"magnifyingglass") { searching = true }.keyboardShortcut("f")
-                        Button("Larger Text",systemImage:"textformat.size.larger") { fontSize = min(26,fontSize+1) }.keyboardShortcut("+")
-                        Button("Smaller Text",systemImage:"textformat.size.smaller") { fontSize = max(10,fontSize-1) }.keyboardShortcut("-")
-                        Toggle("Use Option as Meta",isOn:$optionMeta)
-                        Button("Clear Output",systemImage:"clear") { session.display.resetToInitialState() }.keyboardShortcut("k")
-                        Button("End Shell",systemImage:"stop.circle",role:.destructive) { confirmEnd = true }.disabled(session.phase != .running)
-                    } label: { Label("Terminal actions",systemImage:"ellipsis") }
+                        Section {
+                            Button("Larger Text",systemImage:"textformat.size.larger") { fontSize = min(26,fontSize+1) }.keyboardShortcut("+").disabled(fontSize >= 26)
+                            Button("Smaller Text",systemImage:"textformat.size.smaller") { fontSize = max(10,fontSize-1) }.keyboardShortcut("-").disabled(fontSize <= 10)
+                            Toggle("Use Option as Meta",isOn:$optionMeta)
+                        }
+                        Section {
+                            if session.phase == .running {
+                                Button("End Shell",systemImage:"stop.circle",role:.destructive) { confirmEnd = true }
+                            } else {
+                                Button("Restart Shell",systemImage:"arrow.clockwise") { session.start() }
+                            }
+                        }
+                    } label: {
+                        if #available(iOS 26,*) { Label("Terminal actions",systemImage:"ellipsis") } else { Label("Terminal actions",systemImage:"ellipsis.circle") }
+                    }
                 }
             }
         }
@@ -172,6 +198,8 @@ final class PocketTerminalDisplay:TerminalView, TerminalViewDelegate {
         nativeForegroundColor = UIColor.label.resolvedColor(with:traitCollection)
         minimumContrastRatio = traitCollection.accessibilityContrast == .high ? 7 : 4.5
         selectedTextBackgroundColor = UIColor.systemBlue.withAlphaComponent(0.28)
+        // SwiftTerm defaults selected text to black, which vanishes on the dark-mode selection colour.
+        selectedTextForegroundColor = UIColor.label.resolvedColor(with:traitCollection)
         let light = traitCollection.userInterfaceStyle != .dark
         let palette:[UInt32] = light
             ? [0x252528,0xA11A22,0x206036,0x79530A,0x174CAC,0x8B317E,0x06656D,0x66666A,0x535356,0xBF2938,0x287041,0x7D5900,0x1E61BD,0x873A94,0x00707A,0x353538]

@@ -53,11 +53,16 @@ struct CanvasFiles {
         stop()
         if let directory { files = CanvasFiles(directory:directory); rebuild() }
     }
-    func stop() { debounce?.cancel(); sources.forEach { $0.cancel() }; sources.removeAll(); paths = []; files = nil }
+    func stop() { debounce?.cancel(); sources.forEach { $0.cancel() }; sources.removeAll(); paths = []; files = nil; signature = "" }
+    /// Off screen: drop the file handles but keep the page, its paths and its revision, so returning doesn't reload it.
+    func pause() { debounce?.cancel(); sources.forEach { $0.cancel() }; sources.removeAll() }
+    func resume() { if files != nil && sources.isEmpty { rebuild() } }
+    private var signature = ""
     private func rebuild() {
         guard let files else { return }
         sources.forEach { $0.cancel() }; sources.removeAll()
         var names = [String]()
+        var stamp = ""
         func watch(_ url: URL) {
             let fd = open(url.path,O_EVTONLY | O_NOFOLLOW)
             guard fd >= 0 else { return }
@@ -74,13 +79,20 @@ struct CanvasFiles {
                 watch(files.directory)
                 let urls = FileManager.default.enumerator(at:files.directory,includingPropertiesForKeys:[.isSymbolicLinkKey,.isRegularFileKey],options:[.skipsHiddenFiles])
                 while let url = urls?.nextObject() as? URL, sources.count < 256 {
-                    guard let flags = try? url.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey]), flags.isSymbolicLink != true else { urls?.skipDescendants(); continue }
+                    guard let flags = try? url.resourceValues(forKeys:[.isSymbolicLinkKey,.isRegularFileKey,.fileSizeKey,.contentModificationDateKey]), flags.isSymbolicLink != true else { urls?.skipDescendants(); continue }
                     watch(url)
-                    if flags.isRegularFile == true { names.append(String(url.path.dropFirst(files.directory.path.count+1))) }
+                    if flags.isRegularFile == true {
+                        let name = String(url.path.dropFirst(files.directory.path.count+1))
+                        names.append(name)
+                        stamp += name + ":" + String(flags.fileSize ?? 0) + ":" + String(flags.contentModificationDate?.timeIntervalSince1970 ?? 0) + "\n"
+                    }
                 }
             }
         }
-        paths = names.sorted(); revision &+= 1
+        let sorted = names.sorted()
+        if paths != sorted { paths = sorted }
+        // Reload only when the canvas files themselves change, not for every event in the working folder.
+        if stamp != signature { signature = stamp; revision &+= 1 }
     }
     private func changed() {
         debounce?.cancel()

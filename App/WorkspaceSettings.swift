@@ -10,16 +10,21 @@ struct InstructionsEditor:View {
     @State private var original:String?
     @State private var text = ""
     @State private var issue:String?
+    @State private var confirmDiscard = false
     private var file:URL { directory.appendingPathComponent(filename) }
+    /// Unsaved edits are protected from Back, edge swipes and swiping the sheet away.
+    private var dirty:Bool { original != nil && text != original }
     var body:some View {
         Form {
             Section {
                 TextEditor(text:$text).font(.body.monospaced()).frame(minHeight:220)
-                    .autocorrectionDisabled().textInputAutocapitalization(.never).accessibilityLabel("Instructions")
+                    .autocorrectionDisabled().textInputAutocapitalization(.never).accessibilityLabel(Text(verbatim:heading))
             } footer: { Text(hint) }
-            if let issue { IssueLabel(issue) }
+            if let issue { Section { IssueLabel(issue) } }
         }
-        .navigationTitle(heading)
+        .navigationTitle(heading).navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(dirty)
+        .onSheetDismissAttempt(while:dirty) { confirmDiscard = true }
         .task {
             do {
                 text = FileManager.default.fileExists(atPath:file.path) ? try String(contentsOf:file,encoding:.utf8) : ""
@@ -27,17 +32,26 @@ struct InstructionsEditor:View {
             } catch { issue = error.localizedDescription }
         }
         .toolbar {
-            Button("Save") {
-                do {
-                    let current = FileManager.default.fileExists(atPath:file.path) ? try String(contentsOf:file,encoding:.utf8) : ""
-                    guard current == original else { throw PocketError(String(localized:"This file changed in another editor. Reopen it before saving.")) }
-                    if filename == "SOUL.md", text.utf8.count > 16384 { throw PocketError("Keep the persona under 16 KiB.") }
-                    try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-                    try Data(text.utf8).write(to:file,options:.atomic)
-                    original = text
-                    dismiss()
-                } catch { issue = error.localizedDescription }
-            }.keyboardShortcut("s").disabled(original == nil || text == original)
+            if dirty {
+                ToolbarItem(placement:.cancellationAction) { Button("Cancel") { confirmDiscard = true } }
+            }
+            ToolbarItem(placement:.confirmationAction) {
+                Button("Save") {
+                    do {
+                        let current = FileManager.default.fileExists(atPath:file.path) ? try String(contentsOf:file,encoding:.utf8) : ""
+                        guard current == original else { throw PocketError(String(localized:"This file changed in another editor. Reopen it before saving.")) }
+                        if filename == "SOUL.md", text.utf8.count > 16384 { throw PocketError(String(localized:"Keep the persona under 16 KiB.")) }
+                        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+                        try Data(text.utf8).write(to:file,options:.atomic)
+                        original = text
+                        dismiss()
+                    } catch { issue = error.localizedDescription }
+                }.keyboardShortcut("s").disabled(!dirty)
+            }
+        }
+        .confirmationDialog("Discard your changes?",isPresented:$confirmDiscard,titleVisibility:.visible) {
+            Button("Discard Changes",role:.destructive) { text = original ?? ""; dismiss() }
+            Button("Keep Editing",role:.cancel) {}
         }
     }
 }

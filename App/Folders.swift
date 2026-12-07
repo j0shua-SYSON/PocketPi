@@ -92,6 +92,11 @@ final class Folders {
             return
         }
         let path = Self.workspacePath(url, root: Workspace().documents)
+        // PocketPi Files is always available; mounting it again would split its chats into a second list.
+        if path == "" {
+            guard id == nil else { throw PocketError(String(localized:"Choose the folder you’re reconnecting, not PocketPi Files.")) }
+            try select(nil); return
+        }
         let known = entries.firstIndex { entry in
             if let id { return entry.id == id }
             if let path, entry.workspacePath == path { return true }

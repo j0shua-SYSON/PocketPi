@@ -26,7 +26,7 @@ struct ModelsView: View {
                 if query.isEmpty {
                     let recent = book.recentModels.compactMap { id in book.models.first { $0.id == id && (!photosOnly || $0.acceptsImages) } }
                     if !recent.isEmpty {
-                        Section("Recently used") { ForEach(recent.prefix(3)) { choice in modelRow(choice) } }
+                        Section("Recently Used") { ForEach(recent.prefix(3)) { choice in modelRow(choice) } }
                     }
                 }
                 if query.isEmpty, let id = book.model?.provider {
@@ -39,8 +39,8 @@ struct ModelsView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if query.isEmpty && book.effortLevels.count > 1 {
-                    Picker("Thinking effort",selection:Binding(get:{book.effort},set:{book.changeEffort($0)})) {
-                        ForEach(book.effortLevels,id:\.self) { Text($0 == "xhigh" ? "Extra high" : $0.capitalized).tag($0) }
+                    Picker("Thinking Effort",selection:Binding(get:{book.effort},set:{book.changeEffort($0)})) {
+                        ForEach(book.effortLevels,id:\.self) { Text(verbatim:$0 == "xhigh" ? String(localized:"Extra High") : $0.capitalized).tag($0) }
                     }.disabled(book.busy || !book.ready)
                 }
                 let filtered = book.models.filter { model in
@@ -117,15 +117,8 @@ struct ModelsView: View {
             book.select(model)
             dismiss()
         } label: {
-            HStack {
-                VStack(alignment:.leading,spacing:PocketSpacing.tight) {
-                    Text(model.name).foregroundStyle(.primary)
-                    if model.name != model.model { Text(model.model).font(.caption).foregroundStyle(.secondary) }
-                }
-                Spacer()
-                if !query.isEmpty && searchMatches.indices.contains(searchSelection) && searchMatches[searchSelection].id == model.id { Image(systemName:"return").foregroundStyle(.secondary).accessibilityHidden(true) }
-                if book.model?.id == model.id { Image(systemName:"checkmark").accessibilityHidden(true) }
-            }
+            ModelRowLabel(model:model,detail:model.name != model.model ? model.model : nil,selected:book.model?.id == model.id,
+                          highlighted:!query.isEmpty && searchMatches.indices.contains(searchSelection) && searchMatches[searchSelection].id == model.id)
         }.buttonStyle(.plain).disabled(book.busy || !book.ready).accessibilityAddTraits(book.model?.id == model.id ? .isSelected : [])
          .accessibilityIdentifier("model-" + model.id)
     }
@@ -213,7 +206,7 @@ private struct ProviderModelsView:View {
             if book.loadingProviders || book.modelCatalogError != nil || book.runtimeFailure != nil { ModelCatalogStatus(book:book) }
             else if items.isEmpty { Text("Pi has no available models for this provider. Check its credentials and configuration.").foregroundStyle(.secondary) }
             else if !query.isEmpty && rows.isEmpty { ContentUnavailableView.search(text:query) }
-        }.navigationTitle(showMore ? "More models" : book.providers.name(provider)).navigationBarTitleDisplayMode(.inline)
+        }.navigationTitle(showMore ? String(localized:"More Models") : book.providers.name(provider)).navigationBarTitleDisplayMode(.inline)
          .pickerSearch("Search models",text:$query)
          .onChange(of:query) { selectionIndex = 0 }
          .onKeyPress(.downArrow) { guard !rows.isEmpty else { return .ignored }; selectionIndex = min(rows.count-1,selectionIndex+1); return .handled }
@@ -227,21 +220,45 @@ private struct ProviderModelsView:View {
     }
     private func row(_ item:ModelChoice,date:String?) -> some View {
         Button { choose(item) } label: {
-            HStack {
-                VStack(alignment:.leading,spacing:PocketSpacing.tight) {
-                    Text(item.name).foregroundStyle(.primary)
-                    if let date, let release = try? Date(date + "T00:00:00Z",strategy:.iso8601) { Text("Released " + release.formatted(date:.abbreviated,time:.omitted)).font(.caption).foregroundStyle(.secondary) }
-                    else if item.name != item.model { Text(item.model).font(.caption).foregroundStyle(.secondary) }
-                }
-                Spacer()
-                if item.acceptsImages { Image(systemName:"photo").accessibilityLabel("Supports photos") }
-                if item.inputPrice > 0 { Text(item.inputPrice < 1 ? "$" : item.inputPrice < 5 ? "$$" : "$$$").font(.caption2).accessibilityLabel("Input price " + item.inputPrice.formatted(.currency(code:"USD")) + " per million tokens") }
-                if item.supportsReasoning { Image(systemName:"brain").accessibilityLabel("Reasoning") }
-                if item.contextWindow > 0 { Text(item.contextWindow.formatted(.number.notation(.compactName))).font(.caption2).accessibilityLabel("\(item.contextWindow) token context") }
-                if book.model?.id == item.id { Image(systemName:"checkmark").foregroundStyle(Color.accentColor).accessibilityHidden(true) }
-            }.contentShape(Rectangle())
+            let released = date.flatMap { try? Date($0 + "T00:00:00Z",strategy:.iso8601) }
+            ModelRowLabel(model:item,
+                          detail:released.map { String(localized:"Released \($0.formatted(date:.abbreviated,time:.omitted))") } ?? (item.name != item.model ? item.model : nil),
+                          selected:book.model?.id == item.id,showsDetails:true)
         }.buttonStyle(.plain).disabled(book.busy || !book.ready).accessibilityAddTraits(book.model?.id == item.id ? .isSelected : [])
          .accessibilityIdentifier("model-" + item.id)
+    }
+}
+
+/// One model row everywhere: the whole row is the target, capabilities are small secondary badges,
+/// and the current model has the same accent checkmark on every screen.
+private struct ModelRowLabel:View {
+    let model:ModelChoice
+    var detail:String?
+    let selected:Bool
+    var highlighted = false
+    var showsDetails = false
+    var body:some View {
+        HStack(spacing:PocketSpacing.small) {
+            VStack(alignment:.leading,spacing:2) {
+                Text(verbatim:model.name).foregroundStyle(Color.primary)
+                if let detail { Text(verbatim:detail).font(.caption).foregroundStyle(Color.secondary).lineLimit(1).truncationMode(.middle) }
+            }
+            Spacer(minLength:PocketSpacing.small)
+            HStack(spacing:6) {
+                if model.acceptsImages { Image(systemName:"photo").accessibilityLabel("Supports photos") }
+                if model.supportsReasoning { Image(systemName:"brain").accessibilityLabel("Reasoning") }
+                if showsDetails && model.contextWindow > 0 {
+                    Text(model.contextWindow.formatted(.number.notation(.compactName))).monospacedDigit()
+                        .accessibilityLabel(String(localized:"\(model.contextWindow) token context"))
+                }
+                if showsDetails && model.inputPrice > 0 {
+                    Text(verbatim:model.inputPrice < 1 ? "$" : model.inputPrice < 5 ? "$$" : "$$$")
+                        .accessibilityLabel(String(localized:"Input price \(model.inputPrice.formatted(.currency(code:"USD"))) per million tokens"))
+                }
+            }.font(.caption).imageScale(.small).foregroundStyle(Color.secondary)
+            if highlighted { Image(systemName:"return").font(.caption).foregroundStyle(Color.secondary).accessibilityHidden(true) }
+            if selected { Image(systemName:"checkmark").fontWeight(.semibold).foregroundStyle(Color.accentColor).accessibilityHidden(true) }
+        }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
     }
 }
 
@@ -415,6 +432,7 @@ private struct ProviderEditor: View {
     @State private var discovered = [String]()
     @State private var localFailure = false
     @State private var validated = false
+    @State private var unverified = false
     private var dirty:Bool { draft != original || values != originalFields }
     private var valid:Bool {
         if let preset { return !preset.fields.isEmpty && preset.fields.allSatisfy { savedFieldKeys.contains($0.key) || !(values[$0.key] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty } }
@@ -459,14 +477,16 @@ private struct ProviderEditor: View {
             original = draft; loaded = true
         } catch { self.error = error.localizedDescription }
     }
-    private func saveOrCheck() async {
+    /// One Save: check the connection where PocketPi can, then save. A failed check offers Save Without Checking
+    /// instead of blocking, since servers can be offline or providers can reject the probe but work for Pi.
+    private func saveOrCheck(force:Bool = false) async {
         guard !testing,valid else { return }
-        error = ""; localFailure = false
-        if !validated {
+        error = ""; localFailure = false; unverified = false
+        if !validated && !force {
             let raw = preset?.baseURL ?? draft.baseURL
             let api = preset?.protocolID ?? draft.api
             let compatible = api.hasPrefix("openai") || api == "anthropic-messages" || api == "google-generative-ai"
-            if let base = ProviderProbe.endpoint(raw), compatible {
+            if !raw.contains("{"), let base = ProviderProbe.endpoint(raw), compatible {
                 testing = true
                 defer { testing = false }
                 do {
@@ -479,14 +499,18 @@ private struct ProviderEditor: View {
                     discovered = preset == nil ? result.ids : []
                     if preset == nil && draft.modelIDs.isEmpty && result.ids.count == 1 { draft.models = result.ids[0] }
                     validated = true
+                    PocketFeedback.announce(result.message)
+                    if preset == nil && draft.modelIDs.isEmpty {
+                        error = String(localized:"Connected. Choose the models you want to use, then save.")
+                        return
+                    }
                 } catch {
                     self.error = error.localizedDescription
                     localFailure = base.host.map(BrowserAddress.isLocal) == true && error is URLError
+                    unverified = true
+                    return
                 }
-                return
             }
-            connection = "This provider checks its credentials on the first request."
-            validated = true; return
         }
         do {
             try book.changeProviders { library in
@@ -523,8 +547,11 @@ private struct ProviderEditor: View {
          .toolbar {
              if login == nil && preset?.fields.isEmpty != true {
                  ToolbarItem(placement:.confirmationAction) {
-                     Button(validated ? "Save Provider" : "Check Connection") { Task { await saveOrCheck() } }.keyboardShortcut("s")
-                         .disabled(!book.canEditProviders || !loaded || !valid || !dirty || testing).accessibilityIdentifier("save-provider")
+                     if testing { ProgressView().accessibilityLabel("Checking connection") }
+                     else {
+                         Button("Save") { Task { await saveOrCheck() } }.keyboardShortcut("s")
+                             .disabled(!book.canEditProviders || !loaded || !valid || !dirty).accessibilityIdentifier("save-provider")
+                     }
                  }
              }
              if dirty && login == nil {
@@ -538,7 +565,6 @@ private struct ProviderEditor: View {
     }
     private var editor:some View {
         Form {
-            if testing { DelayedProgress("Checking connection…") }
             if let credentialKind { Label(credentialKind == "oauth" ? "Signed in" : "API key saved",systemImage:"checkmark.circle") }
             if let preset {
                 if let label = preset.oauth {
@@ -615,7 +641,15 @@ private struct ProviderEditor: View {
                 }
             }
             if let connection { Label(connection,systemImage:"checkmark.circle").accessibilityIdentifier("provider-connection") }
-            if !error.isEmpty { IssueLabel(error).accessibilityIdentifier("provider-error") }
+            if !error.isEmpty {
+                Section {
+                    IssueLabel(error).accessibilityIdentifier("provider-error")
+                    if unverified {
+                        Button("Save Without Checking") { Task { await saveOrCheck(force:true) } }
+                            .disabled(!book.canEditProviders || !valid).accessibilityIdentifier("save-unverified")
+                    }
+                } footer: { if unverified { Text("Pi will use these details anyway and report any problem when you send a message.") } }
+            }
             if localFailure { Section { Button("Open Settings") { if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) } } } footer: { Text("Allow Local Network access for PocketPi and check that the server is on this network.") } }
             Section {
                 if existing {

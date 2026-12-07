@@ -30,55 +30,59 @@ struct PiSettingsView: View {
                                         _ = try book.settings.backup()
                                         try book.settings.apply(["images.autoResize":false,"npmCommand":["bun"]])
                                         load()
-                                        book.rpc.reload(continuing:book.sessionPath,in:book.currentFolder)
+                                        // Restart through the settings state machine, so chat state stays consistent.
+                                        book.settingsWereReset()
                                     } catch { saveError = error.localizedDescription }
                                 }
                             } message: { Text("The current settings file will be backed up. Your chats and providers are kept.") }
                     }
                 }
                 Section {
-                    NavigationLink { InstructionsEditor(directory:book.rpc.workspace.state) } label: { Label("Standing instructions",systemImage:"text.badge.checkmark") }
+                    NavigationLink {
+                        InstructionsEditor(directory:book.rpc.workspace.state,heading:String(localized:"Standing Instructions"),
+                                           hint:String(localized:"Pi follows these instructions in every chat, in every folder."))
+                    } label: { Label("Standing Instructions",systemImage:"text.badge.checkmark") }
                     NavigationLink { PackageGallery(book:book) } label: { Label("Packages",systemImage:"shippingbox") }
-                    NavigationLink(value:ProviderRoute.providers) { Label("Models and Providers",systemImage:"cpu") }
-                    NavigationLink { BackgroundSettings(activity:book.background) } label: { Label("Background Activity",systemImage:"location") }
+                    NavigationLink(value:ProviderRoute.providers) { Label("Providers",systemImage:"key") }
+                    NavigationLink { BackgroundSettings(activity:book.background) } label: { Label("Background Activity",systemImage:"hourglass") }
                     NavigationLink { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty) } label: { Label("Web Search",systemImage:"globe") }
                 }
-                Section("Tool permissions") {
-                    permission("Commands and file edits",key:\.fileChanges)
-                    permission("Browser clicks and form input",key:\.browserChanges)
-                }
                 Section {
-                    Picker("Send during a task",selection:$duringTurn) {
-                        Text("Guide the current response").tag("steer"); Text("Send after this response").tag("followUp")
+                    permission("Commands and File Edits",key:\.fileChanges)
+                    permission("Browser Clicks and Form Input",key:\.browserChanges)
+                } header: { Text("Tool Permissions") } footer: { Text("Ask First shows each action for approval before Pi runs it.") }
+                Section {
+                    Picker("Messages During a Task",selection:$duringTurn) {
+                        Text("Add to the Task").tag("steer"); Text("Send After the Task").tag("followUp")
                     }
                     Picker("Steering Messages",selection:value("steeringMode","one-at-a-time")) {
-                        Text("One at a time").tag("one-at-a-time"); Text("All together").tag("all")
+                        Text("One at a Time").tag("one-at-a-time"); Text("All Together").tag("all")
                     }
                     Picker("Follow-up Messages",selection:value("followUpMode","one-at-a-time")) {
-                        Text("One at a time").tag("one-at-a-time"); Text("All together").tag("all")
+                        Text("One at a Time").tag("one-at-a-time"); Text("All Together").tag("all")
                     }
-                    Toggle("Show skill commands",isOn:value("enableSkillCommands",true))
-                } header: { Text("Chat") } footer: { Text("Steering messages guide Pi during a task. Follow-ups run after the task finishes.") }
+                    Toggle("Show Skill Commands",isOn:value("enableSkillCommands",true))
+                } header: { Text("Chat") } footer: { Text("Messages added to a task guide Pi while it works. Follow-ups wait until the task finishes.") }
                  .disabled(!loaded)
                 Section {
-                    Toggle("Summarize long chats",isOn:value("compaction.enabled",true))
+                    Toggle("Summarize Long Chats",isOn:value("compaction.enabled",true))
                     if value("compaction.enabled",true).wrappedValue {
-                        tokenPicker("Keep recent messages","compaction.keepRecentTokens",20000)
-                        tokenPicker("Room for the reply","compaction.reserveTokens",16384)
+                        tokenPicker("Keep Recent Messages","compaction.keepRecentTokens",20000)
+                        tokenPicker("Room for the Reply","compaction.reserveTokens",16384)
                     }
                 } header: { Text("Context") } footer: { Text("Higher values keep more recent messages or leave more space for Pi’s next reply.") }
                  .disabled(!loaded)
                 Section {
-                    Toggle("Retry temporary errors",isOn:value("retry.enabled",true)).accessibilityIdentifier("retry-enabled")
+                    Toggle("Retry Temporary Errors",isOn:value("retry.enabled",true)).accessibilityIdentifier("retry-enabled")
                     if value("retry.enabled",true).wrappedValue {
                         let limit = value("retry.maxRetries",3)
-                        Stepper(value:limit,in:1...10) { LabeledContent("Maximum retries",value:limit.wrappedValue.formatted()) }
+                        Stepper(value:limit,in:1...10) { LabeledContent("Maximum Retries",value:limit.wrappedValue.formatted()) }
                     }
                 } header: { Text("Connection") }
                  .disabled(!loaded)
                 Section {
-                    Toggle("Block images sent to the model",isOn:value("images.blockImages",false))
-                    Toggle("Resize large images",isOn:value("images.autoResize",false))
+                    Toggle("Block Images Sent to the Model",isOn:value("images.blockImages",false))
+                    Toggle("Resize Large Images",isOn:value("images.autoResize",false))
                 } header: { Text("Images") } footer: { Text("Blocking images can prevent the model from seeing photos and tool results. Resizing in Pi also applies to images opened by tools.") }
                  .disabled(!loaded)
                 Section {
@@ -90,8 +94,10 @@ struct PiSettingsView: View {
                     NavigationLink("About PocketPi") { PocketAbout() }
                 }
                 if book.settingsNeedRestart {
-                    Label(book.busy ? "These settings apply after Pi finishes the current task." : "These settings apply when you close Settings.",systemImage:"info.circle")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    // A footer under the last group, not a loose row: Pi restarts to apply these.
+                    Section {} footer: {
+                        Label(book.busy ? "Pi restarts to apply these settings when the current task finishes." : "Pi restarts to apply these settings when you close Settings.",systemImage:"arrow.clockwise.circle")
+                    }
                 }
             }.animation(.pocketLayout(reduceMotion),value:value("retry.enabled",true).wrappedValue)
              .animation(.pocketLayout(reduceMotion),value:value("compaction.enabled",true).wrappedValue)
@@ -110,9 +116,9 @@ struct PiSettingsView: View {
             do { try AgentControls.update { $0[keyPath:key] = value }; controls[keyPath:key] = value }
             catch { saveError = error.localizedDescription }
         })) {
-            Text("Ask first").tag("ask")
-            Text("Always allow").tag("allow")
-            Text("Never allow").tag("deny")
+            Text("Ask First").tag("ask")
+            Text("Always Allow").tag("allow")
+            Text("Never Allow").tag("deny")
         }
     }
     private func load() {

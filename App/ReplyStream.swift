@@ -89,3 +89,18 @@ struct ObservedPanel<Content:View>: View {
     }
     func reset() { states.removeAll() }
 }
+
+/// Live reasoning streams token by token; reading it here keeps those updates out of the transcript rows.
+struct LiveReasoningRow:View {
+    let book:Notebook
+    @Binding var expanded:Bool
+    var body:some View {
+        if !book.liveThinking.isEmpty {
+            DisclosureGroup(isExpanded:$expanded) {
+                Text(verbatim:book.liveThinking).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            } label: {
+                Text("Thinking…").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            }.disclosureGroupStyle(TranscriptDisclosure(id:"live-reasoning"))
+        }
+    }
+}

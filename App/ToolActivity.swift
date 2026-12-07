@@ -13,7 +13,7 @@ struct ToolActivity:View {
             if expanded {
                 LazyVStack(alignment:.leading,spacing:0) {
                     if steps.isEmpty {
-                        Text("Waiting for Pi").font(.subheadline).foregroundStyle(.secondary).padding(.vertical,6)
+                        Text("Waiting for Pi…").font(.subheadline).foregroundStyle(.secondary).padding(.vertical,6)
                     }
                     ForEach(steps.indices,id:\.self) { index in
                         ToolStep(tool:steps[index],last:index == steps.count-1,working:working,openFile:openFile,stored:memory?.binding("step." + (steps[index].id ?? String(index))),openLink:openLink)
@@ -21,7 +21,8 @@ struct ToolActivity:View {
                 }.padding(.leading,6)
             }
         } label: {
-            ActivityLabel(working:working,count:steps.count,action:steps.last?.label,failed:steps.last?.failed == true)
+            ActivityLabel(working:working,count:steps.count,action:steps.last.map { $0.summary.isEmpty ? $0.label : $0.label + " · " + $0.summary },
+                          failed:steps.last?.failed == true)
         }.disclosureGroupStyle(TranscriptDisclosure(id:"tool-" + (steps.first?.name ?? "pending")))
     }
 }
@@ -34,23 +35,27 @@ private struct ActivityLabel:View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sweeping = false
     private var title:String {
-        if working { return String(localized:"Working…") }
-        if count == 1 { return (action ?? "Action") + (failed ? " · Failed" : "") }
-        return "\(count) actions" + (failed ? " · Last action failed" : "")
+        if working { return action.map { $0 + "…" } ?? String(localized:"Working…") }
+        if count == 1 { return action ?? String(localized:"1 step") }
+        return String(localized:"\(count) steps")
     }
     var body:some View {
         HStack(spacing:PocketSpacing.small) {
             if working && reduceMotion { ProgressView().controlSize(.mini).accessibilityHidden(true) }
-            Text(verbatim:title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).contentTransition(.opacity)
+            if failed && !working { Image(systemName:"exclamationmark.circle.fill").font(.subheadline).foregroundStyle(.red).accessibilityLabel("Last step failed") }
+            Text(verbatim:title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).contentTransition(.opacity)
                 .overlay {
                     if working && !reduceMotion {
                         GeometryReader { bounds in
                             LinearGradient(colors:[.clear,.primary.opacity(0.85),.clear],startPoint:.leading,endPoint:.trailing)
                                 .frame(width:bounds.size.width*0.7)
                                 .offset(x:bounds.size.width*(sweeping ? 1 : -0.7))
-                        }.mask(Text(verbatim:title).font(.subheadline.weight(.medium)))
+                        }.mask(Text(verbatim:title).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle))
+                         // Scoped to the highlight: a repeating withAnimation in onAppear also animated the row's own
+                         // position, so the label drifted whenever the transcript moved.
+                         .animation(.linear(duration:1.8).repeatForever(autoreverses:false),value:sweeping)
                          .allowsHitTesting(false).accessibilityHidden(true)
-                         .onAppear { sweeping = false; withAnimation(.linear(duration:1.8).repeatForever(autoreverses:false)) { sweeping = true } }
+                         .onAppear { sweeping = true }
                          .onDisappear { sweeping = false }
                     }
                 }
@@ -80,7 +85,7 @@ private struct ToolStep:View {
             } label: {
                 Text(verbatim:tool.summary.isEmpty ? tool.label : tool.label + " · " + tool.summary).font(.subheadline)
                     .foregroundStyle(.secondary).multilineTextAlignment(.leading).lineLimit(expanded ? nil : 2)
-                if tool.failed { Image(systemName:"exclamationmark.circle").accessibilityLabel("Error") }
+                if tool.failed { Image(systemName:"exclamationmark.circle.fill").font(.subheadline).foregroundStyle(.red).accessibilityLabel("Failed") }
             }.disclosureGroupStyle(TranscriptDisclosure(id:"activity-step-" + (tool.id ?? tool.name)))
         }
     }
@@ -111,7 +116,11 @@ private struct ToolDetails:View {
                 }
             }
             ForEach(tool.photos.indices,id:\.self) { ChatPhoto(data:tool.photos[$0]) }
-            if let progress = tool.progress { Text(verbatim:progress).font(.callout) }
+            if let note = tool.note, !note.isEmpty {
+                Text(verbatim:note).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(8)
+            }
+            // Live output only until the result arrives; afterwards the result box shows it once.
+            if tool.result == nil, let progress = tool.progress { OutputText(label:String(localized:"Output"),text:progress) }
             if let code = tool.exitCode { Text("Exit status \(code)").font(.caption).foregroundStyle(.secondary) }
             if let result = tool.result {
                 if let page = tool.searchPage {
@@ -124,7 +133,7 @@ private struct ToolDetails:View {
                         Button("Load Complete Output") { Task { fullOutput = await Task.detached { try? String(contentsOf:url,encoding:.utf8) }.value } }
                     }
                 }
-            } else { Text(working ? "Running…" : "No result was recorded").font(.caption).foregroundStyle(.secondary) }
+            } else if tool.progress == nil { Text(working ? "Running…" : "No result was recorded").font(.caption).foregroundStyle(.secondary) }
         }.padding(.vertical,5)
     }
 }

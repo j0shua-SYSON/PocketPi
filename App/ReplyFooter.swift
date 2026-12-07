@@ -24,8 +24,9 @@ struct ReplyFooter:View {
     @Environment(\.horizontalSizeClass) private var widthClass
 
     var body:some View {
-        HStack(spacing:2) {
-            CopyAction(title:String(localized:"Copy reply"),leading:true) {
+        // Every action is a centred 44 pt target; the row shifts left so the first glyph lines up with the text.
+        HStack(spacing:0) {
+            CopyAction(title:String(localized:"Copy reply")) {
                 let content = NSMutableAttributedString(attributedString:ReplyMarkdown.render(reply.text,traits:UITraitCollection.current))
                 let range = NSRange(location:0,length:content.length)
                 content.removeAttribute(.foregroundColor,range:range)
@@ -36,26 +37,30 @@ struct ReplyFooter:View {
             }.contextMenu { Button("Copy as Markdown") { UIPasteboard.general.string = reply.text } }
             ShareLink(item:SharedReply(reply:reply),preview:SharePreview("Pi Reply")) {
                 Image(systemName:"square.and.arrow.up").pocketIconTarget()
-            }.accessibilityLabel("Share reply")
-            if let regenerate { Button("Try Again",systemImage:"arrow.clockwise",action:regenerate).labelStyle(.iconOnly).pocketIconTarget() }
+            }.buttonStyle(PocketPress()).accessibilityLabel("Share reply")
+            if let regenerate {
+                // Pi retries by branching into a new chat, so the glyph and label say so.
+                Button(action:regenerate) { Image(systemName:"arrow.triangle.branch").pocketIconTarget() }
+                    .buttonStyle(PocketPress()).accessibilityLabel("Retry in New Branch")
+            }
             if !reply.sources.isEmpty {
                 Button { showSources = true } label: {
                     HStack(spacing:PocketSpacing.tight) {
                         Image(systemName:"globe")
                         Text("\(reply.sources.count) sources").font(.subheadline)
-                    }.padding(.horizontal,6).frame(minHeight:44)
-                }.accessibilityIdentifier("reply-sources")
+                    }.padding(.horizontal,6).frame(minHeight:44).contentShape(Rectangle())
+                }.buttonStyle(PocketPress()).accessibilityIdentifier("reply-sources")
                  .popover(isPresented:$showSources,attachmentAnchor:.rect(.bounds),arrowEdge:.bottom) {
                      NavigationStack {
                          List(reply.sources) { hit in
                              SourceButton(hit:hit) { url in showSources = false; openLink(url) }
                          }.navigationTitle("Search Sources").navigationBarTitleDisplayMode(.inline)
-                          .toolbar { if widthClass != .regular { SheetClose { showSources = false } } }
+                          .toolbar { if widthClass != .regular { ToolbarItem(placement:.confirmationAction) { SheetClose { showSources = false } } } }
                      }.frame(idealWidth:widthClass == .regular ? 380 : nil,idealHeight:widthClass == .regular ? 370 : nil)
                       .presentationCompactAdaptation(.sheet).presentationDetents(textSize.isAccessibilitySize ? [.large] : [.medium,.large])
                  }
             }
-        }.buttonStyle(.plain).font(.body).foregroundStyle(.secondary)
+        }.font(.body).foregroundStyle(.secondary).padding(.leading,-12)
     }
 }
 
@@ -83,18 +88,19 @@ struct CopyAction:View {
     var body:some View {
         Button {
             copy()
-            copied = true
+            // Content transitions only play inside an animated transaction.
+            withAnimation(.snappy(duration:0.2)) { copied = true }
         } label: {
             Image(systemName:copied ? "checkmark" : "doc.on.doc")
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width:44,height:44,alignment:leading ? .leading : .center)
+                .frame(minWidth:44,minHeight:44,alignment:leading ? .leading : .center)
                 .contentShape(Rectangle())
         }.buttonStyle(PocketPress()).accessibilityLabel(title)
          .accessibilityValue(copied ? String(localized:"Copied") : "")
          .sensoryFeedback(.success,trigger:copied) { _,new in new }
          .task(id:copied) {
              guard copied else { return }
-             do { try await Task.sleep(for:.seconds(2)); copied = false } catch {}
+             do { try await Task.sleep(for:.seconds(2)); withAnimation(.snappy(duration:0.2)) { copied = false } } catch {}
          }
     }
 }

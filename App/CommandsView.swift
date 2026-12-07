@@ -23,11 +23,12 @@ struct CommandsView: View {
                         Section(group.title) {
                             ForEach(entries) { command in
                                 Button { choose(command) } label: {
+                                    // The whole row is the target, not just the text.
                                     VStack(alignment: .leading, spacing:PocketSpacing.tight) {
-                                        Text(command.title).foregroundStyle(.primary)
-                                        Text("/" + command.name).font(.caption.monospaced()).foregroundStyle(.secondary)
-                                        if !command.detail.isEmpty { Text(command.detail).font(.footnote).foregroundStyle(.secondary).adaptiveLines(2) }
-                                    }
+                                        Text(verbatim:command.title).foregroundStyle(Color.primary)
+                                        Text(verbatim:"/" + command.name).font(.caption.monospaced()).foregroundStyle(Color.secondary)
+                                        if !command.detail.isEmpty { Text(verbatim:command.detail).font(.footnote).foregroundStyle(Color.secondary).adaptiveLines(2) }
+                                    }.frame(maxWidth:.infinity,minHeight:44,alignment:.leading).contentShape(Rectangle())
                                 }.buttonStyle(.plain).accessibilityIdentifier("pi-command-" + command.name)
                                  .listRowBackground(highlighted == command.id ? Color.accentColor.opacity(0.12) : nil)
                             }
@@ -38,7 +39,7 @@ struct CommandsView: View {
             .overlay {
                 if !loaded { DelayedProgress("Loading commands…") }
                 else if rows.isEmpty && !search.isEmpty { ContentUnavailableView.search(text:search) }
-                else if rows.isEmpty { ContentUnavailableView("No commands yet", systemImage:"sparkles",description:Text("Install a package with a skill, extension or prompt template.")) }
+                else if rows.isEmpty { ContentUnavailableView("No Commands Yet", systemImage:"sparkles",description:Text("Install a package with a skill, extension or prompt template.")) }
             }
             .navigationTitle("Skills and Commands").navigationBarTitleDisplayMode(.inline)
             .pickerSearch("Search commands",text:$search)
@@ -46,7 +47,7 @@ struct CommandsView: View {
             .onChange(of: search) { highlighted = nil }
             .onKeyPress(.downArrow) { move(1, rows: rows) }
             .onKeyPress(.upArrow) { move(-1, rows: rows) }
-            .toolbar { if !popover { SheetClose { dismiss() } } }
+            .toolbar { if !popover { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } } }
         }
     }
     private func move(_ offset: Int, rows: [PiCommand]) -> KeyPress.Result {

@@ -223,7 +223,7 @@ final class PocketPiTests: XCTestCase {
         expectTerminal("ARRO-WX",on:resumed,in:app)
         resumed.typeText("exit 7\n")
         XCTAssertTrue(app.staticTexts["Shell ended with status 7."].waitForExistence(timeout:15),app.debugDescription)
-        app.buttons["Start Shell"].tap()
+        app.buttons["Restart Shell"].firstMatch.tap()
         let restarted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value CONTAINS '#'"),object:resumed)
         XCTAssertEqual(XCTWaiter.wait(for:[restarted],timeout:30),.completed,app.debugDescription)
         app.buttons["Chat"].firstMatch.tap()
@@ -298,7 +298,7 @@ final class PocketPiTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for:[changedAddress],timeout:8),.completed,"The address field did not follow the page navigation.")
         app.buttons["Chat"].firstMatch.tap()
         if tablet {
-            let search = app.searchFields["Search chats"].firstMatch
+            let search = app.searchFields["Search Chats"].firstMatch
             XCTAssertTrue(search.waitForExistence(timeout:8))
             search.tap()
             search.typeText("fixture")
@@ -330,7 +330,7 @@ final class PocketPiTests: XCTestCase {
         let inserted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value BEGINSWITH '/check-project'"),object:composer)
         XCTAssertEqual(XCTWaiter.wait(for:[inserted],timeout:10),.completed,app.debugDescription)
         add.tap()
-        app.buttons["Web Search"].firstMatch.tap()
+        app.buttons["Search the Web"].firstMatch.tap()
         let query = app.searchFields["Search the web"].firstMatch
         XCTAssertTrue(query.waitForExistence(timeout:8),app.debugDescription)
         query.tap(); query.typeText("PocketPi native search\n")
@@ -373,11 +373,14 @@ final class PocketPiTests: XCTestCase {
         saveProvider.tap()
         XCTAssertTrue(app.descendants(matching:.any)["provider-error"].firstMatch.waitForExistence(timeout:16),app.debugDescription)
         key.tap(); key.typeText("-key")
-        saveProvider.tap()
-        XCTAssertTrue(app.descendants(matching:.any)["provider-connection"].firstMatch.waitForExistence(timeout:16),app.debugDescription)
+        // Save checks the connection and, when it passes with one model, saves in the same tap.
         saveProvider.tap()
         let saved = app.buttons["provider-ui-check"].firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout:12),app.debugDescription)
+        if !saved.waitForExistence(timeout:16) {
+            XCTAssertTrue(app.descendants(matching:.any)["provider-connection"].firstMatch.exists,app.debugDescription)
+            saveProvider.tap()
+            XCTAssertTrue(saved.waitForExistence(timeout:12),app.debugDescription)
+        }
         XCTAssertTrue(app.buttons["provider-fixture"].firstMatch.exists)
         saved.tap()
         let remove = app.buttons["remove-provider"].firstMatch
@@ -518,7 +521,7 @@ final class PocketPiTests: XCTestCase {
         selectTestModel(in:app)
         for caption in ["","Caption proof"] {
             add.tap()
-            app.buttons["Photo"].firstMatch.tap()
+            app.buttons["Photo Library"].firstMatch.tap()
             pickPhoto(in:app)
             if !caption.isEmpty {
                 let composer = app.descendants(matching:.any)["composer"].firstMatch
@@ -616,7 +619,7 @@ final class PocketPiTests: XCTestCase {
         XCTAssertEqual(inline.value as? String,expected)
         XCTAssertFalse(app.textViews["full-message-editor"].exists)
         app.buttons["Add to Message"].firstMatch.tap()
-        app.buttons["Web Search"].firstMatch.tap()
+        app.buttons["Search the Web"].firstMatch.tap()
         let query = app.searchFields["Search the web"].firstMatch
         query.tap(); query.typeText("PocketPi native search\n")
         let hit = app.buttons["Add Search proof to message"].firstMatch
@@ -737,9 +740,9 @@ final class PocketPiTests: XCTestCase {
         launchChat(app,fresh:true)
         for external in [false, true] {
             app.buttons["Add to Message"].firstMatch.tap()
-            app.buttons["File"].firstMatch.tap()
+            app.buttons["Attach File"].firstMatch.tap()
             if external {
-                app.buttons["Browse in Files"].firstMatch.tap()
+                app.buttons["browse-in-files"].firstMatch.tap()
                 try openFilesContainer("PocketPi",containing:"Attach fixture",in:app)
                 try XCTUnwrap(filesItem("Attach fixture",in:app,timeout:25),app.debugDescription).tap()
                 let open = app.buttons["Open"].firstMatch
@@ -765,11 +768,11 @@ final class PocketPiTests: XCTestCase {
         app.launch()
         if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
         app.buttons["Folders"].firstMatch.tap()
-        let mount = app.buttons["Add Folder…"]
+        let mount = app.buttons["add-folder"]
         let booted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true"),object:mount)
         XCTAssertEqual(XCTWaiter.wait(for:[booted],timeout:180),.completed,app.debugDescription)
         mount.tap()
-        app.buttons["Browse in Files"].firstMatch.tap()
+        app.buttons["browse-in-files"].firstMatch.tap()
         capture(app,"Files folder picker")
         try openFilesContainer("Provider fixture",containing:"Clipboard project",in:app)
         XCTAssertNotNil(filesItem("Clipboard project",in:app,timeout:25),app.debugDescription)
@@ -816,7 +819,7 @@ final class PocketPiTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         app.buttons["Folders"].firstMatch.tap()
-        let mount = app.buttons["Add Folder…"].firstMatch
+        let mount = app.buttons["add-folder"].firstMatch
         let enabled = NSPredicate(format:"exists == true AND enabled == true")
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:mount)],timeout:180),.completed,app.debugDescription)
         mount.tap()

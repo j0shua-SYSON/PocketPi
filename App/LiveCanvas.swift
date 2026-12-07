@@ -11,24 +11,33 @@ struct LiveCanvas: View {
     @State private var pending: CanvasEvent?
     @State private var issue: String?
     @Environment(\.scenePhase) private var phase
-    private var directory: URL? { visible && phase == .active ? book.canvasDirectory : nil }
+    /// The page stays loaded while Canvas is off screen; only the file watcher pauses. Removing the web view
+    /// whenever the tab or the app went inactive lost form input and scroll position.
+    private var directory: URL? { book.canvasDirectory }
+    private var active:Bool { visible && phase == .active }
     var body: some View {
         surface.navigationTitle("Canvas")
-            .toolbar { ToolbarItemGroup(placement:.primaryAction) {
-                Button("Return to chat",systemImage:"bubble.left.and.bubble.right",action:chat)
-                Menu {
-                    Button("Reload",systemImage:"arrow.clockwise") { refresh &+= 1; issue = nil; watch.start(directory) }
-                    Button("Inspect Source",systemImage:"chevron.left.forwardslash.chevron.right") { inspecting = true }.disabled(watch.paths.isEmpty)
-                    Button("Full Screen",systemImage:"arrow.up.left.and.arrow.down.right") { fullscreen = true }
-                } label: { Label("Canvas options",systemImage:"ellipsis.circle") }
-            } }
-            .onChange(of:directory,initial:true) { _,url in pending = nil; issue = nil; watch.start(url) }
+            .toolbar {
+                ToolbarItem(placement:.primaryAction) { Button("Return to chat",systemImage:"bubble.left.and.bubble.right",action:chat) }
+                if #available(iOS 26,*) { ToolbarSpacer(.fixed,placement:.primaryAction) }
+                ToolbarItem(placement:.primaryAction) {
+                    Menu {
+                        Button("Reload",systemImage:"arrow.clockwise") { refresh &+= 1; issue = nil; watch.start(directory) }
+                        Button("Inspect Source",systemImage:"chevron.left.forwardslash.chevron.right") { inspecting = true }.disabled(watch.paths.isEmpty)
+                        Button("Full Screen",systemImage:"arrow.up.left.and.arrow.down.right") { fullscreen = true }
+                    } label: {
+                        if #available(iOS 26,*) { Label("Canvas options",systemImage:"ellipsis") } else { Label("Canvas options",systemImage:"ellipsis.circle") }
+                    }
+                }
+            }
+            .onChange(of:directory,initial:true) { _,url in pending = nil; issue = nil; watch.start(url); if !active { watch.pause() } }
+            .onChange(of:active) { _,now in if now { watch.resume() } else if !fullscreen { watch.pause() } }
             .onChange(of:book.composerID) { pending = nil }
-            .onDisappear { if !fullscreen { watch.stop() } }
-            .onAppear { watch.start(directory) }
+            // Cancelling the sources closes their file handles when the view goes away (iPad rebuilds it per visit).
+            .onDisappear { if !fullscreen { watch.pause() } }
             .fullScreenCover(isPresented:$fullscreen) {
                 NavigationStack { panel.navigationTitle("Canvas").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { fullscreen = false } } } }
+                    .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { fullscreen = false } } } }
             }
             .sheet(isPresented:$inspecting) { if let directory { CanvasSource(directory:directory,paths:watch.paths) } }
     }
@@ -41,10 +50,15 @@ struct LiveCanvas: View {
                 CanvasWebView(directory:directory,revision:watch.revision &+ refresh,session:book.composerID,folder:book.currentFolder,receive:{ if pending == nil { pending = $0 } },failure:{ issue = $0 })
                     .id(directory)
             } else {
-                ContentUnavailableView("Your canvas",systemImage:"rectangle.on.rectangle",description:Text("Ask Pi to build a chart, form or interactive page. The preview updates as Pi edits your workspace."))
-                Button("Go to Chat",action:{ fullscreen = false; chat() }).buttonStyle(.borderedProminent)
+                ContentUnavailableView {
+                    Label("Your Canvas",systemImage:"rectangle.on.rectangle")
+                } description: {
+                    Text("Ask Pi to build a chart, form or interactive page. The preview updates as Pi edits your workspace.")
+                } actions: {
+                    Button("Go to Chat",action:{ fullscreen = false; chat() }).buttonStyle(.borderedProminent)
+                }
             }
-            if let issue { Text(issue).font(.footnote).foregroundStyle(.secondary).padding(8) }
+            if let issue { IssueLabel(issue).font(.footnote).noticeBanner() }
             if let item = pending {
                 Divider()
                 VStack(alignment:.leading,spacing:8) {
@@ -76,7 +90,7 @@ private struct CanvasSource: View {
                 Picker("File",selection:$path) { ForEach(paths,id:\.self) { Text($0).tag($0) } }.pickerStyle(.menu)
                 ScrollView([.horizontal,.vertical]) { Text(verbatim:source).font(.system(.footnote,design:.monospaced)).textSelection(.enabled).padding() }
                     .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-            }.navigationTitle("Canvas Source").toolbar { ToolbarItem(placement:.confirmationAction) { Button("Done") { dismiss() } } }
+            }.navigationTitle("Canvas Source").navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
                 .task(id:path) {
                     let selected = path
                     let value = await Task.detached(priority:.userInitiated) {

@@ -76,7 +76,16 @@ final class Notebook {
     private var deleteAfterSwitch:String?
     private var sessionNames:[String:String] = UserDefaults.standard.dictionary(forKey:"sessionTitles") as? [String:String] ?? [:]
     var activeTitle:String {
-        sessions.first { $0.id == sessionPath }?.name ?? pending.first?.text ?? ""
+        if let openingSession { return openingSession.name }
+        if let saved = sessions.first(where:{ $0.id == sessionPath }) { return saved.name }
+        guard let first = pending.first else { return "" }
+        return Self.title(for:first.draft)
+    }
+    /// A chat's provisional title: its first line of text, or the first attachment's name.
+    static func title(for draft:SavedDraft) -> String {
+        let text = draft.text.trimmingCharacters(in:.whitespacesAndNewlines)
+        if let line = text.split(whereSeparator:\.isNewline).first { return String(line.prefix(80)) }
+        return draft.attachments.first.map { $0.isPhoto ? String(localized:"Attached photo") : $0.name } ?? ""
     }
     func sessionFile(_ id:String) -> URL? {
         SessionIndex.url(for:id,in:rpc.workspace.state.appendingPathComponent("sessions"))
@@ -132,6 +141,8 @@ final class Notebook {
         currentFolder = folder
         composerID = id
         composerIDs[key] = id
+        // Know about saved providers before the first frame, so returning users never see the welcome screen flash.
+        refreshProviders()
     }
     private var resumingEmptyDraft = false
     private(set) var openingSession:SavedSession?
@@ -141,6 +152,9 @@ final class Notebook {
     private var createdHistoryRequest:String?
     var changingSession:Bool { creatingSession || openingSession != nil }
     var canStartSession:Bool { ready && !history.awaitingStartup && !busy && !changingSession }
+    /// The open chat has nothing in it yet, so "New Chat" only needs to show it.
+    var currentChatIsEmpty:Bool { lines.isEmpty && pending.isEmpty && !busy && !changingSession && !stream.hasText && history.error == nil }
+    var canOpenNewChat:Bool { currentChatIsEmpty || canStartSession }
     private var switchRequest:String?
     private var switchingTo:String?
     private var transcriptRequest:String?
@@ -151,7 +165,8 @@ final class Notebook {
     private(set) var stopping = false
     private var agentRunning = false
     var busy = false { didSet {
-        if busy != oldValue { PocketFeedback.announce(busy ? "Pi is replying." : "Pi finished.") }
+        // A crash reports itself; announcing "finished" first would be wrong.
+        if busy != oldValue && runtimeFailure == nil { PocketFeedback.announce(busy ? String(localized:"Pi is working.") : String(localized:"Pi finished.")) }
         if busy && !oldValue { workStart = lines.count }
         background.set("turn",active:busy)
     } }
@@ -213,7 +228,8 @@ final class Notebook {
             } else if !issues.isEmpty { issues.removeFirst() }
         }
     }
-    private func rpcFailure(_ detail:String?,fallback:String) -> String {
+    /// A plain-language reading of a provider or runtime error, or nil when it isn't one of the common cases.
+    static func describeFailure(_ detail:String?,online:Bool = true) -> String? {
         let raw = detail?.lowercased() ?? ""
         if raw.contains("401") || raw.contains("403") || raw.contains("api key") || raw.contains("unauthorized") {
             return String(localized:"The provider didn’t accept these credentials. Open Providers to check your key or sign in again.")
@@ -221,10 +237,19 @@ final class Notebook {
         if raw.contains("429") || raw.contains("rate limit") || raw.contains("quota") {
             return String(localized:"The provider reached its usage limit. Try again later or choose a different model.")
         }
-        if !networkAvailable || raw.contains("network") || raw.contains("timed out") || raw.contains("fetch failed") {
+        if raw.contains("context") && (raw.contains("length") || raw.contains("too long") || raw.contains("exceed")) {
+            return String(localized:"This chat is longer than the model can read. Compact it from Chat Info or start a new chat.")
+        }
+        if raw.contains("overloaded") || raw.contains(" 503") || raw.contains(" 529") {
+            return String(localized:"The provider is busy right now. Try again in a moment.")
+        }
+        if !online || raw.contains("network") || raw.contains("timed out") || raw.contains("fetch failed") {
             return String(localized:"PocketPi couldn’t reach the provider. Check your connection and try again.")
         }
-        return fallback
+        return nil
+    }
+    private func rpcFailure(_ detail:String?,fallback:String) -> String {
+        Self.describeFailure(detail,online:networkAvailable) ?? fallback
     }
     private func reportRPC(_ command:String?,detail:String?) {
         if let detail { Logger(subsystem:"com.j0shua.PocketPi",category:"Pi").error("Request \(command ?? "unknown",privacy:.public) failed: \(detail,privacy:.private)") }
@@ -383,12 +408,15 @@ final class Notebook {
                 self.sessionPath = nil
                 self.lines = []
                 self.transcriptIdentity = UUID()
-                self.stream.reset()
+                self.stream.reset(); self.liveThinking = ""; self.turnStatus = nil; self.noticeText = nil
                 self.pending = []
                 self.scanGeneration += 1
             }
+            let changedFolder = self.currentFolder != id
             self.folders = rows
             self.currentFolder = id
+            // List the new folder's chats now rather than waiting for Pi, which may not start without a provider.
+            if changedFolder { self.listingSessions = true; self.refreshSessions() }
         } }
         rpc.folderIssue = { [weak self] issue in DispatchQueue.main.async { self?.folderError = issue } }
         rpc.notice = { [weak self] message in DispatchQueue.main.async { self?.problem = message } }
@@ -422,9 +450,10 @@ final class Notebook {
         }
         rpc.failed = { [weak self] error,canRetry in DispatchQueue.main.async {
             guard let self else { return }
-            self.ready = false; self.agentRunning = false; self.busy = false; self.phase = .stopped; self.stream.reset(); self.stopping = false
-            self.background.set("install",active:false)
             self.runtimeFailure = RuntimeFailure(message:error,canRetry:canRetry)
+            self.ready = false; self.agentRunning = false; self.busy = false; self.phase = .stopped; self.stream.reset(); self.stopping = false
+            self.liveThinking = ""; self.turnStatus = nil
+            self.background.set("install",active:false)
             UIAccessibility.post(notification:.announcement,argument:error)
             self.deleteAfterSwitch = nil
             self.endSessionSwitch()
@@ -657,6 +686,9 @@ final class Notebook {
     private var settingsClosed = true
     func beginSettings() { settingsClosed = false }
     func searchServiceChanged() { settingsNeedRestart = true; applyClosedSettings() }
+    /// A reset rewrites the settings file; Pi restarts through the normal path when Settings closes and Pi is idle,
+    /// rather than a direct reload that left chat state believing Pi was still ready.
+    func settingsWereReset() { settingsNeedRestart = true; applyClosedSettings() }
     func setPreference(_ key:String,value:Any) throws {
         try settings.stage(key,value:value)
         let live:[String:(String,String)] = ["steeringMode":("set_steering_mode","mode"),"followUpMode":("set_follow_up_mode","mode"),
@@ -707,7 +739,7 @@ final class Notebook {
         let prompt = PendingPrompt(draft: draft, photos: photos, position:lines.count, queue: busy ? mode : nil)
         pending.append(prompt)
         if let path = sessionPath, !sessions.contains(where:{ $0.id == path }) {
-            let name = String(text.trimmingCharacters(in:.whitespacesAndNewlines).prefix(80))
+            let name = Self.title(for:draft)
             sessions.insert(SavedSession(id:path,name:name.isEmpty ? String(localized:"Attached photo") : name,date:Date(),cwd:folders.first { $0.id == currentFolder }?.point ?? "/workspace"),at:0)
         }
         args["type"] = "prompt"; args["id"] = prompt.id
@@ -729,7 +761,11 @@ final class Notebook {
                 if self.scanGeneration == generation {
                     let previous = Dictionary(self.sessions.map { ($0.id,$0) },uniquingKeysWith:{ a,_ in a })
                     let changed = found.filter { row in previous[row.id]?.name != row.name || previous[row.id]?.date != row.date }
-                    self.sessions = found; self.listingSessions = false
+                    var rows = found
+                    // Pi writes a new chat's file after its first reply; keep the open chat listed until then.
+                    if let path = self.sessionPath, let open = previous[path], !rows.contains(where:{ $0.id == path }),
+                       self.sessionFile(path) == nil, !self.pending.isEmpty || !self.lines.isEmpty { rows.insert(open,at:0) }
+                    self.sessions = rows; self.listingSessions = false
                     if !changed.isEmpty { self.sessionQueue.async { ChatSpotlight.update(changed) } }
                 }
             }
@@ -757,7 +793,7 @@ final class Notebook {
     }
     func newSession() {
         guard canStartSession else { return }
-        if deleteAfterSwitch == nil && lines.isEmpty && pending.isEmpty { return }
+        if deleteAfterSwitch == nil && lines.isEmpty && pending.isEmpty && history.error == nil { return }
         let id = UUID().uuidString
         history.invalidate()
         createRequest = id
@@ -862,8 +898,9 @@ final class Notebook {
                     modelRequest = nil
                     requestedModel = nil
                     model = reportedModel
-                    modelCatalogDetail = item["error"] as? String
-                    modelCatalogError = rpcFailure(modelCatalogDetail,fallback:String(localized:"Pi couldn’t switch models. Choose an available model and try again."))
+                    // The picker has already closed, so say so in the chat rather than inside it.
+                    noticeText = rpcFailure(item["error"] as? String,fallback:String(localized:"Pi couldn’t switch models. Choose an available model and try again."))
+                    noticeIsError = true
                     if let reportedModel { rememberModel(reportedModel) }
                     return
                 }
@@ -1021,7 +1058,13 @@ final class Notebook {
                 liveThinking = ""
             }
         case "session_info_changed": refreshSessions()
-        case "extension_error": reportRPC("extension",detail:item["error"] as? String)
+        case "extension_error":
+            // Pi keeps running after an extension throws; a dismissible notice, not a blocking sheet every turn.
+            let detail = item["error"] as? String
+            if let detail { Logger(subsystem:"com.j0shua.PocketPi",category:"Pi").error("Extension failed: \(detail,privacy:.private)") }
+            let name = ((item["extensionPath"] as? String).map { ($0 as NSString).lastPathComponent }).flatMap { $0.isEmpty ? nil : $0 }
+            noticeText = name.map { String(localized:"\($0) ran into a problem. Pi is still working.") } ?? String(localized:"An extension ran into a problem. Pi is still working.")
+            noticeIsError = true
         case "extension_ui_request":
             guard let id = item["id"] as? String, let method = item["method"] as? String else { return }
             if ["select","input","confirm","editor"].contains(method) {

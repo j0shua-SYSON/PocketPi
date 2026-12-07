@@ -147,9 +147,6 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         view.isInspectable = UserDefaults.standard.object(forKey:"webInspector") as? Bool ?? true
         view.isFindInteractionEnabled = true
         view.underPageBackgroundColor = .systemBackground
-        let refresh = UIRefreshControl()
-        refresh.addAction(UIAction { [weak view] _ in view?.reload() },for:.valueChanged)
-        view.scrollView.refreshControl = refresh
         func observe<Value>(_ key:KeyPath<WKWebView,Value>) {
             observations.append(view.observe(key,options:[.new]) { [weak self] view,_ in
                 Task { @MainActor in self?.update(view) }
@@ -162,6 +159,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         observe(\.estimatedProgress)
         observe(\.hasOnlySecureContent)
         if !privateMode, let state = UserDefaults.standard.data(forKey:stateKey) { view.interactionState = state }
+        syncRefreshControl(view)
         hasWebView = true
         return view
     }
@@ -339,8 +337,22 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         pageTimeout = nil
         if let error { pending.reply.resume(throwing:error) } else { pending.reply.resume() }
     }
+    /// Pull to refresh only exists once there is a page; on a blank view it would spin forever.
+    private func syncRefreshControl(_ view:WKWebView) {
+        if view.url == nil {
+            view.scrollView.refreshControl?.endRefreshing()
+            view.scrollView.refreshControl = nil
+        } else if view.scrollView.refreshControl == nil {
+            let refresh = UIRefreshControl()
+            refresh.addAction(UIAction { [weak view, weak refresh] _ in
+                if view?.reload() == nil { refresh?.endRefreshing() }
+            },for:.valueChanged)
+            view.scrollView.refreshControl = refresh
+        }
+    }
     private func update(_ view: WKWebView) {
         let old = location
+        syncRefreshControl(view)
         updateLocation(view.url)
         if !old.isEmpty && location != old && !view.isLoading { completePage(pendingPage?.navigation) }
         title = view.title ?? ""
@@ -442,7 +454,9 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard action.targetFrame == nil, visible, child == nil else { return nil }
+        guard action.targetFrame == nil else { return nil }
+        // Off screen (Pi browsing) or with a popup already open, follow the link in place.
+        guard visible, child == nil else { webView.load(action.request); return nil }
         let page = WKWebView(frame:.zero,configuration:configuration)
         page.uiDelegate = self; child = page
         return page
@@ -561,20 +575,43 @@ private struct WebPage: UIViewRepresentable {
             if travel.y > 40 && travel.y > abs(travel.x)*1.35 && pan.velocity(in:view).y >= -40 { dismiss?() }
         }
     }
+    /// Pi can drive the page while the Browser tab is off screen, which parks the web view elsewhere in the window.
+    /// The host takes it back whenever it is on screen again, so the page is never left blank.
+    final class Host:UIView {
+        let web:WKWebView
+        init(web:WKWebView) { self.web = web; super.init(frame:.zero); adopt(force:true) }
+        required init?(coder:NSCoder) { fatalError("init(coder:) is not supported") }
+        override func didMoveToWindow() { super.didMoveToWindow(); if window != nil { adopt(force:true) } }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            adopt(force:false)
+            if web.superview === self { web.frame = bounds }
+        }
+        private func adopt(force:Bool) {
+            guard web.superview !== self else { return }
+            // Never pull the page out of another host that is showing it.
+            if !force, web.superview is Host, web.window != nil { return }
+            web.removeFromSuperview()
+            web.frame = bounds; web.autoresizingMask = [.flexibleWidth,.flexibleHeight]
+            addSubview(web)
+        }
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> Host {
         context.coordinator.bounces = web.scrollView.alwaysBounceVertical
         web.scrollView.panGestureRecognizer.addTarget(context.coordinator,action:#selector(Coordinator.scrollEnded(_:)))
         web.accessibilityElementsHidden = false
-        return web
+        return Host(web:web)
     }
-    func updateUIView(_ view: WKWebView, context: Context) {
+    func updateUIView(_ host: Host, context: Context) {
+        let view = host.web
         context.coordinator.scrolling = scrolling
         context.coordinator.dismiss = editingAddress ? dismissAddress : nil
         view.scrollView.alwaysBounceVertical = editingAddress || context.coordinator.bounces
         view.scrollView.keyboardDismissMode = editingAddress ? .interactive : .none
     }
-    static func dismantleUIView(_ view:WKWebView,coordinator:Coordinator) {
+    static func dismantleUIView(_ host:Host,coordinator:Coordinator) {
+        let view = host.web
         view.scrollView.panGestureRecognizer.removeTarget(coordinator,action:#selector(Coordinator.scrollEnded(_:)))
         view.scrollView.alwaysBounceVertical = coordinator.bounces
         view.scrollView.keyboardDismissMode = .none
@@ -593,6 +630,7 @@ struct BrowserView: View {
     @State private var collapsed = false
     @State private var desktop = false
     @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scene
     @Environment(\.openURL) private var openURL
     private var regular:Bool { width == .regular && UIDevice.current.userInterfaceIdiom == .pad }
@@ -603,15 +641,22 @@ struct BrowserView: View {
                 if !regular && !editing && !keyboardVisible && collapsed != down { collapsed = down }
             }).id(browser.webGeneration)
             if browser.location.isEmpty && !browser.loading {
-                ContentUnavailableView(profile == .privatePage ? "Private browsing" : "Open a website",systemImage:"globe",
-                    description:Text(profile == .agent ? "Pi can navigate and interact with this page during a chat." : "Enter a website address or search with your chosen service.")).allowsHitTesting(false)
+                ContentUnavailableView(profile == .privatePage ? "Private Browsing" : "Open a Website",systemImage:profile == .privatePage ? "hand.raised" : "globe",
+                    description:Text(profile == .agent ? "Pi can navigate and interact with this page during a chat." : profile == .privatePage ? "Pages you open here aren’t saved to history and leave no data behind." : "Enter a website address or search with your chosen service.")).allowsHitTesting(false)
             }
         }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        // Tapping the title switches between Pi’s Page, My Page and Private Page.
+        .toolbarTitleMenu {
+            Picker("Page",selection:$profile) { ForEach(PocketBrowser.Profile.allCases,id:\.self) { Text($0.title).tag($0) } }
+        }
         .toolbar {
-            ToolbarItemGroup(placement:.topBarLeading) {
-                Button("Back to Chat",systemImage:"bubble.left") { backToChat() }.labelStyle(.iconOnly)
-                if regular { historyButton(back:true); historyButton(back:false) }
+            // On iPhone the tab bar already leads back to Chat.
+            if regular {
+                ToolbarItemGroup(placement:.topBarLeading) {
+                    Button("Back to Chat",systemImage:"bubble.left") { backToChat() }.labelStyle(.iconOnly)
+                    historyButton(back:true); historyButton(back:false)
+                }
             }
             if regular { ToolbarItem(placement:.principal) { addressField.frame(minWidth:190,idealWidth:380,maxWidth:480) } }
             ToolbarItemGroup(placement:.primaryAction) {
@@ -638,32 +683,36 @@ struct BrowserView: View {
                 NavigationStack {
                     WebPage(web:popup,editingAddress:false,dismissAddress:{})
                         .navigationTitle(popup.url?.host ?? "Website").navigationBarTitleDisplayMode(.inline)
-                        .toolbar { SheetClose { browser.child = nil } }
+                        .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { browser.child = nil } } }
                 }
             }
         }
         .quickLookPreview($preview)
         .overlay(alignment:.top) {
-            if let issue = browser.errorMessage {
-                HStack { IssueLabel(issue); Button("Try Again",action:browser.retry); Button("Dismiss",systemImage:"xmark") { browser.errorMessage = nil }.labelStyle(.iconOnly) }
-                .font(.footnote).padding(8).background(.regularMaterial,in:RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous)).padding()
-            } else if browser.loading { ProgressView(value:browser.progress).accessibilityLabel("Loading page") }
+            // Overlays, not insets: status changes never resize the page under the reader's finger.
+            VStack(spacing:PocketSpacing.small) {
+                if browser.loading && browser.errorMessage == nil {
+                    ProgressView(value:browser.progress).progressViewStyle(.linear).accessibilityLabel("Loading page")
+                }
+                if let issue = browser.errorMessage {
+                    HStack(spacing:PocketSpacing.small) {
+                        IssueLabel(issue)
+                        Spacer(minLength:0)
+                        if browser.failedAddress != nil { Button("Try Again",action:browser.retry).buttonStyle(.bordered).controlSize(.small) }
+                        Button("Dismiss",systemImage:"xmark") { browser.errorMessage = nil }.labelStyle(.iconOnly).frame(width:44,height:44)
+                    }
+                    .font(.footnote).padding(.leading,PocketSpacing.control).background(.regularMaterial,in:RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous))
+                    .padding(.horizontal,PocketSpacing.control).transition(.move(edge:.top).combined(with:.opacity))
+                }
+                if let action = browser.agentAction {
+                    Label("Pi is using this page · \(action)",systemImage:"cursorarrow.motionlines")
+                        .font(.footnote.weight(.medium)).padding(.horizontal,PocketSpacing.control).padding(.vertical,6)
+                        .background(.regularMaterial,in:Capsule()).transition(.opacity)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+            }.animation(.pocketLayout(reduceMotion),value:browser.errorMessage).animation(.pocketLayout(reduceMotion),value:browser.agentAction)
         }
-        .safeAreaInset(edge:.bottom,spacing:0) {
-            VStack(spacing:PocketSpacing.tight) {
-                if let action = browser.agentAction { Label("Pi is using the browser · " + action,systemImage:"cursorarrow").font(.footnote) }
-                ForEach(Array(browser.downloads.keys),id:\.self) { key in
-                    if let progress = browser.downloads[key] { ProgressView(progress).accessibilityLabel("Downloading") }
-                }
-                if let file = browser.downloaded {
-                    HStack { Button("Preview " + file.lastPathComponent) { preview = file }; ShareLink(item:file); Button("Dismiss",systemImage:"xmark") { browser.downloaded = nil }.labelStyle(.iconOnly) }
-                }
-                if !regular && (!keyboardVisible || editing) {
-                    if collapsed && !editing { Button(browser.web.url?.host ?? "Website Address") { collapsed = false; editing = true }.frame(minHeight:30) }
-                    else { HStack(spacing:PocketSpacing.tight) { historyButton(back:true); historyButton(back:false); addressField; reload }.padding(.horizontal,8) }
-                }
-            }.background(.bar)
-        }
+        .safeAreaInset(edge:.bottom,spacing:0) { bottomBar }
         .dismissKeyboardOnDownwardSwipe(while:editing) { editing = false }
         .onChange(of:editing) { browser.setAddressEditing(editing); if editing { collapsed = false } }
         .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
@@ -672,38 +721,86 @@ struct BrowserView: View {
         .onAppear { browser.visible = true; browser.web.allowsBackForwardNavigationGestures = !regular }
         .onDisappear { browser.hide(); editing = false; browser.setAddressEditing(false); browser.saveInteraction() }
     }
-    private var pageMenu:some View {
-        Menu {
-            Picker("Page",selection:$profile) { ForEach(PocketBrowser.Profile.allCases,id:\.self) { Text($0.title).tag($0) } }
-            Button("Stop Loading") { browser.web.stopLoading() }.keyboardShortcut(".",modifiers:.command).disabled(!browser.loading)
-            Button("Find on Page",systemImage:"magnifyingglass") { browser.web.findInteraction?.presentFindNavigator(showingReplace:false) }.keyboardShortcut("f")
-            Button("Website Address",systemImage:"link") { collapsed = false; editing = true }.keyboardShortcut("l")
-            Button("History",systemImage:"clock") { showHistory = true }.keyboardShortcut("y").disabled(profile == .privatePage)
-            if let url = browser.web.url {
-                ShareLink(item:url)
-                Button("Copy Link",systemImage:"doc.on.doc") { UIPasteboard.general.url = url }
-                Button("Open in Default Browser",systemImage:"arrow.up.forward.app") { openURL(url) }
-                if profile == .agent, let origin = browser.origin {
-                    Picker("Pi access to " + (url.host ?? "site"),selection:Binding(get:{ browser.policy(origin) },set:{ browser.setPolicy($0,for:origin) })) {
-                        Text("Use default").tag("default"); Text("Ask").tag("ask"); Text("Allow").tag("allow"); Text("Never").tag("deny")
+    @ViewBuilder private var bottomBar:some View {
+        let showsAddress = !regular && (!keyboardVisible || editing)
+        let notices = !browser.downloads.isEmpty || browser.downloaded != nil
+        if showsAddress || notices {
+            VStack(spacing:PocketSpacing.tight) {
+                ForEach(Array(browser.downloads.keys),id:\.self) { key in
+                    if let progress = browser.downloads[key] { ProgressView(progress).accessibilityLabel("Downloading").padding(.horizontal,PocketSpacing.small) }
+                }
+                if let file = browser.downloaded {
+                    HStack(spacing:PocketSpacing.small) {
+                        Label(file.lastPathComponent,systemImage:"arrow.down.circle").font(.footnote).lineLimit(1)
+                        Spacer(minLength:0)
+                        Button("Open") { preview = file }
+                        ShareLink(item:file) { Image(systemName:"square.and.arrow.up").frame(width:44,height:44) }.accessibilityLabel("Share Download")
+                        Button("Dismiss",systemImage:"xmark") { browser.downloaded = nil }.labelStyle(.iconOnly).frame(width:44,height:44)
+                    }.padding(.leading,PocketSpacing.small)
+                }
+                if showsAddress {
+                    if collapsed && !editing {
+                        Button { collapsed = false; editing = true } label: {
+                            Text(verbatim:browser.web.url?.host ?? String(localized:"Website Address"))
+                                .font(.footnote.weight(.semibold)).foregroundStyle(Color.primary).lineLimit(1)
+                                .frame(maxWidth:.infinity,minHeight:32).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityHint("Shows the address bar")
+                    } else {
+                        HStack(spacing:0) { historyButton(back:true); historyButton(back:false); addressField.padding(.horizontal,PocketSpacing.tight); reload }
                     }
                 }
             }
-            Button(desktop ? "Request mobile website" : "Request desktop website") {
-                desktop.toggle(); browser.web.configuration.defaultWebpagePreferences.preferredContentMode = desktop ? .desktop : .mobile
-                browser.web.reload()
+            .padding(.horizontal,PocketSpacing.tight).padding(.vertical,PocketSpacing.tight)
+            .browserBar()
+            .animation(.pocketLayout(reduceMotion),value:collapsed)
+        }
+    }
+    private var pageMenu:some View {
+        Menu {
+            Section {
+                Picker("Page",selection:$profile) { ForEach(PocketBrowser.Profile.allCases,id:\.self) { Text($0.title).tag($0) } }
             }
-            Button("Zoom in",systemImage:"plus.magnifyingglass") { browser.web.pageZoom = min(3,browser.web.pageZoom + 0.25) }.keyboardShortcut("+")
-            Button("Zoom Out",systemImage:"minus.magnifyingglass") { browser.web.pageZoom = max(0.5,browser.web.pageZoom - 0.25) }.keyboardShortcut("-")
-        } label: { Label("Page actions",systemImage:"ellipsis").frame(minWidth:44,minHeight:44) }
+            Section {
+                Button("Website Address",systemImage:"link") { collapsed = false; editing = true }.keyboardShortcut("l")
+                Button("Find on Page",systemImage:"magnifyingglass") { browser.web.findInteraction?.presentFindNavigator(showingReplace:false) }.keyboardShortcut("f")
+                Button("History",systemImage:"clock") { showHistory = true }.keyboardShortcut("y").disabled(profile == .privatePage)
+                // No shortcut: Command-period stops Pi's task app-wide; the Reload/Stop button keeps Command-R.
+                if browser.loading { Button("Stop Loading",systemImage:"xmark") { browser.web.stopLoading() } }
+            }
+            if let url = browser.web.url {
+                Section {
+                    ShareLink(item:url)
+                    Button("Copy Link",systemImage:"doc.on.doc") { UIPasteboard.general.url = url }
+                    Button("Open in Default Browser",systemImage:"arrow.up.forward.app") { openURL(url) }
+                }
+                if profile == .agent, let origin = browser.origin {
+                    Picker(selection:Binding(get:{ browser.policy(origin) },set:{ browser.setPolicy($0,for:origin) })) {
+                        Text("Use Default").tag("default"); Text("Ask First").tag("ask"); Text("Always Allow").tag("allow"); Text("Never Allow").tag("deny")
+                    } label: { Label("Pi Access to \(url.host ?? String(localized:"This Site"))",systemImage:"hand.raised") }
+                    .pickerStyle(.menu)
+                }
+            }
+            Section {
+                Button(desktop ? "Request Mobile Website" : "Request Desktop Website",systemImage:desktop ? "iphone" : "desktopcomputer") {
+                    desktop.toggle(); browser.web.configuration.defaultWebpagePreferences.preferredContentMode = desktop ? .desktop : .mobile
+                    browser.web.reload()
+                }
+                ControlGroup {
+                    Button("Zoom Out",systemImage:"minus.magnifyingglass") { browser.web.pageZoom = max(0.5,browser.web.pageZoom - 0.25) }.keyboardShortcut("-")
+                    Button("Zoom In",systemImage:"plus.magnifyingglass") { browser.web.pageZoom = min(3,browser.web.pageZoom + 0.25) }.keyboardShortcut("+")
+                }
+            }
+        } label: {
+            if #available(iOS 26,*) { Label("Page actions",systemImage:"ellipsis") } else { Label("Page actions",systemImage:"ellipsis.circle") }
+        }
     }
     private var addressField: some View {
         HStack(spacing:PocketSpacing.tight) {
             if !editing && !browser.location.isEmpty {
                 Image(systemName:browser.secure ? "lock.fill" : "lock.open").font(.caption).accessibilityLabel(browser.secure ? "Secure" : "Not secure")
             }
-            TextField("Search or enter website name",text:$browser.address)
-                .accessibilityIdentifier("Website Address").focused($editing).keyboardType(.URL).submitLabel(.go)
+            TextField("Search or enter address",text:$browser.address)
+                .accessibilityIdentifier("Website Address").focused($editing).keyboardType(.webSearch).submitLabel(.go)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .onKeyPress(.escape) { guard editing else { return .ignored }; editing = false; browser.setAddressEditing(false); return .handled }
                 .onSubmit { do { try browser.submitAddress(); editing = false } catch { browser.errorMessage = error.localizedDescription } }
@@ -729,9 +826,23 @@ struct BrowserView: View {
     }
     private var reload:some View {
         Button { if browser.loading { browser.web.stopLoading() } else { browser.retry() } } label: {
-            Image(systemName:browser.loading ? "xmark" : "arrow.clockwise").frame(width:44,height:44).contentShape(Rectangle())
+            Image(systemName:browser.loading ? "xmark" : "arrow.clockwise").contentTransition(.symbolEffect(.replace))
+                .animation(.pocketLayout(reduceMotion),value:browser.loading)
+                .frame(width:44,height:44).contentShape(Rectangle())
         }.accessibilityLabel(browser.loading ? "Stop Loading" : "Reload").keyboardShortcut("r")
          .disabled(browser.web.url == nil && browser.failedAddress == nil && !browser.loading)
     }
     private func navigate(_ value:String) { do { try browser.navigate(value); editing = false } catch { browser.errorMessage = error.localizedDescription } }
+}
+
+private extension View {
+    /// iOS 26 floats the address bar as glass above the tab bar; earlier systems use a full-width bar.
+    @ViewBuilder func browserBar() -> some View {
+        if #available(iOS 26,*) {
+            glassEffect(.regular,in:RoundedRectangle(cornerRadius:26,style:.continuous))
+                .padding(.horizontal,PocketSpacing.control).padding(.bottom,PocketSpacing.small)
+        } else {
+            frame(maxWidth:.infinity).background(.bar)
+        }
+    }
 }

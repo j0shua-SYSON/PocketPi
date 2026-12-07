@@ -27,7 +27,7 @@ private struct AdaptiveLines:ViewModifier {
 }
 extension View {
     func pocketIconTarget() -> some View {
-        dynamicTypeSize(...DynamicTypeSize.accessibility1).frame(minWidth:44,minHeight:44).accessibilityShowsLargeContentViewer()
+        dynamicTypeSize(...DynamicTypeSize.accessibility1).frame(minWidth:44,minHeight:44).contentShape(Rectangle()).accessibilityShowsLargeContentViewer()
     }
     func adaptiveLines(_ limit:Int) -> some View { modifier(AdaptiveLines(limit:limit)) }
 }
@@ -63,6 +63,23 @@ struct PocketPress:ButtonStyle {
 }
 
 extension View {
+    /// A full-width strip pinned under the navigation bar: offline, restarting, approvals, notices and failures.
+    func noticeBanner(vertical:CGFloat = 10) -> some View {
+        frame(maxWidth:.infinity,alignment:.leading)
+            .padding(.horizontal,PocketSpacing.section).padding(.vertical,vertical)
+            .background(.bar)
+            .overlay(alignment:.bottom) { Divider() }
+            .transition(.move(edge:.top).combined(with:.opacity))
+    }
+    /// A small round control that floats over content, such as "Jump to latest".
+    @ViewBuilder func pocketFloatingCircle() -> some View {
+        if #available(iOS 26,*) { glassEffect(.regular,in:Circle()) }
+        else {
+            background(.regularMaterial,in:Circle())
+                .overlay { Circle().strokeBorder(Color.primary.opacity(0.08)) }
+                .shadow(color:.black.opacity(0.12),radius:6,y:2)
+        }
+    }
     @ViewBuilder func pocketSurface(background:Color) -> some View {
         let shape = RoundedRectangle(cornerRadius:PocketCorner.panel,style:.continuous)
         if #available(iOS 26,*) { glassEffect(.regular,in:shape).containerShape(shape) }
@@ -98,10 +115,14 @@ struct DelayedProgress:View {
     init(verbatim:String,inline:Bool = false) { label = Text(verbatim:verbatim); self.inline = inline }
     var body:some View {
         ZStack {
-            if visible {
-                if inline { HStack(spacing:PocketSpacing.small) { ProgressView().controlSize(.small); label }.accessibilityElement(children:.combine).transition(.opacity) }
-                else { ProgressView { label }.multilineTextAlignment(.center).frame(maxWidth:.infinity).transition(.opacity) }
-            }
+            // Inline progress keeps its label on screen and delays only the spinner, so a pending row never
+            // shows a lone button, and a banner around it never appears empty.
+            if inline {
+                HStack(spacing:PocketSpacing.small) {
+                    ProgressView().controlSize(.small).opacity(visible ? 1 : 0)
+                    label
+                }.accessibilityElement(children:.combine)
+            } else if visible { ProgressView { label }.multilineTextAlignment(.center).frame(maxWidth:.infinity).transition(.opacity) }
         }.task {
             do { try await Task.sleep(for:.milliseconds(300)); withAnimation(.easeOut(duration:0.12)) { visible = true } } catch {}
         }

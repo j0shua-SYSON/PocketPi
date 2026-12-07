@@ -77,7 +77,7 @@ private struct ConversationView: View {
     @State private var unreadReply = false
     @Environment(\.verticalSizeClass) private var heightClass
     @SceneStorage("destination") private var destination = Destination.chat
-    @State private var visibility: NavigationSplitViewVisibility = .all
+    @State private var returnAfterFolderChange = false
     @ScaledMetric(relativeTo:.body) private var readingWidth: CGFloat = 680
     private let drafts:DraftStore
     init(book:Notebook) {
@@ -89,6 +89,7 @@ private struct ConversationView: View {
     @State private var showModelSheet = false
     @State private var photoModels = false
     @State private var showChatInfo = false
+    @State private var showProviders = false
     @State private var finding = false
     @State private var transcriptQuery = ""
     @State private var matchIndex = 0
@@ -96,13 +97,16 @@ private struct ConversationView: View {
     @State private var previewFile:URL?
     @SceneStorage("chatReadingPositions") private var storedPositions = Data()
     @State private var readingKey:String?
-    @State private var savedChatRow = -1
+    /// Scroll tracking lives outside observation: the top row changes many times per fling, and storing it in
+    /// @State re-rendered the whole chat screen on each change.
+    private final class RowTracker { var row:String?; var saved = -1 }
+    @State private var rowTracker = RowTracker()
     private var chatKey:String? { book.sessionPath.map { (book.currentFolder?.uuidString ?? "workspace") + "|" + $0 } }
     private func saveReadingPosition() {
         guard let readingKey else { return }
         var positions = (try? JSONDecoder().decode([String:Int].self,from:storedPositions)) ?? [:]
         if followsTail { positions.removeValue(forKey:readingKey) }
-        else if savedChatRow >= 0 { positions[readingKey] = savedChatRow }
+        else if rowTracker.saved >= 0 { positions[readingKey] = rowTracker.saved }
         if let data = try? JSONEncoder().encode(positions), data != storedPositions { storedPositions = data }
     }
     private func restoreReadingPosition(_ proxy:ScrollViewProxy) {
@@ -111,10 +115,10 @@ private struct ConversationView: View {
             saveReadingPosition()
             readingKey = next
             let positions = (try? JSONDecoder().decode([String:Int].self,from:storedPositions)) ?? [:]
-            savedChatRow = next.flatMap { positions[$0] } ?? -1
-            followsTail = savedChatRow < 0
+            rowTracker.saved = next.flatMap { positions[$0] } ?? -1
+            followsTail = rowTracker.saved < 0
         }
-        let row = min(savedChatRow,book.lines.count-1)
+        let row = min(rowTracker.saved,book.lines.count-1)
         windowCount = max(120,book.lines.count - (row >= 0 && !followsTail ? row : book.lines.count))
         let restoreRow = !followsTail && row >= 0
         DispatchQueue.main.async {
@@ -122,7 +126,6 @@ private struct ConversationView: View {
             proxy.scrollTo(restoreRow ? "message." + String(row) : "bottom",anchor:restoreRow ? .top : .bottom)
         }
     }
-    @State private var trackedChatRow:String?
     @State private var renameChat = false
     @State private var proposedTitle = ""
     @State private var deleteChat = false
@@ -155,6 +158,8 @@ private struct ConversationView: View {
     @State private var attachmentIssue: [UUID: String] = [:]
     @ScaledMetric(relativeTo: .body) private var controlSize: CGFloat = 36
     @State private var writing = false
+    @State private var focusNextComposer = false
+    @FocusState private var findFocused:Bool
     @State private var completion = ComposerCompletion()
     @State private var composerFocus = ComposerFocus()
     @State private var retryReplacement:PendingPrompt?
@@ -182,6 +187,7 @@ private struct ConversationView: View {
         if book.changingSession { return "Opening chat…" }
         if book.history.error != nil { return "Load the chat to send a message" }
         if preparingPhoto { return "Preparing attachments…" }
+        if book.configuredProviders.isEmpty && book.runtimeFailure == nil { return String(localized:"Connect a provider to start") }
         if !book.ready { return book.status }
         if book.selectingModel { return "Switching models…" }
         if book.model == nil { return "Choose a model" }
@@ -195,10 +201,25 @@ private struct ConversationView: View {
     private func sendDraft(mode: String? = nil) {
         guard canSend, let model = book.model else { return }
         let origin = book.composerID
-        var message = drafts[origin]
+        let original = drafts[origin]
+        var message = original
         message.text = composerFocus.committedText(fallback: draft)
         let snapshot = message
-        let original = drafts[origin]
+        func finish() {
+            followsTail = true
+            attachmentIssue[origin] = nil
+            for item in snapshot.attachments { item.keepSentFile() }
+            // Keep anything typed while photos were being prepared; drop only what was sent.
+            var current = drafts[origin]
+            current.attachments.removeAll { snapshot.attachments.contains($0) }
+            if current.text == snapshot.text || current.text == original.text { current.text = "" }
+            drafts[origin] = current.text.isEmpty && current.attachments.isEmpty ? SavedDraft() : current
+        }
+        // Text and files go out immediately; only photos need encoding off the main thread.
+        guard snapshot.attachments.contains(where:\.isPhoto) else {
+            if book.submit(snapshot, photos: [], mode: mode) { finish() }
+            return
+        }
         encoding = origin
         Task {
             defer { if encoding == origin { encoding = nil } }
@@ -206,12 +227,12 @@ private struct ConversationView: View {
                 let photos = try await Task.detached(priority: .userInitiated) {
                     try ComposerInputs.images(for: snapshot.attachments, model: model)
                 }.value
-                guard book.composerID == origin, book.model?.id == model.id, drafts[origin] == original,
-                      book.submit(snapshot, photos: photos, mode: mode) else { return }
-                followsTail = true
-                attachmentIssue[origin] = nil
-                for item in snapshot.attachments { item.keepSentFile() }
-                drafts[origin] = SavedDraft()
+                guard book.composerID == origin, book.model?.id == model.id else {
+                    attachmentIssue[origin] = String(localized:"The chat or model changed while the photos were being prepared. Send again.")
+                    return
+                }
+                if book.submit(snapshot, photos: photos, mode: mode) { finish() }
+                else { attachmentIssue[origin] = String(localized:"Pi can’t take a message right now. Try again in a moment.") }
             } catch { attachmentIssue[origin] = error.localizedDescription }
         }
     }
@@ -236,11 +257,15 @@ private struct ConversationView: View {
     }
     private var sheets: some View {
         navigationWithState
-        .sheet(item:$reviewingChanges) { report in NavigationStack { TurnChangesView(report:report,folders:book.folders).toolbar { SheetClose { reviewingChanges = nil } } } }
+        .sheet(item:$reviewingChanges) { report in NavigationStack { TurnChangesView(report:report,folders:book.folders).toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { reviewingChanges = nil } } } } }
         .sheet(isPresented:$showModelSheet,onDismiss:{ photoModels = false; restoreFocus() }) { ModelsView(book:book,photosOnly:photoModels).presentationDetents([.large]) }
         .sheet(isPresented:$showChatInfo) { ConversationInfo(book:book) }
+        // First run goes straight to provider setup instead of through an empty Models sheet.
+        .sheet(isPresented:$showProviders,onDismiss:{ book.applyProviderChanges(); restoreFocus() }) {
+            ProviderManagement(book:book) { _ in showProviders = false }
+        }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
-        .sheet(isPresented:$searchSetup) { NavigationStack { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty).toolbar { if !searchSettingsDirty { SheetClose { searchSetup = false } } } } }
+        .sheet(isPresented:$searchSetup) { NavigationStack { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty).toolbar { if !searchSettingsDirty { ToolbarItem(placement:.confirmationAction) { SheetClose { searchSetup = false } } } } } }
         .sheet(isPresented:$showPackages) { NavigationStack { PackageGallery(book:book,close:{ showPackages = false }) } }
         .sheet(item:$photoRequest, onDismiss: restoreFocus) { request in
             let receive: ([NSItemProvider]) -> Void = { providers in
@@ -310,7 +335,7 @@ private struct ConversationView: View {
         destination = .chat; compactChatOpen = true; column = .detail
         switch first {
         case .newChat:
-            guard book.canStartSession else { return }
+            guard book.canOpenNewChat else { return }
             _ = AppRoutes.shared.take(); newChat()
         case let .ask(message):
             guard book.canStartSession || book.runtimeFailure != nil || book.canConfigure && book.configuredProviders.isEmpty else { return }
@@ -336,7 +361,7 @@ private struct ConversationView: View {
     }
     private var chatNavigation:some View {
         navigation
-        .alert("Rename Chat…",isPresented:$renameChat) {
+        .alert("Rename Chat",isPresented:$renameChat) {
             TextField("Chat title",text:$proposedTitle)
             Button("Save") { if let row = book.sessions.first(where:{ $0.id == book.sessionPath }) { book.renameSession(row,to:proposedTitle) } }.keyboardShortcut(.defaultAction)
             Button("Cancel",role:.cancel) {}
@@ -346,7 +371,7 @@ private struct ConversationView: View {
         }
     }
     private var sceneActions:SceneActions {
-        let start:(() -> Void)? = book.canStartSession ? { newChat() } : nil
+        let start:(() -> Void)? = book.canOpenNewChat ? { newChat() } : nil
         let stop:(() -> Void)? = book.busy ? { book.stop() } : nil
         return SceneActions(newChat:start,settings:{ showSettings = true },focus:{
             destination = .chat
@@ -416,49 +441,66 @@ private struct ConversationView: View {
             webSearchEnabled = AgentControls.load().webSearch
             book.searchServiceChanged()
         }
-        .onChange(of:destination) { if destination != .chat { writing = false } else { unreadReply = false } }
+        .onChange(of:destination) {
+            if destination != .chat { writing = false } else { unreadReply = false }
+            // Leaving Folders without choosing one cancels "return to Chat after changing folder".
+            if destination != .folders && destination != .chat { returnAfterFolderChange = false }
+        }
     }
     private var chatFocusNavigation:some View {
         sceneNavigation
             .onChange(of:book.busy) { (was:Bool,busy:Bool) in
                 if was && !busy && destination != .chat { unreadReply = true }
             }
-            .onChange(of:book.composerID) { writing = destination == .chat && (usesSplitNavigation || GCKeyboard.coalesced != nil || book.creatingSession) }
-            .onChange(of:book.creatingSession) { (was:Bool,creating:Bool) in
-                if was && !creating && destination == .chat { writing = true }
+            // Only raise the keyboard when someone asked for it (New Chat) or a hardware keyboard means no keyboard appears.
+            .onChange(of:book.composerID) {
+                if destination == .chat && (focusNextComposer || GCKeyboard.coalesced != nil) { writing = true }
+                focusNextComposer = false
             }
-            .onAppear { if destination == .chat && (usesSplitNavigation || GCKeyboard.coalesced != nil) { writing = true } }
+            .onChange(of:book.creatingSession) { (was:Bool,creating:Bool) in
+                if was && !creating { focusNextComposer = false }
+            }
+            .onAppear { if destination == .chat && GCKeyboard.coalesced != nil && book.ready { writing = true } }
     }
 
-    private func restoreSidebar() {
-        switch sidebarVisibility {
-        case "detail": visibility = .detailOnly
-        case "all": visibility = .all
-        default: visibility = .automatic
-        }
+    /// Read and write the saved sidebar state directly, so launch never shows one layout and then animates to another.
+    private var splitVisibility:Binding<NavigationSplitViewVisibility> {
+        Binding(get:{ () -> NavigationSplitViewVisibility in
+            switch sidebarVisibility {
+            case "detail": return .detailOnly
+            case "all": return .all
+            default: return .automatic
+            }
+        },set:{ value in
+            sidebarVisibility = value == .detailOnly ? "detail" : (value == .all || value == .doubleColumn) ? "all" : "automatic"
+        })
     }
+    private var chatTitle:String { book.activeTitle.isEmpty ? String(localized:"New Chat") : book.activeTitle }
 
     private var navigationWithState:some View {
         let folderIDs:[UUID] = book.folders.map(\.id)
         return chatFocusNavigation
-            .onAppear(perform:restoreSidebar)
-            .onChange(of:visibility) { sidebarVisibility = visibility == .detailOnly ? "detail" : visibility == .all ? "all" : "automatic" }
             .onChange(of:book.transcriptIdentity) { matchIndex = 0; expandedActivities.removeAll(); disclosures.reset() }
             .onChange(of:folderIDs) { terminals.keepFolders(Set(folderIDs)) }
+            .onChange(of:book.currentFolder) {
+                if returnAfterFolderChange { returnAfterFolderChange = false; destination = .chat; compactChatOpen = true; column = .detail }
+            }
     }
     private var navigation: some View {
         Group {
             if usesSplitNavigation {
-                NavigationSplitView(columnVisibility:$visibility,preferredCompactColumn:$column) {
+                NavigationSplitView(columnVisibility:splitVisibility,preferredCompactColumn:$column) {
                     sidebar.navigationSplitViewColumnWidth(min:238,ideal:typeSize.isAccessibilitySize ? 350 : 292,max:typeSize.isAccessibilitySize ? 440 : 356)
                 } detail: {
                     ZStack {
-                        if destination == .chat { conversation }
+                        // Chat stays mounted so returning to it keeps its scroll position and open disclosures.
+                        conversation.opacity(destination == .chat ? 1 : 0).allowsHitTesting(destination == .chat)
+                            .accessibilityHidden(destination != .chat).disabled(destination != .chat)
                         if destination == .browser { browserScreen }
                         if destination == .terminal { terminal }
                         if destination == .canvas { canvas }
                         if destination == .folders { FolderView(book:book,terminals:terminals) }
-                    }.navigationTitle(destination == .chat ? (book.activeTitle.isEmpty ? activeFolder : book.activeTitle) : String(localized:destination.title))
+                    }.navigationTitle(destination == .chat ? chatTitle : String(localized:destination.title))
                      .navigationBarTitleDisplayMode(.inline)
                      .toolbar { if destination == .chat { chatActions } }
                 }.navigationSplitViewStyle(.balanced)
@@ -466,7 +508,7 @@ private struct ConversationView: View {
                 TabView(selection:$destination) {
                     NavigationStack {
                         sidebar.navigationDestination(isPresented:$compactChatOpen) {
-                            conversation.navigationTitle(book.activeTitle.isEmpty ? activeFolder : book.activeTitle).navigationBarTitleDisplayMode(.inline)
+                            conversation.navigationTitle(chatTitle).navigationBarTitleDisplayMode(.inline)
                                 .toolbar { chatActions }
                         }
                     }
@@ -515,7 +557,9 @@ private struct ConversationView: View {
         },newChat:newChat,settings:{ showSettings = true },showsDestinations:usesSplitNavigation)
     }
     @ViewBuilder private var chatContents:some View {
-        if let folder = book.unavailableFolder {
+        // A folder that is only reconnecting at launch keeps the cached chat on screen; only a folder that needs
+        // the user (or an empty chat) gets the full-screen explanation.
+        if let folder = book.unavailableFolder, folder.needsAccess || book.lines.isEmpty {
             ContentUnavailableView {
                 Label(folder.name,systemImage:"folder.badge.questionmark")
             } description: { Text(folder.accessIssue ?? "Connecting folder…") } actions: {
@@ -524,13 +568,13 @@ private struct ConversationView: View {
                 Button("Use PocketPi Instead") { book.rpc.editFolders { try $0.select(nil) } }
             }
         } else if book.creatingSession && book.lines.isEmpty {
-            DelayedProgress("Starting chat…")
-        } else if let session = book.openingSession,book.lines.isEmpty {
+            ObservedPanel { emptyChat }
+        } else if let session = book.openingSession {
+            // Never show the previous chat under the new title while the switch completes.
             VStack(spacing:PocketSpacing.control) {
-                ProgressView()
-                Text(session.name).font(.headline).multilineTextAlignment(.center).adaptiveLines(2)
-                Text("Opening chat…").font(.subheadline).foregroundStyle(.secondary)
-            }.padding().accessibilityElement(children:.combine)
+                Text(verbatim:session.name).font(.headline).multilineTextAlignment(.center).adaptiveLines(2)
+                DelayedProgress("Opening Chat…")
+            }.padding(24).frame(maxWidth:440).accessibilityElement(children:.combine)
         } else if let error = book.history.error {
             ContentUnavailableView {
                 Label("Chat unavailable",systemImage:"text.bubble")
@@ -541,32 +585,37 @@ private struct ConversationView: View {
         } else if book.ready && book.history.awaitingStartup && book.lines.isEmpty && book.pending.isEmpty {
             DelayedProgress("Loading chat…")
         } else if book.lines.isEmpty && !book.stream.hasText && book.pending.isEmpty && !book.busy {
-            emptyChat
+            // Its own observation scope: the empty state reads the draft, which changes on every keystroke.
+            ObservedPanel { emptyChat }
         } else {
             chatTranscript
         }
     }
     private var emptyChat:some View {
-        GeometryReader { geometry in ScrollView { VStack(spacing:PocketSpacing.section) {
-            PiMark().frame(width:48,height:48)
+        GeometryReader { geometry in ScrollView { VStack(spacing:PocketSpacing.control) {
+            PiMark().frame(width:52,height:52).padding(.bottom,PocketSpacing.tight)
             if book.ready && (book.model != nil || !book.configuredProviders.isEmpty) {
-                Text("What would you like to build?").accessibilityAddTraits(.isHeader).font(.system(.title,design:.serif).weight(.semibold)).multilineTextAlignment(.center)
+                Text("What would you like to build?").accessibilityAddTraits(.isHeader).font(.system(.title,design:.serif).weight(.semibold))
+                Label(activeFolder,systemImage:"folder").font(.subheadline).foregroundStyle(.secondary)
+                    .accessibilityLabel("Working folder: \(activeFolder)")
                 if draft.isEmpty {
-                    Button("Explore This Folder") { draft = "Explain the structure of this project."; writing = true }.buttonStyle(.bordered)
+                    Button("Explore This Folder") { draft = String(localized:"Explain the structure of this project."); writing = true }
+                        .buttonStyle(.bordered).padding(.top,PocketSpacing.small)
                 }
             } else if book.configuredProviders.isEmpty && book.runtimeFailure == nil {
                 Text("Welcome to PocketPi").accessibilityAddTraits(.isHeader).font(.system(.title,design:.serif).weight(.semibold))
-                Text("Run Pi on this device. Connect a model provider, then ask a question or open a folder to work on code.")
-                    .font(.body).foregroundStyle(.secondary)
-                Button("Connect a Provider") { showModelSheet = true }.buttonStyle(.borderedProminent)
-                if !book.workspaceReady { DelayedProgress(verbatim:book.status).controlSize(.small) }
+                Text("Pi runs on this device. Connect a model provider to start a chat, or open a folder to work on code.")
+                    .font(.body).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Button("Connect a Provider") { writing = false; showProviders = true }
+                    .buttonStyle(.borderedProminent).controlSize(.large).padding(.top,PocketSpacing.small)
+                if !book.workspaceReady { DelayedProgress(verbatim:book.status,inline:true).font(.footnote).foregroundStyle(.secondary) }
             } else if book.runtimeFailure == nil {
                 DelayedProgress(verbatim:book.status).font(.body)
             }
-        }.multilineTextAlignment(.center).padding().frame(maxWidth:420)
+        }.multilineTextAlignment(.center).padding(.horizontal,24).padding(.vertical,32).frame(maxWidth:440)
          .frame(maxWidth:.infinity,minHeight:geometry.size.height,alignment:.center)
          .contentShape(Rectangle()).onTapGesture { writing = false }
-        }.scrollBounceBehavior(.always).scrollDismissesKeyboard(.immediately) }
+        }.scrollBounceBehavior(.always).scrollDismissesKeyboard(.immediately).dismissesKeyboardOnDrag { writing = false } }
     }
     private var chatTranscript:some View {
         GeometryReader { viewport in
@@ -581,28 +630,38 @@ private struct ConversationView: View {
                 Color.clear.frame(height:1).id("bottom")
                     .onAppear { if #unavailable(iOS 18.0), destination == .chat { followsTail = true } }
                     .onDisappear { if #unavailable(iOS 18.0), destination == .chat { followsTail = false } }
-            }.animation(.pocketLayout(reduceMotion),value:book.lines.count).animation(.pocketLayout(reduceMotion),value:book.busy)
+            }
+             // No stack-wide implicit animation: it cross-faded every finished reply against its streamed copy
+             // and slid all visible rows whenever a line was added.
              .scrollTargetLayout().frame(minHeight:max(0,viewport.size.height-20),alignment:.top).frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.top,20).frame(maxWidth:.infinity)
-        }.scrollPosition(id:$trackedChatRow,anchor:.top)
-         .onChange(of:trackedChatRow) { _,value in
-             if readingKey == chatKey,destination == .chat,let value,value.hasPrefix("message."),let row = Int(value.dropFirst(8)) { savedChatRow = row }
-         }
+        }.scrollPosition(id:Binding(get:{ rowTracker.row },set:{ value in
+            rowTracker.row = value
+            if readingKey == chatKey,destination == .chat,let value,value.hasPrefix("message."),let row = Int(value.dropFirst(8)) { rowTracker.saved = row }
+         }),anchor:.top)
          .onAppear { restoreReadingPosition(proxy) }
          .onChange(of:chatKey) { restoreReadingPosition(proxy) }
          .onDisappear { saveReadingPosition() }
-         .simultaneousGesture(TapGesture().onEnded { writing = false }).accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail,distant:$distantTail).scrollDismissesKeyboard(.immediately)
+         .simultaneousGesture(TapGesture().onEnded { writing = false }).accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail,distant:$distantTail) { writing = false }.scrollDismissesKeyboard(.immediately)
     }
     private func searchableTimeline(_ viewport:GeometryProxy,_ proxy:ScrollViewProxy) -> some View {
         messageList(viewport,proxy)
         .safeAreaInset(edge:.top) {
             if finding {
-                HStack {
-                    TextField("Find in Chat",text:$transcriptQuery).submitLabel(.search).onSubmit { moveMatch(1) }
-                    Text(matches.isEmpty ? "0" : "\(matchIndex+1)/\(matches.count)").font(.caption.monospacedDigit())
-                    Button("Previous Match",systemImage:"chevron.up") { moveMatch(-1) }
-                    Button("Next Match",systemImage:"chevron.down") { moveMatch(1) }
-                    Button("Done") { finding = false; transcriptQuery = "" }
-                }.labelStyle(.iconOnly).padding(8).background(.bar)
+                HStack(spacing:PocketSpacing.tight) {
+                    HStack(spacing:6) {
+                        Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                        TextField("Find in Chat",text:$transcriptQuery).focused($findFocused).submitLabel(.search).onSubmit { moveMatch(1) }
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        if !transcriptQuery.isEmpty {
+                            Text(matches.isEmpty ? String(localized:"No matches") : String(localized:"\(matchIndex+1) of \(matches.count)"))
+                                .font(.footnote.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                        }
+                    }.padding(.horizontal,10).frame(minHeight:36).background(PocketFill.inset,in:Capsule())
+                    Button("Previous Match",systemImage:"chevron.up") { moveMatch(-1) }.labelStyle(.iconOnly).frame(width:40,height:44).disabled(matches.count < 2)
+                    Button("Next Match",systemImage:"chevron.down") { moveMatch(1) }.labelStyle(.iconOnly).frame(width:40,height:44).disabled(matches.count < 2)
+                    Button("Done") { finding = false; transcriptQuery = "" }.fontWeight(.semibold).frame(minHeight:44)
+                }.padding(.horizontal,12).padding(.vertical,2).background(.bar)
+                 .onAppear { findFocused = true }
             }
         }
         .onChange(of:transcriptQuery) { _,_ in matchIndex = 0; revealMatch(proxy) }
@@ -613,73 +672,97 @@ private struct ConversationView: View {
         .onChange(of:book.lines.last?.steps.count) {
             if #unavailable(iOS 18.0), destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) }
         }
-        .onChange(of:book.stream.hasText) {
-            if destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) }
+        .onChange(of:book.stream.hasText) { _,streaming in
+            if streaming && destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) }
         }
         .onChange(of:book.lines.count + book.pending.count) {
             guard destination == .chat, followsTail else { return }
             withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
         }
         .onChange(of:destination) { if destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) } }
-        .onChange(of:writing) { if followsTail { proxy.scrollTo("bottom",anchor:.bottom) } }
+        // Only when the keyboard rises; dismissing it by dragging must not yank the transcript back under the finger.
+        .onChange(of:writing) { _,now in if now && followsTail { proxy.scrollTo("bottom",anchor:.bottom) } }
         .onChange(of:book.busy) { wasBusy,busy in
             if wasBusy && !busy && followsTail && destination == .chat {
                 proxy.scrollTo("bottom",anchor:.bottom)
             }
         }
         .overlay(alignment:.bottom) {
-            if distantTail || (!followsTail && ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 18) {
-                Button {
-                    followsTail = true
-                    withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
-                } label: {
-                    Image(systemName:"arrow.down").font(.body.weight(.semibold)).pocketIconTarget()
-                        .background(.regularMaterial,in:Circle())
-                }.buttonStyle(.plain).accessibilityLabel("Jump to latest message").padding(.bottom,4)
-            }
+            ZStack {
+                if distantTail || (!followsTail && ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 18 && !book.lines.isEmpty) {
+                    Button {
+                        followsTail = true
+                        withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
+                    } label: {
+                        Image(systemName:"arrow.down").font(.body.weight(.semibold)).foregroundStyle(Color.primary)
+                            .frame(width:40,height:40).pocketFloatingCircle().frame(width:44,height:44).contentShape(Circle())
+                    }.buttonStyle(PocketPress()).accessibilityLabel("Jump to latest message").padding(.bottom,PocketSpacing.small)
+                    .transition(reduceMotion ? .opacity : .scale(scale:0.7).combined(with:.opacity))
+                }
+            }.animation(.pocketLayout(reduceMotion),value:distantTail)
         }
     }
-    @ViewBuilder private var chatNotices:some View {
-        if !book.networkAvailable { Label("Offline · Network models will need a connection.",systemImage:"wifi.slash").font(.footnote).foregroundStyle(.secondary) }
-        if !book.ready && book.workspaceReady && !book.lines.isEmpty && book.runtimeFailure == nil { DelayedProgress(verbatim:book.status).controlSize(.small) }
-        if book.packageOperation != nil { PackageProgress(book:book).padding(.horizontal) }
-        if let request = book.dialog,request.isFileApproval {
-            VStack(alignment:.leading,spacing:PocketSpacing.small) {
-                Label(request.title,systemImage:"hand.raised").font(.headline)
-                ScrollView { Text(verbatim:request.message).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }.frame(maxHeight:100)
-                HStack {
-                    Button("Deny") { book.reply(request,["confirmed":false]) }.buttonStyle(.bordered)
-                    Button("Allow") { book.reply(request,["confirmed":true]) }.buttonStyle(.borderedProminent)
-                }
-            }.padding().frame(maxWidth:.infinity,alignment:.leading).background(.bar)
-        }
-        if let notice = book.noticeText {
-            NoticeLayout {
-                if book.noticeIsError { IssueLabel(notice) } else { Text(notice) }
-                Spacer()
-                Button("Dismiss",systemImage:"xmark") { book.noticeText = nil }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
-            }.font(.callout).padding(.horizontal).background(.bar)
-        }
-        if let failure = book.runtimeFailure {
-            VStack(alignment:.leading,spacing:PocketSpacing.small) {
-                IssueLabel(failure.message)
-                NoticeLayout {
-                    if failure.canRetry { Button("Restart Pi",action:book.retryRuntime) }
-                    if failure.canRetry && book.retriedRuntime { Button("Start a New Chat",action:book.recoverInNewChat) }
-                    ShareLink(item:book.rpc.workspace.support.appendingPathComponent("Runtime diagnostics.txt")) { Label("Diagnostics",systemImage:"square.and.arrow.up") }
-                }.buttonStyle(.bordered)
-            }.font(.callout).padding(.horizontal).padding(.vertical,8).frame(maxWidth:.infinity,alignment:.leading).background(.bar)
-        }
+    private var showsRestartStatus:Bool { !book.ready && book.workspaceReady && !book.lines.isEmpty && book.runtimeFailure == nil }
+    private var noticeState:[Bool] {
+        [!book.networkAvailable,showsRestartStatus,book.unavailableFolder?.connecting == true,book.packageOperation != nil,book.dialog?.isFileApproval == true,book.noticeText != nil,book.runtimeFailure != nil]
+    }
+    private var chatNotices:some View {
+        VStack(spacing:0) {
+            if !book.networkAvailable {
+                Label("You’re offline. Models on the internet need a connection.",systemImage:"wifi.slash")
+                    .font(.footnote).foregroundStyle(.secondary).noticeBanner()
+            }
+            if let folder = book.unavailableFolder, folder.connecting, !folder.needsAccess, !book.lines.isEmpty {
+                HStack(spacing:PocketSpacing.small) { ProgressView().controlSize(.small); Text("Connecting “\(folder.name)”…") }
+                    .font(.footnote).foregroundStyle(.secondary).accessibilityElement(children:.combine).noticeBanner()
+            }
+            if showsRestartStatus && book.packageOperation == nil {
+                HStack(spacing:PocketSpacing.small) { ProgressView().controlSize(.small); Text(verbatim:book.status) }
+                    .font(.footnote).foregroundStyle(.secondary).accessibilityElement(children:.combine).noticeBanner()
+            }
+            if book.packageOperation != nil { PackageProgress(book:book).noticeBanner() }
+            if let request = book.dialog,request.isFileApproval {
+                VStack(alignment:.leading,spacing:PocketSpacing.small) {
+                    Label(request.title,systemImage:"hand.raised").font(.headline)
+                    ScrollView { Text(verbatim:request.message).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }.frame(maxHeight:100)
+                    HStack {
+                        Button("Deny") { book.reply(request,["confirmed":false]) }.buttonStyle(.bordered)
+                        Button("Allow") { book.reply(request,["confirmed":true]) }.buttonStyle(.borderedProminent)
+                    }
+                }.noticeBanner()
+            }
+            if let notice = book.noticeText {
+                HStack(alignment:.center,spacing:PocketSpacing.small) {
+                    if book.noticeIsError { IssueLabel(notice) } else { Text(notice) }
+                    Spacer(minLength:0)
+                    Button("Dismiss",systemImage:"xmark") { book.noticeText = nil }.labelStyle(.iconOnly).foregroundStyle(.secondary).frame(width:44,height:44)
+                }.font(.callout).noticeBanner(vertical:0)
+            }
+            if let failure = book.runtimeFailure {
+                VStack(alignment:.leading,spacing:PocketSpacing.small) {
+                    IssueLabel(failure.message)
+                    NoticeLayout {
+                        if failure.canRetry { Button("Restart Pi",action:book.retryRuntime).buttonStyle(.borderedProminent) }
+                        if failure.canRetry && book.retriedRuntime { Button("Start a New Chat",action:book.recoverInNewChat).buttonStyle(.bordered) }
+                        ShareLink(item:book.rpc.workspace.support.appendingPathComponent("Runtime diagnostics.txt")) { Label("Diagnostics",systemImage:"square.and.arrow.up") }.buttonStyle(.bordered)
+                    }
+                }.font(.callout).noticeBanner()
+            }
+        }.animation(.pocketLayout(reduceMotion),value:noticeState)
+         // Confirmations fade on their own; errors stay until dismissed (and always for VoiceOver users).
+         .task(id:book.noticeText) {
+             guard book.noticeText != nil, !book.noticeIsError, !UIAccessibility.isVoiceOverRunning else { return }
+             do { try await Task.sleep(for:.seconds(5)); book.noticeText = nil } catch {}
+         }
     }
     private var chatCanvas:some View {
+        // Animate only the notice banners; animating the whole canvas on `ready` or `lines` slid every row.
         ZStack { chatContents }.frame(maxWidth:.infinity,maxHeight:.infinity)
         .background(Color(uiColor:.systemBackground))
-        .safeAreaInset(edge:.top) { chatNotices }
-        .animation(.pocketLayout(reduceMotion),value:book.runtimeFailure != nil)
-        .animation(.pocketLayout(reduceMotion),value:book.noticeText != nil)
-        .animation(.pocketLayout(reduceMotion),value:book.creatingSession)
-        .animation(.pocketLayout(reduceMotion),value:book.ready)
-        .animation(.pocketLayout(reduceMotion),value:book.lines.isEmpty)
+        .safeAreaInset(edge:.top,spacing:0) { chatNotices }
+        // Failures are felt as well as seen: a crash, or a message that couldn't be sent.
+        .sensoryFeedback(.error,trigger:book.runtimeFailure != nil) { _,failed in failed }
+        .sensoryFeedback(.error,trigger:book.pending.filter { $0.error != nil }.count) { old,new in new > old }
     }
     private var conversation:some View {
         chatCanvas
@@ -700,37 +783,48 @@ private struct ConversationView: View {
         let lines = book.lines
         let streaming = book.stream.hasText
         let active = book.busy ? Line.activityIndex(in:lines,after:book.workStart) : nil
+        // One full-text scan per render, not one per row.
+        let found = matches
+        let highlighted = finding && !transcriptQuery.isEmpty && found.indices.contains(matchIndex) ? found[matchIndex] : nil
         ForEach(visibleRows(lines)) { row in
             switch row.content {
             case .pending(let prompt):
                 pendingRow(prompt).padding(.vertical,5)
             case .message(let index):
             let line = lines[index]
-            TranscriptLine(line:line,working:index == active,expanded:activityExpansion(line.id),onSelection:{ followsTail = false },continueReply:{ book.submit("Continue") },
+            TranscriptLine(line:line,working:index == active,expanded:activityExpansion(line.id),onSelection:{ followsTail = false },
+                           continueReply:index == lines.count - 1 && !book.busy ? { book.submit("Continue") } : nil,
                            branch:line.kind == .user && book.canStartSession && line.entryID != nil ? { book.branch(from:line) } : nil,
                            regenerate:regeneration(for:index),openFile:{ path in
                                let cwd = book.folders.first { $0.id == book.currentFolder }?.point ?? "/workspace"
                                if let url = WorkspacePath.url(path,folders:book.folders,cwd:cwd) { previewFile = url }
                                else { book.noticeText = "Reconnect the file’s folder to preview it." }
-                           },memory:disclosures) { url in
+                           },memory:disclosures,authorName:line.authorModel.flatMap { id in book.models.first { $0.model == id || $0.id == id }?.name }) { url in
                 do { try book.openSource(url); destination = .browser }
                 catch { book.problem = error.localizedDescription }
-            }.transition(reduceMotion ? .opacity : .opacity.combined(with:.offset(y:4))).accessibilityRotorEntry(id:line.id,in:messageRotor)
+            }.transition(line.kind == .assistant || line.kind == .activity ? .identity : (reduceMotion ? .opacity : .opacity.combined(with:.offset(y:4)))).accessibilityRotorEntry(id:line.id,in:messageRotor)
              .padding(.vertical,line.kind == .activity ? 0 : 5).id("message." + String(index))
-             .background(finding && !transcriptQuery.isEmpty && matches.indices.contains(matchIndex) && matches[matchIndex] == index ? Color.accentColor.opacity(0.14) : Color.clear)
+             .background(highlighted == index ? Color.accentColor.opacity(0.14) : Color.clear,in:RoundedRectangle(cornerRadius:PocketCorner.thumbnail,style:.continuous))
         }
         }
         if let report = book.fileChanges.first, !book.busy {
-            Button { reviewingChanges = report } label: { Label("\(report.files.count) files changed",systemImage:"doc.badge.clock") }
+            Button { reviewingChanges = report } label: {
+                Label("^[\(report.files.count) file](inflect: true) changed",systemImage:"doc.badge.clock")
+                    .font(.subheadline.weight(.medium)).padding(.horizontal,PocketSpacing.control).frame(minHeight:36)
+                    .background(PocketFill.inset,in:Capsule()).frame(minHeight:44).contentShape(Capsule())
+            }.buttonStyle(.plain).foregroundStyle(Color.primary).accessibilityHint("Review the files Pi changed")
         }
+        // Reasoning comes before the answer it leads to; its own view keeps per-token updates out of every row.
+        LiveReasoningRow(book:book,expanded:disclosures.binding("live-reasoning"))
         if streaming {
             StreamingRow(stream:book.stream,onSelection:{ followsTail = false }) { url in
                 do { try book.openSource(url); destination = .browser } catch { book.problem = error.localizedDescription }
-            }
+            }.transition(.identity)
         }
-        if !book.liveThinking.isEmpty { DisclosureGroup("Reasoning",isExpanded:disclosures.binding("live-reasoning")) { Text(verbatim:book.liveThinking).textSelection(.enabled) } }
-        if let status = book.turnStatus { Label(status,systemImage:"clock.arrow.circlepath").font(.footnote) }
-        if book.busy && !streaming && active == nil && (lines.count <= book.workStart || lines.last?.reply == nil) {
+        if let status = book.turnStatus {
+            Label(status,systemImage:"clock.arrow.circlepath").font(.footnote).foregroundStyle(.secondary).frame(minHeight:32)
+        }
+        if book.busy && !streaming && active == nil && book.turnStatus == nil && (lines.count <= book.workStart || lines.last?.reply == nil) {
             ToolActivity(steps:[],working:true,expanded:activityExpansion(lines.count + book.pending.count),openLink:{ _ in })
         }
     }
@@ -789,10 +883,15 @@ private struct ConversationView: View {
         return { book.branch(from:last,regenerate:true) }
     }
     private func newChat() {
-        guard book.canStartSession else { return }
-        book.newSession()
+        // An empty chat is already new: just show it, even while Pi is still starting.
+        if !book.currentChatIsEmpty {
+            guard book.canStartSession else { return }
+            focusNextComposer = true
+            book.newSession()
+        }
         destination = .chat; column = .detail
-        compactChatOpen = true; writing = true
+        compactChatOpen = true
+        writing = book.workspaceReady && book.unavailableFolder == nil && !book.configuredProviders.isEmpty
     }
     private func activityExpansion(_ id:Int) -> Binding<Bool> {
         Binding(get:{ expandedActivities.contains(id) },set:{ open in
@@ -800,31 +899,40 @@ private struct ConversationView: View {
         })
     }
     @ToolbarContentBuilder private var chatActions:some ToolbarContent {
-        if !usesSplitNavigation || visibility == .detailOnly {
-            ToolbarItem(placement:.topBarTrailing) {
+        // iPad keeps New Chat in the detail toolbar too: in portrait the sidebar is usually hidden.
+        ToolbarItem(placement:.topBarTrailing) {
             Button("New Chat",systemImage:"square.and.pencil") { newChat() }
-                .disabled(!book.canStartSession)
+                .disabled(!book.canOpenNewChat)
                 .accessibilityIdentifier("new-chat-toolbar")
-            }
-            if #available(iOS 26,*) { ToolbarSpacer(.fixed,placement:.topBarTrailing) }
         }
+        if #available(iOS 26,*) { ToolbarSpacer(.fixed,placement:.topBarTrailing) }
         ToolbarItem(placement:.topBarTrailing) { actions.disabled(book.changingSession) }
     }
     private var actions: some View {
         Menu {
-            Button("Find in Chat",systemImage:"magnifyingglass") { finding = true }.keyboardShortcut("f").disabled(book.lines.isEmpty)
-            if let session = book.sessions.first(where:{ $0.id == book.sessionPath }) {
-                Button("Rename Chat…",systemImage:"pencil") { proposedTitle = session.name; renameChat = true }
-                Button("Duplicate Chat",systemImage:"plus.square.on.square") { book.send("clone") }.disabled(!book.canStartSession)
-                if let url = book.sessionFile(session.id) { ShareLink(item:url) { Label("Export Chat",systemImage:"square.and.arrow.up") } }
-                Button("Delete Chat",systemImage:"trash",role:.destructive) { deleteChat = true }.disabled(!book.canStartSession)
+            Section {
+                Button("Find in Chat",systemImage:"magnifyingglass") { writing = false; finding = true }.disabled(book.lines.isEmpty)
+                if let session = book.sessions.first(where:{ $0.id == book.sessionPath }) {
+                    let pinned = book.pinnedSessions.contains(session.id)
+                    Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
+                    Button("Rename…",systemImage:"pencil") { proposedTitle = session.name; renameChat = true }
+                    Button("Duplicate",systemImage:"plus.square.on.square") { book.send("clone") }.disabled(!book.canStartSession)
+                    if let url = book.sessionFile(session.id) { ShareLink(item:url) { Label("Export…",systemImage:"square.and.arrow.up") } }
+                }
+                Button("Chat Info",systemImage:"info.circle") { book.send("get_session_stats"); showChatInfo = true }.disabled(!book.ready)
             }
-            Button("Change Working Folder",systemImage:"folder") { destination = .folders }
-            Button("Models",systemImage:"cpu") { showModelSheet = true }
-            Button("Chat Info",systemImage:"info.circle") { book.send("get_session_stats"); showChatInfo = true }.disabled(!book.ready)
-            Button("Packages",systemImage:"shippingbox") { showPackages = true }
-                .accessibilityIdentifier("package-gallery")
-            if !usesSplitNavigation || visibility == .detailOnly { Button("Settings",systemImage:"gearshape") { showSettings = true } }
+            Section {
+                Button("Change Working Folder",systemImage:"folder") { returnAfterFolderChange = true; destination = .folders }
+                Button("Models",systemImage:"cpu") { showModelSheet = true }
+                Button("Packages",systemImage:"shippingbox") { showPackages = true }
+                    .accessibilityIdentifier("package-gallery")
+                Button("Settings",systemImage:"gearshape") { showSettings = true }
+            }
+            if book.sessions.contains(where:{ $0.id == book.sessionPath }) {
+                Section {
+                    Button("Delete Chat…",systemImage:"trash",role:.destructive) { deleteChat = true }.disabled(!book.canStartSession)
+                }
+            }
         } label: {
             if #available(iOS 26,*) { Image(systemName:"ellipsis") } else { Image(systemName:"ellipsis.circle") }
         }.accessibilityLabel("Chat actions")
@@ -848,7 +956,8 @@ private struct ConversationView: View {
         return completion.files
     }
     private func acceptSuggestion() -> Bool {
-        guard let first = suggestions.first else { return false }
+        // Return sends "/compact" when it is already typed in full, instead of inserting it again.
+        guard let first = suggestions.first, first != completionToken?.value else { return false }
         insertSuggestion(first)
         return true
     }
@@ -857,8 +966,11 @@ private struct ConversationView: View {
         composerFocus.insert(value + " ", fallback: draftBinding, replacing: token.range)
     }
     private func updateFileSuggestions() async {
-        completion.files = []
-        guard let token = completionToken?.value, token.hasPrefix("@"), writing else { return }
+        // Keep the current suggestions while the next ones load, so the row doesn't flicker on every keystroke.
+        guard let token = completionToken?.value, token.hasPrefix("@"), writing else {
+            if !completion.files.isEmpty { completion.files = [] }
+            return
+        }
         let query = String(token.dropFirst())
         let root = book.folders.first { $0.id == book.currentFolder }?.resolvedURL ?? book.rpc.workspace.documents
         let parent = (query as NSString).deletingLastPathComponent
@@ -873,11 +985,17 @@ private struct ConversationView: View {
         }.value
         if !Task.isCancelled, completionToken?.value == token { completion.files = results }
     }
+    /// Circles stay reachable at the largest text sizes; their glyphs offer the large-content viewer instead.
+    private var circleSize:CGFloat { min(controlSize,52) }
+    private var composerInset:CGFloat { max(0,(44-circleSize)/2) }
     private var sendGlyph: some View {
         Image(systemName: book.busy ? (duringTurn == "followUp" ? "text.append" : "arrow.turn.up.right") : "arrow.up")
-            .font(.body.weight(.bold)).foregroundStyle(canSend ? Color(uiColor:.systemBackground) : .secondary)
-            .frame(width:controlSize,height:controlSize).background(canSend ? inkAccent : controlSurface,in:Circle())
-            .contentTransition(.symbolEffect(.replace)).frame(minWidth:44,minHeight:44)
+            .font(.body.weight(.bold)).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .foregroundStyle(canSend ? Color(uiColor:.systemBackground) : Color.secondary)
+            .frame(width:circleSize,height:circleSize).background(canSend ? inkAccent : controlSurface,in:Circle())
+            .contentTransition(.symbolEffect(.replace)).frame(minWidth:44,minHeight:44).contentShape(Circle())
+            .animation(.pocketLayout(reduceMotion),value:canSend)
+            .accessibilityShowsLargeContentViewer()
     }
     @ViewBuilder private var attachmentStrip: some View {
         let pending = imports.items.filter { $0.composer == book.composerID }
@@ -899,19 +1017,27 @@ private struct ConversationView: View {
             }.scrollIndicators(.hidden).transition(reduceMotion ? .opacity : .scale(scale:0.9).combined(with:.opacity))
         }
     }
+    private var modelChipTitle:String {
+        if let model = book.displayedModel { return model.name }
+        if book.configuredProviders.isEmpty && book.runtimeFailure == nil { return String(localized:"Connect Provider") }
+        if book.unavailableModel != nil || book.modelName == "Models" { return String(localized:"Choose Model") }
+        return book.modelName
+    }
+    private var effortTitle:String { book.effort == "xhigh" ? String(localized:"Extra High") : book.effort.capitalized }
     private var modelChipLabel:some View {
         HStack(spacing:PocketSpacing.small) {
-            Text(book.displayedModel?.name ?? (book.unavailableModel == nil ? book.modelName : "Choose a model")).adaptiveLines(1).font(.subheadline.weight(.semibold))
+            Text(verbatim:modelChipTitle).adaptiveLines(1).font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
             modelContextIndicator
             if book.effort != "off" && book.effortLevels.count > 1 {
-                Text(book.effort == "xhigh" ? "Extra high" : book.effort.capitalized).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text(verbatim:effortTitle).font(.caption.weight(.medium)).foregroundStyle(Color.secondary).lineLimit(1)
             }
-            Image(systemName:"chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
-        }.padding(.horizontal,PocketSpacing.control).padding(.vertical,PocketSpacing.small).background(controlSurface,in:Capsule())
-         .foregroundStyle(.primary).frame(minHeight:44).contentShape(Rectangle())
+            Image(systemName:"chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Color.secondary).accessibilityHidden(true)
+        }.padding(.horizontal,PocketSpacing.control).frame(minHeight:circleSize).background(controlSurface,in:Capsule())
+         .frame(minHeight:44).contentShape(Rectangle())
     }
     @ViewBuilder private var modelContextIndicator:some View {
-        if !book.ready { ProgressView().controlSize(.mini) }
+        // Spin only while a model is genuinely on its way, never forever on first run or after a stop.
+        if !book.ready { if !book.configuredProviders.isEmpty && book.runtimeFailure == nil { ProgressView().controlSize(.mini) } }
         else if let context = book.sessionStats["contextUsage"] as? [String:Any], let percent = context["percent"] as? Double {
             let fraction = CGFloat(min(1,max(0,percent / 100)))
             ZStack {
@@ -923,12 +1049,13 @@ private struct ConversationView: View {
     private var modelDescription:String {
         guard let model = book.displayedModel else { return String(localized:"Choose a model") }
         var labels = [model.name,book.providers.name(model.provider)]
-        if book.effort != "off" { labels.append(book.effort) }
+        if book.effort != "off" { labels.append(effortTitle) }
         return labels.joined(separator:", ")
     }
     private var modelChip:some View {
         Button {
             rememberFocus()
+            if book.configuredProviders.isEmpty && book.runtimeFailure == nil { showProviders = true; return }
             modelDetent = initialModelDetent
             modelPresentation = pickerStyle
         } label: { modelChipLabel }
@@ -940,103 +1067,154 @@ private struct ConversationView: View {
                 ModelsView(book:book)
             }
     }
+    /// While the draft is empty, the reason Send is unavailable reads as the placeholder instead of a caption.
+    private var composerPrompt:String {
+        if !hasContent, let reason = blockingReason, reason != String(localized:"Choose a model that supports photos") { return reason }
+        if book.busy { return duringTurn == "followUp" ? String(localized:"Send after this task") : String(localized:"Add to this task") }
+        return String(localized:"Ask Pi")
+    }
+    private var showsBlockingCaption:Bool { blockingReason != nil && hasContent }
+    private var addMenu:some View {
+        Menu {
+            Section {
+                Button("Photo Library", systemImage: "photo.on.rectangle") { pickImage(.library) }
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button("Take Photo", systemImage: "camera") { pickImage(.camera) }
+                }
+                if VNDocumentCameraViewController.isSupported {
+                    Button("Scan Document", systemImage: "doc.viewfinder") { pickImage(.scanner) }
+                }
+                Button("Attach File",systemImage:"paperclip") { rememberFocus(); fileDestination = book.composerID; showFile = true }
+            }
+            Section {
+                if webSearchEnabled { Button("Search the Web",systemImage:"globe") { rememberFocus(); searchPanel = true; commandPresentation = pickerStyle } }
+                else if !SearchConfiguration.chosen { Button("Set Up Web Search…",systemImage:"globe") { searchSetup = true } }
+                Button("Skills and Commands",systemImage:"command") { rememberFocus(); searchPanel = false; commandPresentation = pickerStyle }
+            }
+        } label: {
+            Image(systemName:"plus").font(.body.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                .foregroundStyle(Color.primary)
+                .frame(width:circleSize,height:circleSize).background(controlSurface,in:Circle())
+                .frame(minWidth:44,minHeight:44).contentShape(Circle())
+        }
+        // A Menu label is drawn in the tint colour unless the tint itself is neutral.
+        .tint(Color.primary).menuIndicator(.hidden)
+        .accessibilityLabel("Add to Message").accessibilityInputLabels(["Add","Attach","Add to Message"])
+        .composerPicker(presentation:$commandPresentation,preferred:pickerStyle,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
+                        height:searchPanel ? 490 : (book.commands.isEmpty ? 300 : 420),
+                        onDismiss:restoreFocus) {
+            if searchPanel {
+                WebSearchPanel(open:{ link in
+                    do { try book.openSource(link); commandPresentation = nil; destination = .browser }
+                    catch { book.problem = error.localizedDescription }
+                },insert:{ link in composerFocus.insertLink(link,fallback:draftBinding) },popover:usePopover)
+            } else {
+                CommandsView(commands:book.commands, loaded:book.commandsLoaded, popover:usePopover) { command in
+                    composerFocus.insert("/" + command.name + " ", fallback: draftBinding, prefix: true); commandPresentation = nil
+                }
+            }
+        }
+    }
+    @ViewBuilder private var sendButton:some View {
+        if book.busy {
+            // A plain Button keeps the glyph visible (a Menu label would be tinted accent-on-accent);
+            // the other queueing mode lives in the context menu.
+            Button { sendDraft() } label: { sendGlyph }
+                .buttonStyle(PocketPress())
+                .contextMenu {
+                    Button("Add to This Task",systemImage:"arrow.turn.up.right") { sendDraft(mode:"steer") }
+                    Button("Send After This Task",systemImage:"text.append") { sendDraft(mode:"followUp") }
+                }
+                .accessibilityLabel(duringTurn == "followUp" ? "Send After This Task" : "Add to This Task")
+                .accessibilityHint(blockingReason ?? String(localized:"Touch and hold for more ways to send."))
+                .accessibilityInputLabels(["Send"])
+                .keyboardShortcut(.return,modifiers:.command).disabled(!canSend)
+        } else {
+            Button { sendDraft() } label: { sendGlyph }
+                .buttonStyle(PocketPress()).accessibilityLabel("Send message")
+                .accessibilityHint(blockingReason ?? String(localized:"Sends your message to Pi."))
+                .accessibilityInputLabels(["Send","Send message"])
+                .keyboardShortcut(.return,modifiers:.command).disabled(!canSend)
+        }
+    }
+    private var stopButton:some View {
+        Button { book.stop() } label: {
+            ZStack {
+                Circle().fill(Color.primary).frame(width:circleSize,height:circleSize)
+                if book.stopping { ProgressView().tint(Color(uiColor:.systemBackground)) }
+                else { Image(systemName:"stop.fill").font(.body.weight(.bold)).foregroundStyle(Color(uiColor:.systemBackground)) }
+            }.frame(minWidth:44,minHeight:44).contentShape(Circle())
+        }.buttonStyle(PocketPress()).accessibilityLabel(book.stopping ? "Stopping…" : "Stop")
+         .accessibilityInputLabels(["Stop"]).disabled(book.stopping)
+         // Command-period, not Escape: Escape is for dismissing things and must never abort a task.
+         .keyboardShortcut(".",modifiers:.command)
+    }
+    private var suggestionRow:some View {
+        ScrollView(.horizontal) {
+            HStack(spacing:PocketSpacing.small) {
+                ForEach(suggestions, id: \.self) { value in
+                    Button { insertSuggestion(value) } label: {
+                        Text(verbatim:value).font(.subheadline.monospaced()).foregroundStyle(Color.primary).lineLimit(1)
+                            .padding(.horizontal,PocketSpacing.control).frame(minHeight:32).background(controlSurface,in:Capsule())
+                            .frame(minHeight:44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+            }
+        }.scrollIndicators(.hidden)
+    }
     private var composer: some View {
         VStack(alignment:.leading,spacing:PocketSpacing.small) {
-            if !suggestions.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack { ForEach(suggestions, id: \.self) { value in Button(value) { insertSuggestion(value) }.frame(minHeight:44) } }
-                }.scrollIndicators(.hidden)
-            }
-            ForEach(book.extensionStatus.keys.sorted(),id:\.self) { key in
-                if let text = book.extensionStatus[key] { Text(verbatim:text).font(.caption).foregroundStyle(.secondary) }
-            }
-            ForEach(book.extensionWidgets.keys.sorted(),id:\.self) { key in
-                DisclosureGroup(key) { Text(verbatim:(book.extensionWidgets[key] ?? []).joined(separator:"\n")).textSelection(.enabled) }
-            }
-            attachmentStrip
-            if let issue = attachmentIssue[book.composerID] { IssueLabel(issue).font(.caption) }
-            if let reason = blockingReason, hasContent {
-                if attachments.contains(where: \.isPhoto) && book.model?.acceptsImages == false {
-                    Button(reason) { rememberFocus(); photoModels = true; showModelSheet = true }.accessibilityIdentifier("photo-needs-model")
-                } else { Text(reason).font(.caption).foregroundStyle(.secondary) }
-            }
+            // A Group, not a stack: absent rows must not leave stack spacing above the text field.
+            Group {
+                if !suggestions.isEmpty { suggestionRow.transition(.opacity) }
+                ForEach(book.extensionStatus.keys.sorted(),id:\.self) { key in
+                    if let text = book.extensionStatus[key] { Text(verbatim:text).font(.caption).foregroundStyle(.secondary) }
+                }
+                ForEach(book.extensionWidgets.keys.sorted(),id:\.self) { key in
+                    DisclosureGroup(key) { Text(verbatim:(book.extensionWidgets[key] ?? []).joined(separator:"\n")).textSelection(.enabled) }
+                }
+                attachmentStrip
+                if let issue = attachmentIssue[book.composerID] { IssueLabel(issue).font(.caption) }
+                if showsBlockingCaption, let reason = blockingReason {
+                    if attachments.contains(where: \.isPhoto) && book.model?.acceptsImages == false {
+                        Button { rememberFocus(); photoModels = true; showModelSheet = true } label: {
+                            Label(reason,systemImage:"exclamationmark.circle").font(.caption.weight(.medium))
+                                .frame(minHeight:44,alignment:.leading).contentShape(Rectangle())
+                        }.accessibilityIdentifier("photo-needs-model")
+                    } else { Text(reason).font(.caption).foregroundStyle(.secondary).transition(.opacity) }
+                }
+            }.padding(.horizontal,composerInset)
             let editorID = book.composerID
-            ChatDraftField(text:Binding(get:{ drafts[editorID].text },set:{ drafts[editorID].text = $0 }),focused:$writing,
-                           prompt:book.busy ? (duringTurn == "followUp" ? String(localized:"Send after this task") : String(localized:"Add to this task")) : String(localized:"Ask Pi"),input:composerFocus,canSend:canSend,maximumHeight:heightClass == .compact ? 96 : typeSize.isAccessibilitySize ? 160 : 192,receive:{ add($0, to: editorID) }, complete: acceptSuggestion, selectionChanged:{ if completion.caret != $0 { completion.caret = $0 } }, submit:{ sendDraft() })
-                .id(editorID).padding(.horizontal,max(0,(44-controlSize)/2)).padding(.top,PocketSpacing.tight)
-            if typeSize.isAccessibilitySize { modelChip.padding(.leading,max(0,(44-controlSize)/2)) }
+            ChatDraftField(text:Binding(get:{ drafts[editorID].text },set:{ drafts[editorID].text = $0 }),focused:$writing,identity:editorID,
+                           prompt:composerPrompt,input:composerFocus,canSend:canSend,maximumHeight:heightClass == .compact ? 96 : typeSize.isAccessibilitySize ? 160 : 192,receive:{ add($0, to: editorID) }, complete: acceptSuggestion, selectionChanged:{ if completion.caret != $0 { completion.caret = $0 } }, submit:{ sendDraft() })
+                .padding(.horizontal,composerInset).padding(.top,PocketSpacing.tight)
+            if typeSize.isAccessibilitySize { modelChip.padding(.leading,composerInset) }
             HStack(spacing:PocketSpacing.small) {
-                Menu {
-                    Button("Photo", systemImage: "photo") { pickImage(.library) }
-                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                        Button("Take Photo", systemImage: "camera") { pickImage(.camera) }
-                    }
-                    if VNDocumentCameraViewController.isSupported {
-                        Button("Scan Document", systemImage: "document.viewfinder") { pickImage(.scanner) }
-                    }
-                    Button("File",systemImage:"doc") { rememberFocus(); fileDestination = book.composerID; showFile=true }
-                    if !webSearchEnabled && !SearchConfiguration.chosen { Button("Set Up Web Search",systemImage:"globe") { searchSetup = true } }
-                    if webSearchEnabled { Button("Web Search",systemImage:"globe") { rememberFocus(); searchPanel = true; commandPresentation = pickerStyle } }
-                    Button("Skills and Commands",systemImage:"text.badge.star") { rememberFocus(); searchPanel = false; commandPresentation = pickerStyle }
-                } label: {
-                    Image(systemName:"plus").font(.body.weight(.medium)).foregroundStyle(.primary)
-                        .frame(width:controlSize,height:controlSize).background(controlSurface,in:Circle()).frame(minWidth:44,minHeight:44)
-                }
-                .accessibilityLabel("Add to Message").accessibilityInputLabels(["Add","Add to Message"])
-                .composerPicker(presentation:$commandPresentation,preferred:pickerStyle,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
-                                height:searchPanel ? 490 : (book.commands.isEmpty ? 300 : 420),
-                                onDismiss:restoreFocus) {
-                    if searchPanel {
-                        WebSearchPanel(open:{ link in
-                            do { try book.openSource(link); commandPresentation = nil; destination = .browser }
-                            catch { book.problem = error.localizedDescription }
-                        },insert:{ link in composerFocus.insertLink(link,fallback:draftBinding) },popover:usePopover)
-                    } else {
-                        CommandsView(commands:book.commands, loaded:book.commandsLoaded, popover:usePopover) { command in
-                            composerFocus.insert("/" + command.name + " ", fallback: draftBinding, prefix: true); commandPresentation = nil
-                        }
-                    }
-                }
+                addMenu
                 if !typeSize.isAccessibilitySize { modelChip }
-                Spacer()
-                if book.busy {
-                    Button { book.stop() } label: {
-                        ZStack {
-                            Circle().fill(Color.primary).frame(width:controlSize,height:controlSize)
-                            if book.stopping { ProgressView().tint(Color(uiColor:.systemBackground)) }
-                            else { Image(systemName:"stop.fill").font(.body.weight(.bold)).foregroundStyle(Color(uiColor:.systemBackground)) }
-                        }.frame(minWidth:44,minHeight:44)
-                    }.buttonStyle(PocketPress()).accessibilityLabel(book.stopping ? "Stopping…" : "Stop").disabled(book.stopping).keyboardShortcut(.cancelAction)
-                }
-                if !book.busy || hasContent {
-                    if book.busy {
-                        Menu {
-                            Button("Add to This Task") { sendDraft(mode: "steer") }
-                            Button("Send after This Task") { sendDraft(mode: "followUp") }
-                        } label: { sendGlyph } primaryAction: { sendDraft() }
-                        .accessibilityLabel(duringTurn == "followUp" ? "Send after This Task" : "Add to This Task")
-                        .disabled(!canSend)
-                    } else {
-                        Button { sendDraft() } label: { sendGlyph }
-                            .buttonStyle(PocketPress()).accessibilityLabel("Send message")
-                            .accessibilityHint(blockingReason ?? "Send to Pi")
-                            .keyboardShortcut(.return,modifiers:.command).disabled(!canSend)
-                    }
-                }
+                Spacer(minLength:0)
+                if book.busy { stopButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
+                if !book.busy || hasContent { sendButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
             }
+            // A downward swipe on the controls puts the keyboard away; the text view handles its own area.
+            .dismissKeyboardOnDownwardSwipe(while:writing) { writing = false }
         }.padding(.horizontal,PocketSpacing.control).padding(.vertical,PocketSpacing.small)
         .pocketSurface(background:surface)
-        .overlay { RoundedRectangle(cornerRadius:PocketCorner.panel,style:.continuous)
-                .strokeBorder(writing ? inkAccent.opacity(0.7) : Color.primary.opacity(contrast == .increased ? 0.48 : 0.16),lineWidth:writing ? 1.5 : 1)
-                .allowsHitTesting(false).accessibilityHidden(true) }
+        .overlay { composerOutline }
+        .contentShape(RoundedRectangle(cornerRadius:PocketCorner.panel,style:.continuous))
         .task(id:completionToken?.value) { await updateFileSuggestions() }
         .sensoryFeedback(.impact, trigger: book.stopping) { _,new in new }
-        .animation(.pocketLayout(reduceMotion),value:canSend)
-        .animation(.pocketLayout(reduceMotion),value:writing)
-        .animation(.pocketLayout(reduceMotion),value:preparingPhoto)
         .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,12).padding(.bottom,8)
         .animation(.pocketLayout(reduceMotion),value:attachments.count)
         .animation(.pocketLayout(reduceMotion),value:book.busy)
+        .animation(.pocketLayout(reduceMotion),value:showsBlockingCaption)
+        .animation(.pocketLayout(reduceMotion),value:suggestions.isEmpty)
+    }
+    private var composerOutline:some View {
+        RoundedRectangle(cornerRadius:PocketCorner.panel,style:.continuous)
+            .strokeBorder(writing ? inkAccent.opacity(0.55) : Color.primary.opacity(contrast == .increased ? 0.48 : 0.12),lineWidth:writing ? 1.25 : 1)
+            .animation(.pocketLayout(reduceMotion),value:writing)
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
@@ -1050,7 +1228,7 @@ private extension View {
             }.padding(.top,-12).ignoresSafeArea(edges:.bottom)
         } } }
     }
-    @ViewBuilder func chatScroll(followsTail:Binding<Bool>,distant:Binding<Bool>) -> some View {
+    @ViewBuilder func chatScroll(followsTail:Binding<Bool>,distant:Binding<Bool>,dragged:@escaping () -> Void) -> some View {
         if #available(iOS 18.0, *) {
             defaultScrollAnchor(.bottom,for:.initialOffset)
                 .defaultScrollAnchor(.top,for:.alignment)
@@ -1059,7 +1237,7 @@ private extension View {
                     geometry.contentSize.height - geometry.visibleRect.maxY > 80
                 } action: { _,far in distant.wrappedValue = far }
                 .onScrollPhaseChange { old,new,context in
-                    if new == .interacting { followsTail.wrappedValue = false }
+                    if new == .interacting { followsTail.wrappedValue = false; dragged() }
                     if new == .idle {
                         followsTail.wrappedValue = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 72
                     }
@@ -1090,7 +1268,9 @@ private struct ComposerPicker<Panel:View>:ViewModifier {
         switch presentation ?? preferred {
         case .popover:
             content.popover(isPresented:visible(.popover),attachmentAnchor:.rect(.bounds)) {
-                panel().frame(width:width,height:height).presentationCompactAdaptation(.popover).onDisappear(perform:onDismiss)
+                // Flexible rather than fixed, so the popover can shrink above an on-screen keyboard instead of clipping.
+                panel().frame(minWidth:width,idealWidth:width,maxWidth:width,minHeight:220,idealHeight:height,maxHeight:height)
+                    .presentationCompactAdaptation(.popover).onDisappear(perform:onDismiss)
             }
         case .sheet:
             content.sheet(isPresented:visible(.sheet),onDismiss:{
@@ -1133,7 +1313,7 @@ private struct ConversationInfo:View {
                                 TurnChangesView(report:report,folders:book.folders)
                             } label: {
                                 VStack(alignment:.leading) {
-                                    Text("\(report.files.count) files changed")
+                                    Text("^[\(report.files.count) file](inflect: true) changed")
                                     if let date = report.recordedAt {
                                         Text(date,format:.dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
                                     }

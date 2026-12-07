@@ -112,11 +112,12 @@ struct PocketCommands:Commands {
             Button("New Chat") { actions?.newChat?() }.keyboardShortcut("n").disabled(actions?.newChat == nil)
         }
         CommandGroup(replacing:.appSettings) {
-            Button("Settings…") { actions?.settings() }.keyboardShortcut(",")
+            Button("Settings…") { actions?.settings() }.keyboardShortcut(",").disabled(actions == nil)
         }
         CommandMenu("PocketPi") {
             Button("Focus Composer") { actions?.focus() }.keyboardShortcut("i")
-            Button("Stop Task") { actions?.stop?() }.keyboardShortcut(.escape,modifiers:[]).disabled(actions?.stop == nil)
+            // Command-period, not a bare Escape: a global Escape stole the key from vim in Terminal and from search fields.
+            Button("Stop Task") { actions?.stop?() }.keyboardShortcut(".",modifiers:.command).disabled(actions?.stop == nil)
             Divider()
             ForEach(Array(Destination.allCases.enumerated()),id:\.offset) { index,item in
                 Button(String(localized:item.title)) { actions?.tab(item) }.keyboardShortcut(KeyEquivalent(Character(String(index+1))),modifiers:.command)
