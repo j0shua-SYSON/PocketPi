@@ -526,9 +526,14 @@ private struct ConversationView: View {
         }
     }
     private var canvas: some View {
-        LiveCanvas(book:book,visible:destination == .canvas) {
+        LiveCanvas(book:book,visible:destination == .canvas,chat:{
             destination = .chat; compactChatOpen = true; column = .detail
-        }
+        },ask:{ request in
+            // A starter from the empty canvas lands in the composer, ready to send or edit.
+            draft = draft.isEmpty ? request : draft + "\n" + request
+            destination = .chat; compactChatOpen = true; column = .detail
+            writing = !book.configuredProviders.isEmpty
+        })
     }
     private var browserScreen: some View {
         BrowserView(browser:book.selectedBrowser,profile:$book.browserProfile,backToChat:{

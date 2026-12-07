@@ -4,77 +4,252 @@ struct LiveCanvas: View {
     let book: Notebook
     let visible: Bool
     let chat: () -> Void
+    /// Puts a starter request in the chat composer.
+    var ask: ((String) -> Void)? = nil
     @StateObject private var watch = CanvasWatch()
     @State private var refresh = 0
     @State private var inspecting = false
     @State private var fullscreen = false
     @State private var pending: CanvasEvent?
     @State private var issue: String?
+    @State private var pageError: String?
+    @State private var updated = false
+    @State private var sent = false
     @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The page stays loaded while Canvas is off screen; only the file watcher pauses. Removing the web view
     /// whenever the tab or the app went inactive lost form input and scroll position.
     private var directory: URL? { book.canvasDirectory }
     private var active:Bool { visible && phase == .active }
+    private var hasPage:Bool { directory != nil && watch.paths.contains("index.html") }
+
+    private enum Status:Equatable { case none, working, updated, sent }
+    private var status:Status {
+        if sent { return .sent }
+        if book.busy && hasPage { return .working }
+        if updated { return .updated }
+        return .none
+    }
+    private var starters:[String] {
+        [String(localized:"Build a canvas dashboard that summarizes the files in this folder."),
+         String(localized:"Make a canvas form I can fill in and send back to you."),
+         String(localized:"Chart the numbers from a CSV file in this folder on the canvas.")]
+    }
+
     var body: some View {
-        surface.navigationTitle("Canvas")
+        panel
+            // Inline, like Browser and Terminal: a large title over a web page only wastes space.
+            .navigationTitle("Canvas").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.primaryAction) { Button("Return to chat",systemImage:"bubble.left.and.bubble.right",action:chat) }
                 if #available(iOS 26,*) { ToolbarSpacer(.fixed,placement:.primaryAction) }
-                ToolbarItem(placement:.primaryAction) {
-                    Menu {
-                        Button("Reload",systemImage:"arrow.clockwise") { refresh &+= 1; issue = nil; watch.start(directory) }
-                        Button("Inspect Source",systemImage:"chevron.left.forwardslash.chevron.right") { inspecting = true }.disabled(watch.paths.isEmpty)
-                        Button("Full Screen",systemImage:"arrow.up.left.and.arrow.down.right") { fullscreen = true }
-                    } label: {
-                        if #available(iOS 26,*) { Label("Canvas options",systemImage:"ellipsis") } else { Label("Canvas options",systemImage:"ellipsis.circle") }
-                    }
+                ToolbarItem(placement:.primaryAction) { optionsMenu }
+            }
+            // Full screen hides the bars around the same web view, so the page keeps its state.
+            .toolbar(fullscreen ? .hidden : .automatic,for:.navigationBar)
+            .toolbar(fullscreen ? .hidden : .automatic,for:.tabBar)
+            .statusBarHidden(fullscreen)
+            .persistentSystemOverlays(fullscreen ? .hidden : .automatic)
+            .overlay(alignment:.topTrailing) {
+                if fullscreen {
+                    Button { setFullscreen(false) } label: {
+                        Image(systemName:"arrow.down.right.and.arrow.up.left").font(.body.weight(.semibold)).foregroundStyle(Color.primary)
+                            .frame(width:40,height:40).pocketFloatingCircle().frame(width:44,height:44).contentShape(Circle())
+                    }.buttonStyle(PocketPress()).accessibilityLabel("Exit Full Screen").keyboardShortcut(.cancelAction)
+                    .padding(PocketSpacing.control).transition(.opacity)
                 }
             }
-            .onChange(of:directory,initial:true) { _,url in pending = nil; issue = nil; watch.start(url); if !active { watch.pause() } }
-            .onChange(of:active) { _,now in if now { watch.resume() } else if !fullscreen { watch.pause() } }
+            .onChange(of:directory,initial:true) { _,url in pending = nil; issue = nil; pageError = nil; watch.start(url); if !active { watch.pause() } }
+            .onChange(of:active) { _,now in
+                if now { watch.resume() } else { watch.pause() }
+                if !visible && fullscreen { fullscreen = false }
+            }
+            .onChange(of:watch.revision) { pageError = nil }
             .onChange(of:book.composerID) { pending = nil }
             // Cancelling the sources closes their file handles when the view goes away (iPad rebuilds it per visit).
-            .onDisappear { if !fullscreen { watch.pause() } }
-            .fullScreenCover(isPresented:$fullscreen) {
-                NavigationStack { panel.navigationTitle("Canvas").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { fullscreen = false } } } }
-            }
+            .onDisappear { watch.pause() }
+            .sensoryFeedback(.success,trigger:sent) { _,new in new }
+            .sensoryFeedback(.error,trigger:pageError != nil) { _,new in new }
             .sheet(isPresented:$inspecting) { if let directory { CanvasSource(directory:directory,paths:watch.paths) } }
     }
-    @ViewBuilder private var surface: some View {
-        if fullscreen { Color.clear } else { panel }
-    }
-    private var panel: some View {
-        VStack(spacing:0) {
-            if let directory, watch.paths.contains("index.html") {
-                CanvasWebView(directory:directory,revision:watch.revision &+ refresh,session:book.composerID,folder:book.currentFolder,receive:{ if pending == nil { pending = $0 } },failure:{ issue = $0 })
-                    .id(directory)
-            } else {
-                ContentUnavailableView {
-                    Label("Your Canvas",systemImage:"rectangle.on.rectangle")
-                } description: {
-                    Text("Ask Pi to build a chart, form or interactive page. The preview updates as Pi edits your workspace.")
-                } actions: {
-                    Button("Go to Chat",action:{ fullscreen = false; chat() }).buttonStyle(.borderedProminent)
+
+    private var optionsMenu: some View {
+        Menu {
+            Section {
+                Button("Reload",systemImage:"arrow.clockwise",action:reload)
+                Button("Full Screen",systemImage:"arrow.up.left.and.arrow.down.right") { setFullscreen(true) }.disabled(!hasPage)
+            }
+            Section {
+                Button("Inspect Source",systemImage:"chevron.left.forwardslash.chevron.right") { inspecting = true }.disabled(watch.paths.isEmpty)
+                if let directory, hasPage {
+                    ShareLink(item:directory.appendingPathComponent("index.html")) { Label("Share Page File",systemImage:"square.and.arrow.up") }
                 }
             }
-            if let issue { IssueLabel(issue).font(.footnote).noticeBanner() }
-            if let item = pending {
-                Divider()
-                VStack(alignment:.leading,spacing:8) {
-                    Text(item.isPrompt ? "Follow-up from Canvas" : item.name).font(.headline)
-                    ScrollView { Text(verbatim:item.payload).frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled) }.frame(maxHeight:110)
-                    HStack {
-                        Button("Dismiss") { pending = nil }
-                        Spacer()
-                        Button("Send to Pi") {
-                            if book.sendCanvasEvent(item) { pending = nil; issue = nil }
-                            else { issue = "This chat is unavailable. Reopen the original chat to continue." }
-                        }.buttonStyle(.borderedProminent)
+        } label: {
+            if #available(iOS 26,*) { Label("Canvas options",systemImage:"ellipsis") } else { Label("Canvas options",systemImage:"ellipsis.circle") }
+        }
+    }
+
+    private var panel: some View {
+        ZStack {
+            if let directory, hasPage {
+                CanvasWebView(directory:directory,revision:watch.revision &+ refresh,session:book.composerID,folder:book.currentFolder,
+                              receive:{ event in withAnimation(.pocketLayout(reduceMotion)) { pending = event } },
+                              failure:{ message in withAnimation(.pocketLayout(reduceMotion)) { issue = message } },
+                              pageError:{ message in withAnimation(.pocketLayout(reduceMotion)) { pageError = message } },
+                              reloaded:flashUpdated)
+                    .id(directory)
+                    .ignoresSafeArea(.container,edges:fullscreen ? .all : [])
+            } else { emptyState }
+        }
+        .frame(maxWidth:.infinity,maxHeight:.infinity)
+        // Status and cards float over the page; inserting them into the layout resized and re-laid-out the canvas.
+        .overlay(alignment:.top) { statusPill.padding(.top,PocketSpacing.small) }
+        .overlay(alignment:.bottom) { cards }
+        .animation(.pocketLayout(reduceMotion),value:status)
+    }
+
+    @ViewBuilder private var emptyState: some View {
+        ContentUnavailableView {
+            Label("Your Canvas",systemImage:"rectangle.on.rectangle")
+        } description: {
+            Text(watch.paths.isEmpty
+                 ? "Ask Pi to build a chart, form or interactive page. It appears here and updates live as Pi edits it."
+                 : "The canvas folder has files but no index.html yet. Ask Pi to add one.")
+        } actions: {
+            if let ask {
+                VStack(spacing:PocketSpacing.small) {
+                    ForEach(starters,id:\.self) { prompt in
+                        Button { ask(prompt) } label: { Text(verbatim:prompt).multilineTextAlignment(.center).frame(maxWidth:320) }
+                            .buttonStyle(.bordered)
                     }
-                }.padding().background(.bar)
+                }
+            } else {
+                Button("Go to Chat",action:chat).buttonStyle(.borderedProminent)
             }
-        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+    }
+
+    @ViewBuilder private var statusPill: some View {
+        switch status {
+        case .working:
+            pill { ProgressView().controlSize(.mini); Text("Pi is working…") }
+        case .updated:
+            pill { Image(systemName:"arrow.triangle.2.circlepath"); Text("Updated") }
+        case .sent:
+            pill {
+                Image(systemName:"checkmark.circle.fill").foregroundStyle(.green)
+                Text("Sent to Pi")
+                Button("View Chat",action:chat).font(.footnote.weight(.semibold))
+            }
+        case .none:
+            EmptyView()
+        }
+    }
+    private func pill<Content:View>(@ViewBuilder _ content:() -> Content) -> some View {
+        HStack(spacing:PocketSpacing.small) { content() }
+            .font(.footnote.weight(.medium)).padding(.horizontal,PocketSpacing.control).frame(minHeight:34)
+            .background(.regularMaterial,in:Capsule())
+            .overlay { Capsule().strokeBorder(Color.primary.opacity(0.08)) }
+            .shadow(color:.black.opacity(0.08),radius:6,y:2)
+            .transition(.move(edge:.top).combined(with:.opacity))
+            .accessibilityElement(children:.combine)
+    }
+
+    @ViewBuilder private var cards: some View {
+        VStack(spacing:PocketSpacing.small) {
+            if let issue {
+                card {
+                    HStack(alignment:.firstTextBaseline,spacing:PocketSpacing.small) {
+                        IssueLabel(issue)
+                        Spacer(minLength:0)
+                        Button("Dismiss",systemImage:"xmark") { withAnimation(.pocketLayout(reduceMotion)) { self.issue = nil } }
+                            .labelStyle(.iconOnly).foregroundStyle(.secondary).frame(width:44,height:44)
+                    }
+                    Button("Reload",systemImage:"arrow.clockwise",action:reload).buttonStyle(.bordered)
+                }
+            }
+            if let message = pageError, pending == nil { errorCard(message) }
+            if let item = pending { eventCard(item) }
+        }
+        .padding(.horizontal,PocketSpacing.control).padding(.bottom,PocketSpacing.small)
+        .frame(maxWidth:560)
+    }
+    private func card<Content:View>(@ViewBuilder _ content:() -> Content) -> some View {
+        VStack(alignment:.leading,spacing:PocketSpacing.small) { content() }
+            .padding(PocketSpacing.section)
+            .frame(maxWidth:.infinity,alignment:.leading)
+            .background(.regularMaterial,in:RoundedRectangle(cornerRadius:PocketCorner.panel - 4,style:.continuous))
+            .overlay { RoundedRectangle(cornerRadius:PocketCorner.panel - 4,style:.continuous).strokeBorder(Color.primary.opacity(0.08)) }
+            .shadow(color:.black.opacity(0.12),radius:12,y:4)
+            .transition(.move(edge:.bottom).combined(with:.opacity))
+    }
+    private func eventCard(_ item:CanvasEvent) -> some View {
+        card {
+            Label {
+                Text(item.isPrompt ? "Message from the Canvas" : "The canvas sent “\(item.name)”")
+            } icon: { Image(systemName:item.isPrompt ? "text.bubble" : "hand.tap") }
+            .font(.headline)
+            let details = Text(verbatim:display(item)).font(item.isPrompt ? .callout : .callout.monospaced())
+                .frame(maxWidth:.infinity,alignment:.leading).textSelection(.enabled)
+            // Short payloads show in full; long ones scroll within a fixed height.
+            ViewThatFits(in:.vertical) { details; ScrollView { details } }.frame(maxHeight:120)
+            HStack {
+                Button("Dismiss") { withAnimation(.pocketLayout(reduceMotion)) { pending = nil } }
+                Spacer()
+                Button("Send to Pi") { send(item) }.buttonStyle(.borderedProminent)
+            }
+        }
+    }
+    private func errorCard(_ message:String) -> some View {
+        card {
+            HStack(alignment:.firstTextBaseline,spacing:PocketSpacing.small) {
+                IssueLabel(String(localized:"This page has an error"))
+                Spacer(minLength:0)
+                Button("Dismiss",systemImage:"xmark") { withAnimation(.pocketLayout(reduceMotion)) { pageError = nil } }
+                    .labelStyle(.iconOnly).foregroundStyle(.secondary).frame(width:44,height:44)
+            }
+            Text(verbatim:message).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(4).textSelection(.enabled)
+            Button("Ask Pi to Fix It",systemImage:"wrench.and.screwdriver") {
+                send(CanvasEvent(name:"error",payload:String(localized:"The canvas page (.pocketpi/canvas/index.html) shows this JavaScript error. Please fix it.\n\(message)"),
+                                 isPrompt:true,session:book.composerID,folder:book.currentFolder))
+                pageError = nil
+            }.buttonStyle(.borderedProminent)
+        }
+    }
+
+    /// Event payloads arrive as JSON; show them readably.
+    private func display(_ item:CanvasEvent) -> String {
+        guard !item.isPrompt, let data = item.payload.data(using:.utf8),
+              let value = try? JSONSerialization.jsonObject(with:data,options:.fragmentsAllowed) else { return item.payload }
+        if let text = value as? String { return text }
+        if value is NSNull { return String(localized:"No details") }
+        guard JSONSerialization.isValidJSONObject(value),
+              let pretty = try? JSONSerialization.data(withJSONObject:value,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]) else { return item.payload }
+        return String(decoding:pretty,as:UTF8.self)
+    }
+    private func send(_ item:CanvasEvent) {
+        if book.sendCanvasEvent(item) {
+            withAnimation(.pocketLayout(reduceMotion)) { pending = nil; issue = nil; sent = true }
+            Task { try? await Task.sleep(for:.seconds(3)); withAnimation(.pocketLayout(reduceMotion)) { sent = false } }
+        } else if item.session != book.composerID || item.folder != book.currentFolder {
+            issue = String(localized:"This came from a different chat. Open that chat to send it, or dismiss it.")
+        } else {
+            issue = String(localized:"Pi can’t take a message right now. Try again in a moment.")
+        }
+    }
+    private func reload() {
+        refresh &+= 1; issue = nil; pageError = nil
+        watch.start(directory)
+        if !active { watch.pause() }
+    }
+    private func flashUpdated() {
+        withAnimation(.pocketLayout(reduceMotion)) { updated = true }
+        PocketFeedback.announce(String(localized:"Canvas updated"))
+        Task { try? await Task.sleep(for:.seconds(1.6)); withAnimation(.pocketLayout(reduceMotion)) { updated = false } }
+    }
+    private func setFullscreen(_ value:Bool) {
+        withAnimation(.pocketLayout(reduceMotion)) { fullscreen = value }
     }
 }
 
@@ -86,18 +261,26 @@ private struct CanvasSource: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
-            VStack {
-                Picker("File",selection:$path) { ForEach(paths,id:\.self) { Text($0).tag($0) } }.pickerStyle(.menu)
+            VStack(spacing:0) {
+                Picker("File",selection:$path) { ForEach(paths,id:\.self) { Text(verbatim:$0).tag($0) } }.pickerStyle(.menu)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal)
+                Divider()
                 ScrollView([.horizontal,.vertical]) { Text(verbatim:source).font(.system(.footnote,design:.monospaced)).textSelection(.enabled).padding() }
                     .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-            }.navigationTitle("Canvas Source").navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } } }
+            }.navigationTitle("Canvas Source").navigationBarTitleDisplayMode(.inline)
+             .toolbar {
+                 ToolbarItem(placement:.topBarLeading) {
+                     CopyAction(title:String(localized:"Copy source")) { UIPasteboard.general.string = source }.disabled(source.isEmpty)
+                 }
+                 ToolbarItem(placement:.confirmationAction) { SheetClose { dismiss() } }
+             }
                 .task(id:path) {
                     let selected = path
                     let value = await Task.detached(priority:.userInitiated) {
                         do {
                             let data = try CanvasFiles(directory:directory).read(selected)
-                            guard let text = String(data:data.prefix(256 * 1024),encoding:.utf8) else { return "This is a binary file." }
-                            return text + (data.count > 256 * 1024 ? "\n… Source preview limited to 256 KiB." : "")
+                            guard let text = String(data:data.prefix(256 * 1024),encoding:.utf8) else { return String(localized:"This is a binary file.") }
+                            return text + (data.count > 256 * 1024 ? String(localized:"\n… Source preview limited to 256 KiB.") : "")
                         } catch { return error.localizedDescription }
                     }.value
                     if !Task.isCancelled { source = value }
