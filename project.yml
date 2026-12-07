@@ -56,7 +56,8 @@ targets:
         NSRemindersFullAccessUsageDescription: "Pi can read, add and complete your reminders when you ask it to."
         NSRemindersUsageDescription: "Pi can read, add and complete your reminders when you ask it to."
         NSContactsUsageDescription: "Pi can look up a contact's details when you ask it to."
-        NSLocalNetworkUsageDescription: "PocketPi connects to websites and model servers you choose on your local network."
+        NSLocalNetworkUsageDescription: "PocketPi connects to websites and model servers on your local network, and Pocket Server lets your other devices on the same Wi-Fi use this iPhone's workstation."
+        NSBonjourServices: ["_http._tcp", "_ssh._tcp"]
         NSCameraUsageDescription: "Take photos and scan pages to attach to a chat. Websites can also ask to use your camera."
         NSMicrophoneUsageDescription: "Dictate messages to Pi. Websites you use in PocketPi can also ask to record audio or join a call."
         NSSpeechRecognitionUsageDescription: "PocketPi turns what you say into text for your message to Pi. Recognition stays on this device when it's supported."

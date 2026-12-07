@@ -163,6 +163,51 @@ final class RPC {
         }
     }
 
+    /// A long-running program in the guest, such as an SSH server. `stop()` ends it; `ended` reports how it exited.
+    final class GuestService: @unchecked Sendable {
+        let pid: Int32
+        let launch: UInt64
+        init(pid:Int32,launch:UInt64) { self.pid = pid; self.launch = launch }
+        func stop() { pp_end_process(pid,launch) }
+    }
+    /// Starts `command` with sh in a folder of the guest and returns once it's running.
+    func startService(_ command:String, in folder:UUID?, environment extra:[String:String] = [:],
+                      ended:@escaping @Sendable (Int32,String) -> Void) async throws -> GuestService {
+        try await withCheckedThrowingContinuation { continuation in
+            control.async {
+                do {
+                    guard self.booted else { throw PocketError(String(localized:"The workspace is still opening. Try again in a moment.")) }
+                    var cwd = "/workspace"
+                    if let folder, let entry = self.folders.entries.first(where:{ $0.id == folder && !$0.needsAccess }) { cwd = entry.point }
+                    let environment = ProjectSecrets.environment(for:folder,extra:["LANG":"C.UTF-8"].merging(extra) { _,new in new })
+                    let input = try FileHandle(forReadingFrom:URL(fileURLWithPath:"/dev/null"))
+                    defer { try? input.close() }
+                    let pipe = Pipe()
+                    let pid = environment.withUnsafeBufferPointer { block in
+                        pp_exec(input.fileDescriptor,pipe.fileHandleForWriting.fileDescriptor,pipe.fileHandleForWriting.fileDescriptor,cwd,command,block.baseAddress)
+                    }
+                    try? pipe.fileHandleForWriting.close()
+                    guard pid > 0 else {
+                        try? pipe.fileHandleForReading.close()
+                        throw PocketError(String(localized:"The service couldn’t start (\(pid))."))
+                    }
+                    let service = GuestService(pid:pid,launch:pp_launch_id(pid))
+                    let output = CommandOutput()
+                    let drained = DispatchGroup()
+                    drained.enter()
+                    PipeReader.drain(pipe.fileHandleForReading,on:self.commands) { output.append($0) } finished: { drained.leave() }
+                    let waiter = Thread {
+                        let status = pp_wait(pid)
+                        drained.notify(queue:self.commands) { ended(status,String(output.text.suffix(4000))) }
+                    }
+                    waiter.name = "PocketPi.Service.Wait"
+                    waiter.start()
+                    continuation.resume(returning:service)
+                } catch { continuation.resume(throwing:error) }
+            }
+        }
+    }
+
     func beginLogin(_ id:String, provider:String, session:String?, folder:UUID?) {
         control.async {
             self.resumeSession = session.map { ($0,folder) }

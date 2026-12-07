@@ -50,6 +50,8 @@ struct PiSettingsView: View {
                     NavigationLink { SecretsView(book:book) } label: { Label("Secrets",systemImage:"key.horizontal") }
                     NavigationLink { UsageView(book:book) } label: { Label("Usage",systemImage:"chart.bar") }.accessibilityIdentifier("usage")
                     NavigationLink { PiSetupView(book:book) } label: { Label("Pi Setup on Other Computers",systemImage:"laptopcomputer") }
+                    NavigationLink { PocketServerView(book:book) } label: { Label("Pocket Server",systemImage:"wifi") }
+                    NavigationLink { NightShiftView(book:book) } label: { Label("Night Shift",systemImage:"moon.zzz") }
                     NavigationLink { BackgroundSettings(activity:book.background) } label: { Label("Background Activity",systemImage:"hourglass") }
                     NavigationLink { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty) } label: { Label("Web Search",systemImage:"globe") }
                 }

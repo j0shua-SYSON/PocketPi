@@ -6,6 +6,8 @@ struct GuestServer: Identifiable, Hashable, Sendable {
     let port: Int
     /// The loopback address the server answers on: IPv4 when it listens there, otherwise IPv6.
     let host: String
+    /// Listening on every address (0.0.0.0 or ::), so other devices on the Wi-Fi can reach it through Pocket Server.
+    var shared = false
     var id: Int { port }
     var url: URL { URL(string:"http://" + host + ":" + String(port) + "/")! }
     var title: String { "localhost:" + String(port) }
@@ -35,8 +37,10 @@ struct GuestServer: Identifiable, Hashable, Sendable {
     }
 
     /// Every listening TCP socket in this process, by port.
+    /// Pocket Server's own web page and SSH ports aren't pages to open.
+    nonisolated static let reserved: Set<Int> = [8765,2222]
     nonisolated static func listening() -> [GuestServer] {
-        var v4 = Set<Int>(), v6 = Set<Int>()
+        var v4 = Set<Int>(), v6 = Set<Int>(), everywhere = Set<Int>()
         let limit = min(Int(getdtablesize()),16384)
         for fd in Int32(0)..<Int32(limit) {
             var info = stat()
@@ -54,9 +58,19 @@ struct GuestServer: Identifiable, Hashable, Sendable {
             let port: UInt16
             switch family {
             case AF_INET:
-                port = withUnsafePointer(to:address) { $0.withMemoryRebound(to:sockaddr_in.self,capacity:1) { UInt16(bigEndian:$0.pointee.sin_port) } }
+                let (number,any) = withUnsafePointer(to:address) {
+                    $0.withMemoryRebound(to:sockaddr_in.self,capacity:1) { (UInt16(bigEndian:$0.pointee.sin_port),$0.pointee.sin_addr.s_addr == 0) }
+                }
+                port = number
+                if any { everywhere.insert(Int(number)) }
             case AF_INET6:
-                port = withUnsafePointer(to:address) { $0.withMemoryRebound(to:sockaddr_in6.self,capacity:1) { UInt16(bigEndian:$0.pointee.sin6_port) } }
+                let (number,any) = withUnsafePointer(to:address) {
+                    $0.withMemoryRebound(to:sockaddr_in6.self,capacity:1) { pointer in
+                        (UInt16(bigEndian:pointer.pointee.sin6_port),withUnsafeBytes(of:pointer.pointee.sin6_addr) { $0.allSatisfy { $0 == 0 } })
+                    }
+                }
+                port = number
+                if any { everywhere.insert(Int(number)) }
             default:
                 continue
             }
@@ -75,7 +89,9 @@ struct GuestServer: Identifiable, Hashable, Sendable {
             }
             if family == AF_INET { v4.insert(Int(port)) } else { v6.insert(Int(port)) }
         }
-        return v4.union(v6).sorted().map { GuestServer(port:$0,host:v4.contains($0) ? "127.0.0.1" : "[::1]") }
+        return v4.union(v6).subtracting(reserved).sorted().map {
+            GuestServer(port:$0,host:v4.contains($0) ? "127.0.0.1" : "[::1]",shared:everywhere.contains($0))
+        }
     }
 }
 
