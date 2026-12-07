@@ -73,6 +73,35 @@ final class QualityOfLifeTests: XCTestCase {
         XCTAssertFalse(later.isDue)
     }
 
+    @MainActor func testMCPAnswersInitializeListsToolsAndRefusesEscapes() async throws {
+        let mcp = PocketMCP.shared
+        let saved = mcp.phone
+        mcp.phone = true
+        defer { mcp.phone = saved }
+
+        let started = await mcp.handle(["jsonrpc":"2.0","id":1,"method":"initialize","params":["protocolVersion":"2025-03-26"]],book:nil,client:nil)
+        let result = try XCTUnwrap(try XCTUnwrap(started)["result"] as? [String:Any])
+        XCTAssertEqual(result["protocolVersion"] as? String, "2025-03-26")
+        let unsupported = await mcp.handle(["jsonrpc":"2.0","id":2,"method":"initialize","params":["protocolVersion":"1999-01-01"]],book:nil,client:nil)
+        XCTAssertEqual((unsupported?["result"] as? [String:Any])?["protocolVersion"] as? String, PocketMCP.versions[0])
+
+        let notification = await mcp.handle(["jsonrpc":"2.0","method":"notifications/initialized"],book:nil,client:nil)
+        XCTAssertNil(notification)
+
+        let reply = await mcp.handle(["jsonrpc":"2.0","id":"3","method":"tools/list"],book:nil,client:nil)
+        let listed = try XCTUnwrap(reply)
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(listed))
+        let tools = ((listed["result"] as? [String:Any])?["tools"] as? [[String:Any]] ?? []).compactMap { $0["name"] as? String }
+        XCTAssertTrue(tools.contains("calendar_events"))
+        XCTAssertEqual(listed["id"] as? String, "3")
+
+        let unknown = await mcp.handle(["jsonrpc":"2.0","id":4,"method":"resources/list"],book:nil,client:nil)
+        XCTAssertEqual((unknown?["error"] as? [String:Any])?["code"] as? Int, -32601)
+
+        XCTAssertThrowsError(try PocketMCP.file("../outside.txt"))
+        XCTAssertNoThrow(try PocketMCP.file("notes/today.md"))
+    }
+
     func testAllowedCommandsSurviveDecoding() throws {
         let data = Data("{\"version\":2,\"commands\":\"ask\",\"allowedCommands\":[\"npm test\"]}".utf8)
         let controls = try JSONDecoder().decode(AgentControls.self,from:data)

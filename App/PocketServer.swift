@@ -183,6 +183,8 @@ import Darwin
     }
 
     private func handle(_ request:Request,on connection:NWConnection) {
+        // Desktop agents use their own bearer token, never the browser's pairing cookie.
+        if request.path == "/mcp" { handleMCP(request,on:connection); return }
         let signedIn = request.cookie.map { sessions.contains($0) } ?? false
         // Pairing: the code from the QR link or the form gives this browser a session cookie.
         if let code = request.query["pair"] ?? (request.path == "/pair" ? Self.formValue(request.body,"code") : nil) {
@@ -218,6 +220,57 @@ import Darwin
             book?.stop(); json(connection,["ok":true])
         default:
             respond(connection,status:"404 Not Found",type:"text/plain",body:Data("Not found".utf8))
+        }
+    }
+
+    // MARK: MCP
+
+    private func respondJSON(_ connection:NWConnection,_ object:Any,status:String = "200 OK") {
+        let data = (try? JSONSerialization.data(withJSONObject:object)) ?? Data("{}".utf8)
+        respond(connection,status:status,type:"application/json",body:data)
+    }
+
+    /// Streamable HTTP for MCP: POST a JSON-RPC message (or a batch) and get the reply as JSON.
+    private func handleMCP(_ request:Request,on connection:NWConnection) {
+        let mcp = PocketMCP.shared
+        guard mcp.enabled else { respond(connection,status:"404 Not Found",type:"text/plain",body:Data("Not found".utf8)); return }
+        let header = request.headers["authorization"] ?? ""
+        let presented = header.lowercased().hasPrefix("bearer ") ? String(header.dropFirst(7)).trimmingCharacters(in:.whitespaces) : ""
+        guard Date() >= lockedUntil else {
+            respond(connection,status:"429 Too Many Requests",type:"text/plain",body:Data("Too many wrong tokens. Wait a minute.".utf8)); return
+        }
+        guard !presented.isEmpty, Self.matches(presented,mcp.token) else {
+            failures += 1
+            if failures >= 5 { lockedUntil = Date().addingTimeInterval(60); failures = 0 }
+            respondJSON(connection,["error":"Missing or wrong token. Copy it from PocketPi, Settings, Pocket Server."],status:"401 Unauthorized")
+            return
+        }
+        // Browsers send an Origin; only this iPhone's own address and localhost are accepted (no DNS rebinding).
+        if let origin = request.headers["origin"], let host = URL(string:origin)?.host {
+            let allowed: Set<String> = [address ?? "","localhost","127.0.0.1"]
+            guard allowed.contains(host) else { respond(connection,status:"403 Forbidden",type:"text/plain",body:Data("Origin not allowed".utf8)); return }
+        }
+        switch request.method {
+        case "POST": break
+        case "DELETE": respond(connection,status:"204 No Content",type:"text/plain",body:Data()); return
+        default: respond(connection,status:"405 Method Not Allowed",type:"text/plain",body:Data(),headers:["Allow":"POST, DELETE"]); return
+        }
+        guard let parsed = try? JSONSerialization.jsonObject(with:request.body) else {
+            let error:[String:Any] = ["code":-32700,"message":"Parse error"]
+            respondJSON(connection,["jsonrpc":"2.0","id":NSNull(),"error":error],status:"400 Bad Request")
+            return
+        }
+        let messages:[[String:Any]] = (parsed as? [[String:Any]]) ?? [(parsed as? [String:Any]) ?? [:]]
+        let batch = parsed is [Any]
+        Task { [weak self] in
+            var replies:[[String:Any]] = []
+            for message in messages {
+                if let reply = await mcp.handle(message,book:self?.book,client:nil) { replies.append(reply) }
+            }
+            guard let self else { connection.cancel(); return }
+            if replies.isEmpty { self.respond(connection,status:"202 Accepted",type:"text/plain",body:Data()) }
+            else if batch { self.respondJSON(connection,replies) }
+            else { self.respondJSON(connection,replies[0]) }
         }
     }
 

@@ -44,7 +44,10 @@ struct PocketServerView: View {
                 webSection(link:link,web:web)
             }
             sshSection
-            if server.enabled { serversSection }
+            if server.enabled {
+                PocketMCPSection(address:server.address)
+                serversSection
+            }
         }
         .navigationTitle("Pocket Server").navigationBarTitleDisplayMode(.inline)
         .task { server.attach(book); await server.refreshSSH() }
