@@ -97,7 +97,7 @@ private struct DrawerInsetContent:View {
     private let edge = DrawerEdge()
     private let strip = DrawerStrip()
     private let pan = UIPanGestureRecognizer()
-    private let feedback = UISelectionFeedbackGenerator()
+    private let feedback = UIImpactFeedbackGenerator(style:.soft)
 
     private var progress:CGFloat
     /// Where the drawer is going, or resting.
@@ -421,6 +421,11 @@ private struct DrawerInsetContent:View {
     private func settle(open:Bool,velocity:CGFloat,byGesture:Bool) {
         generation += 1
         let token = generation
+        // Felt the moment the drawer commits to opening or closing, whether from a swipe, a button or choosing a
+        // chat; a swipe let go without a change stays silent.
+        if open != restingOpen && view.window != nil && Haptics.enabled {
+            feedback.impactOccurred(intensity:open ? 0.8 : 0.6)
+        }
         target = open
         beginMotion()
         let goal:CGFloat = open ? 1 : 0
@@ -501,12 +506,9 @@ private struct DrawerInsetContent:View {
 
     private func finish(_ token:Int) {
         guard token == generation else { return }
-        let byGesture = spring?.byGesture ?? false
         spring = nil
         fading = false
-        let changed = target != restingOpen
         rest(announce:true)
-        if byGesture && changed && Haptics.enabled { feedback.selectionChanged() }
     }
 
     /// Stops any motion where it is on screen and returns the speed it had, in progress per second.

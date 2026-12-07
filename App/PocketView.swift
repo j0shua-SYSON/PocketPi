@@ -984,6 +984,11 @@ private struct ConversationView: View {
         .onChange(of:destination) { if destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) } }
         // Only when the keyboard rises; dismissing it by dragging must not yank the transcript back under the finger.
         .onChange(of:writing) { _,now in if now && followsTail { proxy.scrollTo("bottom",anchor:.bottom) } }
+        // Focus moves before the keyboard and the composer finish rising, so following the latest message means
+        // scrolling again once they have; otherwise the newest lines end up behind the composer.
+        .modifier(FollowsInsetGrowth(follows:followsTail && destination == .chat) {
+            withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
+        })
         .onChange(of:book.busy) { wasBusy,busy in
             if wasBusy && !busy && followsTail && destination == .chat {
                 proxy.scrollTo("bottom",anchor:.bottom)
@@ -1077,7 +1082,7 @@ private struct ConversationView: View {
                     AccessibilityRotorEntry(line.rotorLabel,line.id,in:messageRotor)
                 }
             }
-            .toolbar(usesSplitNavigation ? .hidden : .automatic, for:.tabBar)
+            .toolbar(usesSplitNavigation || writing ? .hidden : .automatic, for:.tabBar)
     }
     @ViewBuilder private var transcriptRows:some View {
         let lines = book.lines
@@ -1656,6 +1661,25 @@ private extension View {
 }
 
 private enum ComposerPresentation:Equatable { case popover, sheet }
+
+/// Runs `scroll` when the transcript's bottom inset grows: the keyboard rising, or the composer growing.
+private struct FollowsInsetGrowth:ViewModifier {
+    let follows:Bool
+    let scroll:() -> Void
+    func body(content:Content) -> some View {
+        if #available(iOS 18.0,*) {
+            content.onScrollGeometryChange(for:CGFloat.self) { (geometry:ScrollGeometry) -> CGFloat in
+                geometry.contentInsets.bottom
+            } action: { (old:CGFloat,new:CGFloat) in
+                if new > old + 0.5 && follows { scroll() }
+            }
+        } else {
+            content.onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardDidShowNotification)) { _ in
+                if follows { scroll() }
+            }
+        }
+    }
+}
 
 /// Messages fade out just above the composer and stay hidden below it, under the tab bar, instead of showing through
 /// the gaps at full strength.
