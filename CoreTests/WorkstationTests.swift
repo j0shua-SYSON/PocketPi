@@ -47,6 +47,7 @@ final class WorkstationTests: XCTestCase {
             let models = try String(contentsOf:target.workspace.state.appendingPathComponent("models.json"),encoding:.utf8)
             XCTAssertFalse(models.contains("never-upload")); XCTAssertFalse(models.contains("Authorization"))
             XCTAssertEqual(target.defaults.string(forKey:"model"),"mine/local-model")
+            XCTAssertTrue(target.defaults.bool(forKey:ProjectSecrets.reviewKey))
             let installedFile = target.workspace.support.appendingPathComponent(linux + "/data/root/custom-package.txt")
             XCTAssertEqual(fm.fileExists(atPath:installedFile.path),expectsLinux)
             if expectsLinux { XCTAssertEqual(try String(contentsOf:installedFile,encoding:.utf8),"installed by user") }
@@ -56,6 +57,7 @@ final class WorkstationTests: XCTestCase {
             try target.performPending()
             XCTAssertEqual(try String(contentsOf:previous,encoding:.utf8),"keep for undo")
             XCTAssertEqual(target.defaults.string(forKey:"model"),"original")
+            XCTAssertFalse(target.defaults.bool(forKey:ProjectSecrets.reviewKey))
         }
     }
 

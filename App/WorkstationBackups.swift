@@ -325,7 +325,7 @@ struct BackupSettings: View {
                 else if let chosen { Task { await backups.restore(chosen) } }
             }
             Button("Cancel",role:.cancel) { chosen = nil }
-        } message: { Text("This replaces local projects, settings and chats on the next launch. A full system archive also replaces Linux. Only restore files from a source you trust.") }
+        } message: { Text("This replaces local projects, settings and chats on the next launch. A full system archive also replaces Linux. Only restore files from a source you trust. Local project secrets will be paused until you enable them again in Secrets.") }
     }
 }
 

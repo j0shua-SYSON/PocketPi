@@ -198,7 +198,7 @@ struct ProviderSignInView: View {
             .autocorrectionDisabled().textInputAutocapitalization(.never)
             .navigationTitle(flow.provider.name).navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if flow.outcome == nil { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { confirmCancel = true }.keyboardShortcut(.cancelAction) } }
+                if flow.outcome == nil { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { confirmCancel = true }.keyboardShortcut(.cancelAction).accessibilityIdentifier("cancel-provider-sign-in") } }
                 else { ToolbarItem(placement:.topBarTrailing) { SheetClose(action:close) } }
             }
             .confirmationDialog("Cancel sign-in?",isPresented:$confirmCancel,titleVisibility:.visible) {

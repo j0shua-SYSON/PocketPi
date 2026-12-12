@@ -44,6 +44,8 @@ export default function(pi) {
     try {
         const opts = JSON.parse(readFileSync(state+"/pocketpi-controls.json","utf8"));
         if (!opts || typeof opts !== "object" || Array.isArray(opts) || ![1,2].includes(opts.version ?? 1)) return denied;
+        if (opts.webSearch !== undefined && typeof opts.webSearch !== "boolean") return denied;
+        if (opts.browserSites !== undefined && (!opts.browserSites || typeof opts.browserSites !== "object" || Array.isArray(opts.browserSites))) return denied;
         const policies = [opts.commands,opts.fileChanges,opts.browserChanges,opts.phone,...Object.values(opts.browserSites ?? {})];
         if (policies.some(p => p !== undefined && !["ask","deny","allow"].includes(p))) return denied;
         if (opts.allowedCommands !== undefined && (!Array.isArray(opts.allowedCommands) || opts.allowedCommands.some(v => typeof v !== "string"))) return denied;

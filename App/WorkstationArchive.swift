@@ -325,8 +325,8 @@ struct WorkstationArchive {
         }
         if exists(prefs), let original = try PropertyListSerialization.propertyList(from:Data(contentsOf:prefs),format:nil) as? [String:Any] {
             try resetCredentials()
-            for key in defaults.dictionaryRepresentation().keys where portablePreference(key) || ["folderBookmarks","detachedFolderIDs"].contains(key) { defaults.removeObject(forKey:key) }
-            for (key,value) in original where portablePreference(key) || ["folderBookmarks","detachedFolderIDs"].contains(key) { defaults.set(value,forKey:key) }
+            for key in defaults.dictionaryRepresentation().keys where portablePreference(key) || ["folderBookmarks","detachedFolderIDs",ProjectSecrets.reviewKey].contains(key) { defaults.removeObject(forKey:key) }
+            for (key,value) in original where portablePreference(key) || ["folderBookmarks","detachedFolderIDs",ProjectSecrets.reviewKey].contains(key) { defaults.set(value,forKey:key) }
             defaults.synchronize()
         }
         let retired = directory.appendingPathComponent(UUID().uuidString)
@@ -357,8 +357,11 @@ struct WorkstationArchive {
                 try Data().write(to:done,options:.atomic)
             }
             try resetCredentials()
-            for key in defaults.dictionaryRepresentation().keys where portablePreference(key) || ["folderBookmarks","detachedFolderIDs"].contains(key) { defaults.removeObject(forKey:key) }
+            for key in defaults.dictionaryRepresentation().keys where portablePreference(key) || ["folderBookmarks","detachedFolderIDs",ProjectSecrets.reviewKey].contains(key) { defaults.removeObject(forKey:key) }
             for (key,value) in prefs where portablePreference(key) || key == "folderBookmarks" { defaults.set(value,forKey:key) }
+            // A backup may include executable extensions and projects. Keep
+            // this device’s environment out until its owner has reviewed them.
+            defaults.set(true,forKey:ProjectSecrets.reviewKey)
             defaults.synchronize()
             if exists(recovery) { try fm.removeItem(at:recovery) }
             try fm.moveItem(at:pending,to:recovery)

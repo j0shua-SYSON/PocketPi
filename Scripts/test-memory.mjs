@@ -26,4 +26,8 @@ for(let session=0;session<2;session++) {
 }
 await writeFile(join(state,"memory-preferences.json"),JSON.stringify({memory:false,persona:false}));
 assert.equal(await prompt(),"Pi test");
+for (const invalid of ["null","{", "[]", '{"memory":"false"}']) {
+  await writeFile(join(state,"memory-preferences.json"),invalid);
+  assert.equal(await prompt(),"Pi test");
+}
 console.log("PASS: upstream persistent memory and persona survive a new session and respect both switches.");

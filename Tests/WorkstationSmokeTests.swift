@@ -21,7 +21,7 @@ final class WorkstationSmokeTests:XCTestCase {
         focusComposer(app)
 
         let prompt = "Smoke check Model identity"
-        app.typeText(prompt)
+        editor.typeText(prompt)
         XCTAssertEqual(editor.value as? String,prompt)
         let start = editor.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.6))
         start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:0,dy:35)),withVelocity:.slow,thenHoldForDuration:0.2)
@@ -33,13 +33,13 @@ final class WorkstationSmokeTests:XCTestCase {
             format:"identifier == 'assistant-output' AND (value CONTAINS 'Serving ' OR label CONTAINS 'Serving ')")).firstMatch
         XCTAssertTrue(response.waitForExistence(timeout:120),app.debugDescription)
         focusComposer(app)
-        app.typeText("Draft for A")
+        editor.typeText("Draft for A")
         XCTAssertEqual(editor.value as? String,"Draft for A")
         waitForTap(newChat,timeout:30)
         XCTAssertTrue(app.staticTexts["What would you like to build?"].firstMatch.waitForExistence(timeout:45))
         focusComposer(app)
         XCTAssertEqual(editor.value as? String,"")
-        app.typeText("Draft for B")
+        editor.typeText("Draft for B")
         dragThroughKeyboard(from:editor,in:app)
         if UIDevice.current.userInterfaceIdiom == .pad { revealSidebar(app) }
         else { waitForTap(app.buttons["open-chats"].firstMatch) }

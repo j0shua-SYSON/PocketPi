@@ -9,6 +9,9 @@ struct SecretsView: View {
     @State private var importing = false
     @State private var revealed = Set<String>()
     @State private var problem: String?
+    @AppStorage(ProjectSecrets.reviewKey) private var reviewRequired = false
+    @State private var loaded = false
+    @State private var loadedFolder:UUID?
     @State private var changed = false
     @State private var copied = 0
     /// A secret waiting for confirmation before it's deleted; its value can't be recovered.
@@ -25,33 +28,50 @@ struct SecretsView: View {
 
     var body: some View {
         List {
-            Section {
-                ForEach(project.keys.sorted(),id:\.self) { name in row(name,value:project[name] ?? "",everyProject:false) }
-                Button("Add Secret",systemImage:"plus") { editing = SecretDraft(everyProject:false) }
-                    .accessibilityIdentifier("add-secret")
-            } header: { Text(verbatim:folderName) } footer: {
-                Text("Pi, the commands it runs, and terminals in this folder see these as environment variables.")
-            }
-            Section {
-                ForEach(shared.keys.sorted(),id:\.self) { name in row(name,value:shared[name] ?? "",everyProject:true) }
-                Button("Add Secret for All Projects",systemImage:"plus") { editing = SecretDraft(everyProject:true) }
-            } header: { Text("All Projects") } footer: {
-                Text("A folder’s own secret replaces one with the same name here.")
-            }
-            Section {
-                Button("Paste from a .env File…",systemImage:"doc.on.clipboard") { importing = true }
-            } footer: {
-                Text("Secrets stay in this device’s Keychain. They aren’t saved in your workspace, chats or backups, so add them again on another device. For HTTPS Git remotes, a GITHUB_TOKEN secret is used to sign in.")
-            }
-            if changed {
+            if !loaded {
                 Section {
-                    Button("Restart Pi to Use Changes",systemImage:"arrow.clockwise") {
-                        book.rpc.reload(continuing:book.sessionPath,in:book.currentFolder)
-                        changed = false
+                    Text("Unlock the device to read saved secrets.")
+                    Button("Try Again") { load() }
+                }
+            } else {
+                if reviewRequired {
+                    Section {
+                        Button("Enable Saved Secrets") {
+                            reviewRequired = false
+                            changed = true
+                        }
+                    } header: { Text("Paused after restore") } footer: {
+                        Text("Review restored projects and extensions first. Enabling gives new shells and Pi access to this device’s saved environment variables.")
                     }
-                    .disabled(book.busy)
+                }
+                Section {
+                    ForEach(project.keys.sorted(),id:\.self) { name in row(name,value:project[name] ?? "",everyProject:false) }
+                    Button("Add Secret",systemImage:"plus") { editing = SecretDraft(everyProject:false) }
+                        .accessibilityIdentifier("add-secret")
+                } header: { Text(verbatim:folderName) } footer: {
+                    Text("Pi, the commands it runs, and terminals in this folder see these as environment variables.")
+                }
+                Section {
+                    ForEach(shared.keys.sorted(),id:\.self) { name in row(name,value:shared[name] ?? "",everyProject:true) }
+                    Button("Add Secret for All Projects",systemImage:"plus") { editing = SecretDraft(everyProject:true) }
+                } header: { Text("All Projects") } footer: {
+                    Text("A folder’s own secret replaces one with the same name here.")
+                }
+                Section {
+                    Button("Paste from a .env File…",systemImage:"doc.on.clipboard") { importing = true }
                 } footer: {
-                    Text(book.busy ? "You can restart Pi when the current task finishes." : "Pi reads its environment when it starts. Open terminals keep their old values until you restart the shell.")
+                    Text("Secrets stay in this device’s Keychain. They aren’t saved in your workspace, chats or backups, so add them again on another device. For HTTPS GitHub remotes, a GITHUB_TOKEN secret is used to sign in.")
+                }
+                if changed && !reviewRequired {
+                    Section {
+                        Button("Restart Pi to Use Changes",systemImage:"arrow.clockwise") {
+                            book.rpc.reload(continuing:book.sessionPath,in:book.currentFolder)
+                            changed = false
+                        }
+                        .disabled(book.busy)
+                    } footer: {
+                        Text(book.busy ? "You can restart Pi when the current task finishes." : "Pi reads its environment when it starts. Open terminals keep their old values until you restart the shell.")
+                    }
                 }
             }
         }
@@ -89,7 +109,7 @@ struct SecretsView: View {
         .buttonStyle(.plain)
         .accessibilityHint(shown ? "Hides the value" : "Shows the value")
         .contextMenu {
-            Button("Copy Value",systemImage:"doc.on.doc") { UIPasteboard.general.string = value; copied += 1 }
+            Button("Copy Value",systemImage:"doc.on.doc") { UIPasteboard.general.setItems([["public.utf8-plain-text":value]],options:[.localOnly:true,.expirationDate:Date().addingTimeInterval(120)]); copied += 1 }
             Button("Edit…",systemImage:"pencil") { editing = SecretDraft(everyProject:everyProject,original:name,name:name,value:value) }
             Button("Delete",systemImage:"trash",role:.destructive) { deleting = (name,everyProject) }
         }
@@ -105,39 +125,55 @@ struct SecretsView: View {
     }
 
     private func load() {
-        project = ProjectSecrets.load(book.currentFolder,everyProject:false)
-        shared = ProjectSecrets.load(nil,everyProject:true)
+        changed = false
+        loaded = false
+        revealed.removeAll()
+        editing = nil; importing = false; deleting = nil
+        project = [:]; shared = [:]
+        let folder = book.currentFolder
+        do {
+            let local = try ProjectSecrets.read(folder,everyProject:false)
+            shared = try ProjectSecrets.read(nil,everyProject:true)
+            project = local
+            loadedFolder = folder
+            loaded = true
+        } catch { problem = error.localizedDescription }
     }
     private func write(_ values:[String:String],everyProject:Bool) -> Bool {
         do {
-            try ProjectSecrets.save(values,folder:book.currentFolder,everyProject:everyProject)
+            guard loaded, loadedFolder == book.currentFolder,
+                  try ProjectSecrets.read(loadedFolder,everyProject:everyProject) == (everyProject ? shared : project) else {
+                throw PocketError("Secrets changed. Reopen Secrets before editing.")
+            }
+            try ProjectSecrets.save(values,folder:loadedFolder,everyProject:everyProject)
             if everyProject { shared = values } else { project = values }
             changed = true
             return true
         } catch { problem = error.localizedDescription; return false }
     }
-    private func save(_ draft:SecretDraft,name:String,value:String) {
+    private func save(_ draft:SecretDraft,name:String,value:String) -> Bool {
         var values = draft.everyProject ? shared : project
         if let original = draft.original, original != name { values.removeValue(forKey:original) }
         values[name] = value
-        _ = write(values,everyProject:draft.everyProject)
+        return write(values,everyProject:draft.everyProject)
     }
     private func remove(_ name:String,everyProject:Bool) {
         var values = everyProject ? shared : project
         values.removeValue(forKey:name)
         _ = write(values,everyProject:everyProject)
     }
-    private func importPairs(_ pairs:[(String,String)],everyProject:Bool) {
+    private func importPairs(_ pairs:[(String,String)],everyProject:Bool) -> Bool {
         var values = everyProject ? shared : project
         for (name,value) in pairs { values[name] = value }
-        _ = write(values,everyProject:everyProject)
+        return write(values,everyProject:everyProject)
     }
 }
 
 private struct SecretEditor: View {
     let draft: SecretsView.SecretDraft
     let existing: Set<String>
-    let save: (String,String) -> Void
+    let save: (String,String) -> Bool
+    @State private var saveFailed = false
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var value = ""
@@ -170,11 +206,14 @@ private struct SecretEditor: View {
                     else { Text(draft.everyProject ? "Available in every project." : "Available in this folder only.") }
                 }
             }
+            .alert("Couldn’t save changes",isPresented:$saveFailed) {
+                Button("OK",role:.cancel) {}
+            } message: { Text("Check that this device is unlocked and the secrets haven’t changed.") }
             .navigationTitle(draft.original == nil ? "New Secret" : "Edit Secret").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("Save") { save(trimmedName,value); dismiss() }
+                    Button("Save") { if save(trimmedName,value) { dismiss() } else { saveFailed = true } }
                         .disabled(trimmedName.isEmpty || issue != nil)
                 }
             }
@@ -187,7 +226,8 @@ private struct SecretEditor: View {
 }
 
 private struct SecretImport: View {
-    let apply: ([(String,String)],Bool) -> Void
+    let apply: ([(String,String)],Bool) -> Bool
+    @State private var saveFailed = false
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var everyProject = false
@@ -222,11 +262,14 @@ private struct SecretImport: View {
                     }
                 }
             }
+            .alert("Couldn’t save changes",isPresented:$saveFailed) {
+                Button("OK",role:.cancel) {}
+            } message: { Text("Check that this device is unlocked and the secrets haven’t changed.") }
             .navigationTitle("Paste Secrets").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button(valid.isEmpty ? "Add" : "Add \(valid.count)") { apply(valid,everyProject); dismiss() }.disabled(valid.isEmpty)
+                    Button(valid.isEmpty ? "Add" : "Add \(valid.count)") { if apply(valid,everyProject) { dismiss() } else { saveFailed = true } }.disabled(valid.isEmpty)
                 }
             }
         }

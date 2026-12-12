@@ -83,6 +83,9 @@ targets:
       - path: work/runtime/tools/fakefs.c
       - path: work/resources
         buildPhase: resources
+      - path: Desktop
+        type: folder
+        buildPhase: resources
       - path: work/NativeTools
         type: folder
         buildPhase: resources

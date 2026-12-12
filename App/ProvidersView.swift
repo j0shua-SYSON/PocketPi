@@ -74,6 +74,23 @@ struct ModelsView: View {
                 if query.isEmpty { Button { manage = true } label: {
                     Label(book.configuredProviders.isEmpty ? "Connect a Provider" : "Manage Providers",systemImage:"key")
                 }.accessibilityIdentifier("manage-providers") }
+            if query.isEmpty && !results.providers.isEmpty {
+                    Section("Providers") {
+                        ForEach(results.providers,id:\.self) { provider in
+                            NavigationLink(value:ProviderRoute.models(provider)) {
+                                HStack(spacing:PocketSpacing.control) {
+
+                                    PocketRow(title:book.providers.name(provider),detail:book.model?.provider == provider && (!photosOnly || book.model?.acceptsImages == true) ? book.model?.name ?? "" : "")
+                                    Spacer()
+                                     // Counts come from the last known list while Pi starts, so they show right away.
+                                     if (!book.loadingProviders || groups[provider] != nil) && book.modelCatalogError == nil && book.runtimeFailure == nil {
+                                         Text("\(groups[provider]?.count ?? 0) models").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                     }
+                                }
+                            }.accessibilityIdentifier("models-provider-" + provider)
+                        }
+                    }
+                }
                 if query.isEmpty {
                     let recent = book.recentModels.compactMap { id in book.models.first { $0.id == id && (!photosOnly || $0.acceptsImages) } }
                     if !recent.isEmpty {
@@ -96,23 +113,7 @@ struct ModelsView: View {
                     } footer: { Text("Applies to this chat, and new chats start with it.") }
                 }
                 if book.busy { Text("Model changes are available when the current task finishes.").font(.footnote).foregroundStyle(.secondary) }
-                if query.isEmpty && !results.providers.isEmpty {
-                    Section("Providers") {
-                        ForEach(results.providers,id:\.self) { provider in
-                            NavigationLink(value:ProviderRoute.models(provider)) {
-                                HStack(spacing:PocketSpacing.control) {
-
-                                    PocketRow(title:book.providers.name(provider),detail:book.model?.provider == provider && (!photosOnly || book.model?.acceptsImages == true) ? book.model?.name ?? "" : "")
-                                    Spacer()
-                                     // Counts come from the last known list while Pi starts, so they show right away.
-                                     if (!book.loadingProviders || groups[provider] != nil) && book.modelCatalogError == nil && book.runtimeFailure == nil {
-                                         Text("\(groups[provider]?.count ?? 0) models").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                     }
-                                }
-                            }.accessibilityIdentifier("models-provider-" + provider)
-                        }
-                    }
-                } else if !query.isEmpty {
+                if !query.isEmpty {
                     ForEach(results.providers,id:\.self) { provider in
                         Section { ForEach(groups[provider] ?? []) { choice in modelRow(choice,highlighted:highlighted == choice.id).id(choice.id) } } header: { Text(book.providers.name(provider)).textCase(nil) }
                     }
@@ -590,6 +591,7 @@ private struct ProviderEditor: View {
     /// instead of blocking, since servers can be offline or providers can reject the probe but work for Pi.
     private func saveOrCheck(force:Bool = false) async {
         guard !testing,valid else { return }
+        focused = nil
         error = ""; localFailure = false; unverified = false
         if !validated && !force {
             let api = preset?.protocolID ?? draft.api
@@ -680,6 +682,9 @@ private struct ProviderEditor: View {
     }
     private var editor:some View {
         Form {
+            if !error.isEmpty {
+                Section { IssueLabel(error).accessibilityElement(children:.combine).accessibilityIdentifier("provider-error") }
+            }
             if let credentialKind { Label(credentialKind == "oauth" ? "Signed in" : "API key saved",systemImage:"checkmark.circle") }
             if let preset {
                 if let label = preset.oauth {
@@ -752,9 +757,15 @@ private struct ProviderEditor: View {
                         Button("Remove /v1") { draft.baseURL = trimmed }
                     }
                     LabeledContent("API Key") {
-                        if reveal { TextField("New API key",text:binding("key")).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("endpoint-key") } else { SecureField("New API key",text:binding("key")).focused($focused,equals:"endpoint-key").submitLabel(.done).onSubmit { focused = nil }.accessibilityIdentifier("endpoint-key") }
+                        Group {
+                            if reveal { TextField("New API key",text:binding("key")) }
+                            else { SecureField("New API key",text:binding("key")) }
+                        }.focused($focused,equals:"endpoint-key").submitLabel(.done).onSubmit { focused = nil }
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("endpoint-key")
                     }
-                    HStack { Toggle("Show API Key",isOn:$reveal); PasteButton(payloadType:String.self) { if let key = $0.first { values["key"] = key } }.labelStyle(.iconOnly).accessibilityLabel("Paste API Key") }
+                    Toggle("Show API Key",isOn:$reveal)
+                    PasteButton(payloadType:String.self) { if let key = $0.first { values["key"] = key } }
+                        .accessibilityLabel("Paste API Key")
                 } header: { Text("Endpoint") } footer: { Text(draft.id == "ollama" ? "Use your server’s address, for example http://192.168.1.10:11434/v1." : draft.id == "lm-studio" ? "Use your server’s address, for example http://192.168.1.10:1234/v1." : draft.id == "cliproxyapi" ? "Use your server’s address, for example http://192.168.1.10:8317/v1, and one of the api-keys from its config.yaml." : "Enter the base URL used by your model server.") }
                 Section {
                     LocalServerFinder { server in
@@ -784,14 +795,11 @@ private struct ProviderEditor: View {
                 }
             }
             if let connection { Label(connection,systemImage:"checkmark.circle").accessibilityIdentifier("provider-connection") }
-            if !error.isEmpty {
+            if !error.isEmpty && unverified {
                 Section {
-                    IssueLabel(error).accessibilityIdentifier("provider-error")
-                    if unverified {
-                        Button("Save Without Checking") { Task { await saveOrCheck(force:true) } }
-                            .disabled(!book.canEditProviders || !valid).accessibilityIdentifier("save-unverified")
-                    }
-                } footer: { if unverified { Text("Pi will use these details anyway and report any problem when you send a message.") } }
+                    Button("Save Without Checking") { Task { await saveOrCheck(force:true) } }
+                        .disabled(!book.canEditProviders || !valid).accessibilityIdentifier("save-unverified")
+                } footer: { Text("Pi will use these details anyway and report any problem when you send a message.") }
             }
             if localFailure { Section { Button("Open Settings") { if let url = URL(string:UIApplication.openSettingsURLString) { openURL(url) } } } footer: { Text("Allow Local Network access for PocketPi and check that the server is on this network.") } }
             Section {

@@ -185,11 +185,11 @@ await configure({version:2,browserChanges:"deny",browserSites:{"https://shop.exa
 assert.match((await authorize(click("c10"),ctx)).reason,/Never Allow in PocketPi’s Permissions/);
 assert.equal(prompts.length,0);
 clearInterval(app);
-console.log("PASS: Pi enforces Ask, Allow, Deny, separate command, edit, device file, browser and phone settings, sites' own browser settings, remembered commands, approval details, ungated reading and searching, always-registered web search and full access by default.");
 
 // Existing damaged settings must not grant access.
-for (const bytes of ["{", "null", "[]", '{"commands":"broken"}', '{"version":9}']) {
+for (const bytes of ["{", "null", "[]", '{"commands":"broken"}', '{"webSearch":"false"}', '{"browserSites":[]}', '{"version":9}']) {
     await writeFile(join(state,"pocketpi-controls.json"),bytes);
     assert.equal((await authorize(command,ctx)).block,true);
     assert.equal((await authorize(edit,ctx)).block,true);
 }
+console.log("PASS: Pi enforces Ask, Allow, Deny, separate command, edit, device file, browser and phone settings, sites' own browser settings, remembered commands, approval details, ungated reading and searching, always-registered web search and full access by default.");

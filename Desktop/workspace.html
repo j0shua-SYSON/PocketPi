@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>PocketPi</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/desktop.css">
+  <script defer src="/desktop.js"></script>
+</head>
+<body class="workspace">
+  <div id="shade" hidden></div>
+  <aside id="left" aria-label="Conversations">
+    <header><img src="/mark.svg" alt="" width="24" height="24"><strong>PocketPi</strong>
+      <button class="icon push" data-icon="left" id="hideChats" aria-label="Hide conversations"></button>
+    </header>
+    <div class="tools">
+      <button id="newChat" data-icon="new" disabled>New chat<kbd class="push">Alt N</kbd></button>
+      <label class="search" data-icon="search"><input id="search" type="search" placeholder="Find a chat" aria-label="Find a chat"><kbd id="hotkey">Ctrl K</kbd></label>
+    </div>
+    <nav id="chats" aria-label="Chats in current folder"></nav>
+    <footer>
+      <div class="device"><span data-icon="device"></span><div><b>Paired device</b><small id="connection" role="status">Connecting…</small></div></div>
+      <button id="disconnect" class="icon" data-icon="logout" aria-label="Disconnect this browser"></button>
+    </footer>
+  </aside>
+  <main id="main">
+    <header>
+      <button class="icon" data-icon="left" id="showChats" aria-label="Show conversations" aria-controls="left"></button>
+      <div class="crumb"><span data-icon="folder" id="folder">Workspace</span><span class="slash">/</span><h1 id="title">PocketPi</h1></div>
+      <button class="icon push" data-icon="search" id="toggleFind" aria-label="Search this conversation"></button>
+      <button class="icon" data-icon="right" id="toggleInfo" aria-label="Toggle inspector" aria-controls="right"></button>
+    </header>
+    <div id="findBar" hidden>
+      <input id="find" type="search" aria-label="Find in displayed messages" placeholder="Find in displayed messages">
+      <small id="count" aria-live="polite"></small>
+      <button class="icon" data-icon="up" id="prev" aria-label="Previous matching message"></button>
+      <button class="icon" data-icon="down" id="next" aria-label="Next matching message"></button>
+      <button class="icon" data-icon="close" id="closeFind" aria-label="Close search"></button>
+    </div>
+    <div id="transcript" tabindex="0" role="region" aria-label="Conversation">
+      <div id="intro" hidden>
+        <img src="/mark.svg" alt="" width="48" height="48">
+        <h2>What are we building?</h2>
+        <div class="starters">
+          <button data-icon="folder">Explore this project</button>
+          <button data-icon="diff">Review changes</button>
+          <button data-icon="terminal">Run tests</button>
+        </div>
+      </div>
+      <div class="column" id="log"></div>
+    </div>
+    <div id="dock" class="column">
+      <button class="icon" data-icon="down" id="latest" aria-label="Jump to latest" hidden></button>
+      <div id="alert" role="alert" hidden></div>
+      <div id="progress" role="status" hidden></div>
+      <form id="composer">
+        <textarea id="prompt" rows="1" aria-label="Message Pi" placeholder="Ask Pi…" maxlength="100000" disabled></textarea>
+        <div class="actions">
+          <button type="button" id="model" class="choice" disabled><span>Model</span><i data-icon="chevron"></i></button>
+          <label class="choice" id="thinking" hidden><select id="effort" aria-label="Thinking level"></select></label>
+          <span class="push"></span>
+          <label class="choice" id="queue" hidden><select id="mode" aria-label="Message behavior"><option value="steer">Steer</option><option value="followUp">Queue</option></select></label>
+          <button class="round" id="stop" type="button" data-icon="stop" aria-label="Stop Pi" hidden></button>
+          <button class="round primary" id="send" data-icon="send" aria-label="Send message" disabled></button>
+        </div>
+      </form>
+      <div class="hint"><span id="hint">Connecting to PocketPi…</span><span>Shift Enter for a new line</span></div>
+    </div>
+  </main>
+  <aside id="right" aria-label="Inspector">
+    <header><strong>Inspector</strong><button class="icon push" data-icon="close" id="hideInfo" aria-label="Close inspector"></button></header>
+    <div class="scroll">
+      <section>
+        <div class="sectionTitle"><h2>Session</h2><span id="status">Offline</span></div>
+        <dl id="metrics"></dl>
+        <div id="usage" hidden><label for="context">Context <span></span></label><progress max="100" id="context"></progress></div>
+      </section>
+      <section id="changes" hidden><h2 data-icon="diff">Changed files</h2><div id="files"></div></section>
+      <section><h2 data-icon="activity">Activity</h2><div id="steps"></div></section>
+      <section><h2 data-icon="list">Conversation</h2><div id="outline"></div></section>
+    </div>
+  </aside>
+  <dialog id="models" aria-labelledby="pickerTitle">
+    <header><strong id="pickerTitle">Choose a model</strong><button class="icon push" data-icon="close" aria-label="Close model picker"></button></header>
+    <label class="search" data-icon="search"><input type="search" id="filter" placeholder="Search models or providers" aria-label="Search models or providers" autofocus></label>
+    <div id="choices"></div>
+  </dialog>
+  <noscript>Enable JavaScript to use the live workspace.</noscript>
+</body>
+</html>

@@ -1,7 +1,17 @@
 import SwiftUI
 import UIKit
 
-private final class PlainCopyTextView:UITextView {
+final class PlainCopyTextView:UITextView {
+    // Selection auto-scroll can still change a disabled UITextView's bounds.
+    // Only the transcript owns scrolling, even with a long URL or code line.
+    override var bounds:CGRect {
+        get { super.bounds }
+        set { super.bounds = CGRect(origin:.zero,size:newValue.size) }
+    }
+    override var contentOffset:CGPoint {
+        get { super.contentOffset }
+        set { super.contentOffset = .zero }
+    }
     override func copy(_ sender:Any?) {
         let range = selectedRange
         guard range.length > 0,NSMaxRange(range) <= textStorage.length else { super.copy(sender); return }
@@ -48,6 +58,9 @@ struct SelectableReply:UIViewRepresentable {
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
         view.scrollsToTop = false
+        view.isScrollEnabled = false
+        view.bounces = false
+        view.textContainer.widthTracksTextView = true
         view.contentInsetAdjustmentBehavior = .never
         view.adjustsFontForContentSizeCategory = true
         view.delegate = context.coordinator
@@ -68,7 +81,6 @@ struct SelectableReply:UIViewRepresentable {
         coordinator.literal = literal
         coordinator.category = category
         view.accessibilityIdentifier = literal == nil ? "assistant-output" : "output-text"
-        view.isScrollEnabled = false
         view.textContainer.maximumNumberOfLines = maxLines
         view.textContainer.lineBreakMode = maxLines > 0 ? .byTruncatingTail : .byWordWrapping
         let content:NSAttributedString
@@ -78,8 +90,6 @@ struct SelectableReply:UIViewRepresentable {
             paragraph.baseWritingDirection = .leftToRight
             let code = NSMutableAttributedString(string:literal,attributes:[.font:font,.foregroundColor:UIColor.label,.paragraphStyle:paragraph])
             if SourceHighlight.languages.contains(language.lowercased()) { SourceHighlight.apply(to:code) }
-            view.textContainer.widthTracksTextView = true
-            view.alwaysBounceHorizontal = false
             view.accessibilityTextualContext = .sourceCode
             content = code
         } else { content = formatted(traits:view.traitCollection) }
@@ -95,7 +105,7 @@ struct SelectableReply:UIViewRepresentable {
         view.invalidateIntrinsicContentSize()
     }
     func sizeThatFits(_ proposal:ProposedViewSize,uiView:UITextView,context:Context) -> CGSize? {
-        guard let width = proposal.width, width > 0 else { return nil }
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let cache = context.coordinator
         if cache.cachedWidth == width { return cache.cachedSize }
         var height = uiView.sizeThatFits(CGSize(width:width,height:CGFloat.greatestFiniteMagnitude)).height
@@ -162,7 +172,7 @@ struct SelectableReply:UIViewRepresentable {
             paragraph.lineSpacing = base.pointSize * 0.12
             paragraph.paragraphSpacing = listID == nil ? base.pointSize * 0.5 : 3
             paragraph.lineBreakStrategy = [.standard,.hangulWordPriority]
-            let indent = CGFloat(depth) * base.pointSize + (quote ? base.pointSize : 0)
+            let indent = min(72,CGFloat(depth) * base.pointSize + (quote ? base.pointSize : 0))
             paragraph.headIndent = indent
             paragraph.firstLineHeadIndent = max(0,indent - (listID == nil ? 0 : base.pointSize))
             paragraph.defaultTabInterval = cell == nil ? base.pointSize : 6 * base.pointSize

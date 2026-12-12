@@ -10,17 +10,14 @@ enum PocketCorner {
 enum PocketFill {
     static let inset = Color(uiColor:.tertiarySystemFill), selected = Color(uiColor:.secondarySystemFill)
 }
-/// The chat's and the drawer's background: white in light mode, and in dark mode iOS's raised grey rather than pure
-/// black, so glass controls and bubbles sit softly on it instead of standing out as grey slabs.
+/// Share one canvas color across the chat, drawer, safe areas and transitions.
 enum PocketBackground {
     static let ui = UIColor { (traits:UITraitCollection) -> UIColor in
-        traits.userInterfaceStyle == .dark ? .secondarySystemBackground : .systemBackground
+        traits.userInterfaceStyle == .dark ? .black : .systemBackground
     }
     static let color = Color(uiColor:ui)
     /// A panel one step above the background.
-    static let raised = Color(uiColor:UIColor { (traits:UITraitCollection) -> UIColor in
-        traits.userInterfaceStyle == .dark ? .tertiarySystemBackground : .secondarySystemBackground
-    })
+    static let raised = Color(uiColor:.secondarySystemBackground)
 }
 struct PocketRow:View {
     let title:String
@@ -94,7 +91,14 @@ extension View {
     }
     @ViewBuilder func pocketSurface(background:Color) -> some View {
         let shape = RoundedRectangle(cornerRadius:PocketCorner.panel,style:.continuous)
-        if #available(iOS 26,*) { glassEffect(.regular,in:shape).containerShape(shape) }
+        // Keep the editor, prompt and trailing buttons out of the Menu’s
+        // presentation source. Only the backdrop layer is the large glass shape.
+        if #available(iOS 26,*) {
+            self.background {
+                shape.fill(.clear).glassEffect(.regular,in:shape)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }.containerShape(shape)
+        }
         else { self.background { shape.fill(background).shadow(color:.black.opacity(0.09),radius:4,y:2) } }
     }
 }

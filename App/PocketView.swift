@@ -192,7 +192,6 @@ private struct ConversationView: View {
     @State private var attachmentIssue: [UUID: String] = [:]
     @ScaledMetric(relativeTo: .body) private var controlSize: CGFloat = 36
     @State private var writing = false
-    @State private var draggingComposer = false
     @State private var focusNextComposer = false
     @State private var showPalette = false
     @State private var showParallel = false
@@ -971,7 +970,9 @@ private struct ConversationView: View {
         }.id(book.transcriptIdentity)
     }
     private func messageList(_ viewport:GeometryProxy,_ proxy:ScrollViewProxy) -> some View {
-        ScrollView {
+        let width = max(0,viewport.size.width)
+        let column = min(readingWidth,800,max(0,width - 2 * PocketSpacing.section))
+        return ScrollView(.vertical) {
             LazyVStack(alignment:.leading,spacing:PocketSpacing.small) {
                 if book.lines.count > windowCount { Button("Load Earlier Messages") { windowCount += 120 }.frame(minHeight:44) }
                 ObservedPanel { transcriptRows }
@@ -981,7 +982,7 @@ private struct ConversationView: View {
             }
              // No stack-wide implicit animation: it cross-faded every finished reply against its streamed copy
              // and slid all visible rows whenever a line was added.
-             .scrollTargetLayout().frame(minHeight:max(0,viewport.size.height-20),alignment:.top).frame(maxWidth:min(readingWidth,800)).padding(.horizontal,PocketSpacing.section).padding(.top,20).frame(maxWidth:.infinity)
+             .scrollTargetLayout().frame(minHeight:max(0,viewport.size.height-20),alignment:.top).frame(width:column,alignment:.leading).padding(.top,20).frame(width:width)
         }.scrollPosition(id:Binding(get:{ rowTracker.row },set:{ value in
             rowTracker.row = value
             if readingKey == chatKey,destination == .chat,let value,value.hasPrefix("message."),let row = Int(value.dropFirst(8)) { rowTracker.saved = row }
@@ -989,7 +990,8 @@ private struct ConversationView: View {
          .onAppear { restoreReadingPosition(proxy) }
          .onChange(of:chatKey) { restoreReadingPosition(proxy) }
          .onDisappear { saveReadingPosition() }
-         .simultaneousGesture(TapGesture().onEnded { writing = false }).accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail,distant:$distantTail).scrollBounceBehavior(.always).scrollDismissesKeyboard(.interactively)
+         .simultaneousGesture(TapGesture().onEnded { writing = false }).accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail,distant:$distantTail)
+         .scrollBounceBehavior(.basedOnSize,axes:.horizontal).scrollBounceBehavior(.always,axes:.vertical).scrollDismissesKeyboard(.interactively)
     }
     private func searchableTimeline(_ viewport:GeometryProxy,_ proxy:ScrollViewProxy) -> some View {
         messageList(viewport,proxy)
@@ -1012,7 +1014,7 @@ private struct ConversationView: View {
         .onChange(of:matchIndex) { _,_ in revealMatch(proxy) }
     }
     private var canFollowTail:Bool {
-        destination == .chat && followsTail && !draggingComposer && !composerFocus.dragging
+        destination == .chat && followsTail && !composerFocus.dragging
     }
     private func scrollTimeline(_ viewport:GeometryProxy,_ proxy:ScrollViewProxy) -> some View {
         searchableTimeline(viewport,proxy)
@@ -1029,12 +1031,12 @@ private struct ConversationView: View {
         .onChange(of:destination) { if canFollowTail { proxy.scrollTo("bottom",anchor:.bottom) } }
         // Only when the keyboard rises; dismissing it by dragging must not yank the transcript back under the finger.
         .onChange(of:writing) { _,now in if now && canFollowTail { proxy.scrollTo("bottom",anchor:.bottom) } }
-        // Focus moves before the keyboard and the composer finish rising, so following the latest message means
-        // scrolling again once they have; otherwise the newest lines end up behind the composer.
-        .modifier(FollowsInsetGrowth(follows:canFollowTail) {
-            guard canFollowTail else { return }
-            withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
-        })
+        // The size-change anchor follows the keyboard continuously. Settle
+        // once after it opens, without animating each inset increment.
+        .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardDidShowNotification)) { _ in
+            guard writing, canFollowTail, composerFocus.view?.isFirstResponder == true else { return }
+            proxy.scrollTo("bottom",anchor:.bottom)
+        }
         .onChange(of:book.busy) { wasBusy,busy in
             if wasBusy && !busy && canFollowTail {
                 proxy.scrollTo("bottom",anchor:.bottom)
@@ -1109,7 +1111,7 @@ private struct ConversationView: View {
     private var chatCanvas:some View {
         // Animate only the notice banners; animating the whole canvas on `ready` or `lines` slid every row.
         ZStack { chatContents }.frame(maxWidth:.infinity,maxHeight:.infinity)
-        .background(PocketBackground.color)
+        .background { PocketBackground.color.ignoresSafeArea() }
         .safeAreaInset(edge:.top,spacing:0) { chatNotices }
         // Failures are felt as well as seen: a crash, or a message that couldn't be sent.
         .haptic(.error,trigger:book.runtimeFailure != nil) { _,failed in failed }
@@ -1301,13 +1303,14 @@ private struct ConversationView: View {
         return { book.branch(from:last,regenerate:true) }
     }
     private func newChat() {
-        newChats += 1
         // An empty chat is already new: just show it, even while Pi is still starting.
         if !book.currentChatIsEmpty {
             guard book.canStartSession else { return }
             focusNextComposer = true
             book.newSession()
         }
+        // On a phone the closing drawer already provides the impact.
+        if usesSplitNavigation || compactChatOpen { newChats += 1 }
         destination = .chat; column = .detail
         compactChatOpen = true
         writing = book.workspaceReady && book.unavailableFolder == nil && !book.configuredProviders.isEmpty
@@ -1535,11 +1538,17 @@ private struct ConversationView: View {
                 Button("Try in Parallel…",systemImage:"square.split.2x1") { rememberFocus(); showParallel = true }
             }
         } label: {
-            Image(systemName:"plus").font(.body.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            let symbol = Image(systemName:"plus").font(.body.weight(.semibold))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                 .foregroundStyle(Color.primary)
-                .frame(width:circleSize,height:circleSize).background(controlSurface,in:Circle())
-                .frame(minWidth:44,minHeight:44).contentShape(Circle())
+                .frame(width:circleSize,height:circleSize)
+            if #available(iOS 26,*) {
+                symbol.glassEffect(.regular.interactive(),in:Circle())
+            } else {
+                symbol.background(controlSurface,in:Circle())
+            }
         }
+        .frame(minWidth:44,minHeight:44).contentShape(Circle())
         // A Menu label is drawn in the tint colour unless the tint itself is neutral.
         .tint(Color.primary).menuIndicator(.hidden)
         .accessibilityLabel("Add to Message").accessibilityInputLabels(["Add","Attach","Add to Message"])
@@ -1620,8 +1629,9 @@ private struct ConversationView: View {
         }.scrollIndicators(.hidden)
     }
     private var composer: some View {
-        KeyboardDragSurface(enabled:writing,tracking:$draggingComposer) { composerContents }
+        composerContents
             .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,PocketSpacing.section).padding(.bottom,PocketSpacing.small)
+            .background { ComposerKeyboardBackdrop(input:composerFocus,focused:writing) }
     }
     private var extensionDetails: some View {
         NavigationStack {
@@ -1688,7 +1698,7 @@ private struct ConversationView: View {
                 .transition(.opacity)
             }
         }.padding(.horizontal,PocketSpacing.control).padding(.vertical,PocketSpacing.small)
-        .animation(reduceMotion ? nil : .pocketLayout(false),value:compactComposer)
+        .animation(reduceMotion ? nil : .smooth(duration:0.2),value:compactComposer)
         .pocketSurface(background:surface)
         .overlay { composerOutline }
         .sheet(isPresented:$showExtensionDetails) { extensionDetails }
@@ -1727,7 +1737,7 @@ private struct ConversationView: View {
         .haptic(.impact(weight:.light),trigger:dictation.isActive)
         // A message leaving, a new chat, a model change and Pi finishing each have their own feel.
         .haptic(.impact(weight:.light,intensity:0.8),trigger:sentMessages)
-        .haptic(.impact(weight:.medium,intensity:0.6),trigger:newChats)
+        .haptic(.impact(weight:.medium,intensity:1),trigger:newChats)
         .haptic(.selection,trigger:book.model?.id) { old,new in old != nil && new != nil }
         .haptic(.impact(flexibility:.soft,intensity:0.7),trigger:book.busy) { old,new in old && !new && book.runtimeFailure == nil }
         .haptic(.impact, trigger: book.stopping) { _,new in new }
@@ -1746,8 +1756,9 @@ private struct ConversationView: View {
 
 private extension View {
     @ViewBuilder func chatComposerBar<Bar:View>(@ViewBuilder bar:() -> Bar) -> some View {
-        if #available(iOS 26,*) { safeAreaBar(edge:.bottom,spacing:0) { bar().background { ComposerFade() } } }
-        else { safeAreaInset(edge:.bottom,spacing:0) { bar().background { ComposerFade() } } }
+        // Let the chat and its tab bar share one keyboard-adjusted inset.
+        // Reparenting a system bar as the tabs reappear can hide the field.
+        safeAreaInset(edge:.bottom,spacing:0) { bar().background { ComposerFade() } }
     }
     @ViewBuilder func chatScroll(followsTail:Binding<Bool>,distant:Binding<Bool>) -> some View {
         if #available(iOS 18.0, *) {
@@ -1773,25 +1784,6 @@ private extension View {
 }
 
 private enum ComposerPresentation:Equatable { case popover, sheet }
-
-/// Runs `scroll` when the transcript's bottom inset grows: the keyboard rising, or the composer growing.
-private struct FollowsInsetGrowth:ViewModifier {
-    let follows:Bool
-    let scroll:() -> Void
-    func body(content:Content) -> some View {
-        if #available(iOS 18.0,*) {
-            content.onScrollGeometryChange(for:CGFloat.self) { (geometry:ScrollGeometry) -> CGFloat in
-                geometry.contentInsets.bottom
-            } action: { (old:CGFloat,new:CGFloat) in
-                if new > old + 0.5 && follows { scroll() }
-            }
-        } else {
-            content.onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardDidShowNotification)) { _ in
-                if follows { scroll() }
-            }
-        }
-    }
-}
 
 /// Messages fade out just above the composer and stay hidden below it, under the tab bar, instead of showing through
 /// the gaps at full strength.

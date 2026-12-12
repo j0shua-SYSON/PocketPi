@@ -15,4 +15,15 @@ final class GalleryPackageTests: XCTestCase {
         XCTAssertNil(GalleryPackage.npmIdentity("npm:@example/pi-tools")?.specification)
         XCTAssertNil(GalleryPackage.npmIdentity("git:github.com/example/pi-tools"))
     }
+
+    func testUpdateComparisonHandlesLargeAndMalformedVersions() {
+        func package(_ version:String) -> GalleryPackage {
+            GalleryPackage(id:"pkg",version:version,summary:"",homepage:nil,repository:nil)
+        }
+        XCTAssertTrue(package("100000000000000000000.0.0").newer(than:"npm:pkg@9.0.0"))
+        XCTAssertTrue(package("1.0.0-rc.11").newer(than:"npm:pkg@1.0.0-rc.2"))
+        XCTAssertFalse(package("1.0.0+new").newer(than:"npm:pkg@1.0.0+old"))
+        XCTAssertFalse(package("").newer(than:"npm:pkg@1.0.0"))
+        XCTAssertFalse(package("2.0.0").newer(than:"npm:other@1.0.0"))
+    }
 }

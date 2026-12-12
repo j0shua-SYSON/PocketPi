@@ -97,7 +97,7 @@ private struct DrawerInsetContent:View {
     private let edge = DrawerEdge()
     private let strip = DrawerStrip()
     private let pan = UIPanGestureRecognizer()
-    private let feedback = UIImpactFeedbackGenerator(style:.soft)
+    private let feedback = UIImpactFeedbackGenerator(style:.heavy)
 
     private var progress:CGFloat
     /// Where the drawer is going, or resting.
@@ -424,7 +424,7 @@ private struct DrawerInsetContent:View {
         // Felt the moment the drawer commits to opening or closing, whether from a swipe, a button or choosing a
         // chat; a swipe let go without a change stays silent.
         if open != restingOpen && view.window != nil && Haptics.enabled {
-            feedback.impactOccurred(intensity:open ? 0.8 : 0.6)
+            feedback.impactOccurred(intensity:open ? 1.0 : 0.9)
         }
         target = open
         beginMotion()
@@ -609,10 +609,19 @@ private struct DrawerInsetContent:View {
 
     // MARK: Gesture rules
 
+    static func inOpeningEdge(x:CGFloat,width:CGFloat,rtl:Bool) -> Bool {
+        let distance = rtl ? width - x : x
+        return (0...24).contains(distance)
+    }
+
     func gestureRecognizer(_ recognizer:UIGestureRecognizer,shouldReceive touch:UITouch) -> Bool {
         guard recognizer === pan else { return true }
         guard let touched = touch.view else { return false }
-        if !target && spring == nil && !fading && !swipeEnabled { return false }
+        // An off-axis drag through output must never slide the whole chat.
+        // Keep full-width closing and the ability to catch the moving drawer.
+        if !target && spring == nil && !fading {
+            guard swipeEnabled, Self.inOpeningEdge(x:touch.location(in:view).x,width:view.bounds.width,rtl:rtl) else { return false }
+        }
         // Text being edited or selected keeps its own drags (caret, selection handles).
         if editingText(at:touched) { return false }
         // A list still moving from the last flick keeps the next touch, so fast repeated scrolling never waits for

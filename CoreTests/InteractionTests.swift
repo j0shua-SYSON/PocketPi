@@ -4,6 +4,63 @@ import WebKit
 @testable import PocketPi
 
 final class InteractionTests:XCTestCase {
+    @MainActor func testDesktopWorkspacePermissionsAndSessionIsolation() throws {
+        let book = Notebook()
+        let server = PocketServer()
+        server.attach(book)
+        book.currentFolder = nil
+        let local = SavedSession(id:"/internal/session-1",name:"Local",date:Date())
+        book.sessions = [local,SavedSession(id:"/internal/session-2",name:"Another folder",date:Date(),cwd:"/other")]
+        book.lines = (0..<81).map { Line(id:$0,kind:.user,text:"Message \($0)") }
+        let basic = try XCTUnwrap(server.snapshot())
+        XCTAssertFalse(basic.contains("session-1"))
+        XCTAssertFalse(basic.contains("\"chats\""))
+        XCTAssertFalse(basic.contains("\"files\""))
+        let input = ["session":book.composerID.uuidString,"id":local.id]
+        XCTAssertNotNil(server.desktopAction("/api/open",input,book))
+        server.workspaceAccess = true
+        let extended = try XCTUnwrap(server.snapshot())
+        XCTAssertFalse(extended.contains("session-1"))
+        let state = try XCTUnwrap(JSONSerialization.jsonObject(with:Data(extended.utf8)) as? [String:Any])
+        let chats = try XCTUnwrap(state["chats"] as? [[String:Any]])
+        XCTAssertEqual(chats.count,1)
+        XCTAssertEqual(chats.first?["title"] as? String,"Local")
+        XCTAssertEqual((state["lines"] as? [[String:Any]])?.count,80)
+        XCTAssertEqual(state["earlier"] as? Int,1)
+        for action in ["open","send","stop","new","model","effort"] {
+            XCTAssertNotNil(server.desktopAction("/api/" + action,["session":UUID().uuidString],book))
+        }
+        server.newPairingCode()
+        XCTAssertFalse(server.workspaceAccess)
+        XCTAssertFalse(try XCTUnwrap(server.snapshot()).contains("\"chats\""))
+    }
+
+    @MainActor func testDesktopResourcesAreBundled() {
+        for file in ["pair.html","workspace.html","desktop.js","desktop.css","mark.svg"] {
+            XCTAssertFalse(PocketServer.resource(file).isEmpty,file)
+        }
+    }
+
+    @MainActor func testTranscriptCannotSlideWhenSelectingLongOutput() {
+        let text = PlainCopyTextView()
+        text.frame = CGRect(x:0,y:0,width:240,height:150)
+        text.isEditable = false
+        text.isScrollEnabled = false
+        text.textContainer.widthTracksTextView = true
+        text.text = String(repeating:"longIdentifier",count:80)
+        text.layoutIfNeeded()
+        text.selectedRange = NSRange(location:1,length:50)
+        text.contentOffset = CGPoint(x:80,y:0)
+        text.bounds.origin.x = -32
+        XCTAssertEqual(text.bounds.origin.x,0)
+        XCTAssertEqual(text.selectedRange.length,50)
+        for rtl in [true,false] {
+            XCTAssertTrue(DrawerController.inOpeningEdge(x:rtl ? 382 : 8,width:390,rtl:rtl))
+            XCTAssertFalse(DrawerController.inOpeningEdge(x:195,width:390,rtl:rtl))
+            XCTAssertFalse(DrawerController.inOpeningEdge(x:rtl ? 8 : 382,width:390,rtl:rtl))
+        }
+    }
+
     func testFindEnumeratesOccurrencesInsideStepsAndPreservesUnicode() throws {
         let lines = [
             Line(id:0,kind:.user,text:"Pi π"),
@@ -71,6 +128,63 @@ final class InteractionTests:XCTestCase {
             try key(label).sendActions(for:.touchUpInside)
             XCTAssertFalse(control.isSelected,label)
             XCTAssertFalse(option.isSelected,label)
+        }
+    }
+
+    @MainActor func testComposerStaysPinnedUntilTextOverflows() {
+        let view = ChatDraftField.TextView(frame:CGRect(x:0,y:0,width:280,height:48),textContainer:nil)
+        view.contentInsetAdjustmentBehavior = .never
+        view.font = .preferredFont(forTextStyle:.body)
+        view.alwaysBounceVertical = true
+        view.text = "short"
+        view.layoutIfNeeded()
+        view.contentOffset.y = -10
+        view.updateScrolling()
+        XCTAssertEqual(view.contentOffset.y,0,accuracy:0.5)
+        XCTAssertEqual(view.keyboardDismissMode,.interactive)
+        let short = view.fittedHeight(width:280)
+        view.text = String(repeating:"More lines\n",count:30)
+        view.invalidateFit()
+        view.layoutIfNeeded()
+        view.contentOffset.y = 20
+        view.updateScrolling()
+        XCTAssertGreaterThan(view.fittedHeight(width:280),short)
+        XCTAssertGreaterThan(view.contentOffset.y,0)
+        XCTAssertEqual(view.keyboardDismissMode,.none)
+        view.contentOffset.y = 0
+        view.updateScrolling()
+        XCTAssertEqual(view.keyboardDismissMode,.interactive)
+    }
+
+    @MainActor func testComposerDismissalPaddingFollowsTheBarAndResets() throws {
+        let controller = UIViewController()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene:scene)
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let view = ComposerKeyboardBackdrop.Backdrop(frame:CGRect(x:0,y:0,width:390,height:64))
+        let guide = controller.view.keyboardLayoutGuide
+        let original = guide.keyboardDismissPadding
+        controller.view.addSubview(view)
+        view.active = true
+        view.layoutIfNeeded()
+        XCTAssertEqual(guide.keyboardDismissPadding,64)
+        view.frame.size.height = 112
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        XCTAssertEqual(guide.keyboardDismissPadding,112)
+        view.removeFromSuperview()
+        XCTAssertEqual(guide.keyboardDismissPadding,original)
+    }
+
+    @MainActor func testDarkChatCanvasIsBlackEvenInElevatedWindows() {
+        for level in [UIUserInterfaceLevel.base,.elevated] {
+            let traits = UITraitCollection(traitsFrom:[UITraitCollection(userInterfaceStyle:.dark),UITraitCollection(userInterfaceLevel:level)])
+            var white:CGFloat = 1, alpha:CGFloat = 0
+            XCTAssertTrue(PocketBackground.ui.resolvedColor(with:traits).getWhite(&white,alpha:&alpha))
+            XCTAssertEqual(white,0)
+            XCTAssertEqual(alpha,1)
         }
     }
 }

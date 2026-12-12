@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect to PocketPi</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/desktop.css">
+</head>
+<body class="pair">
+  <main>
+    <img src="/mark.svg" alt="" width="44" height="44">
+    <h1>Connect to PocketPi</h1>
+    <p>On your iPhone or iPad, open <strong>Settings → Pocket Server</strong> and enter the pairing code here.</p>
+    <form method="post" action="/pair">
+      <label for="code">Pairing code</label>
+      <input id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" required placeholder="XXXX-XXXX" autofocus>
+      <!--error-->
+      <button class="primary">Open workspace <span aria-hidden="true">→</span></button>
+    </form>
+    <small>This connection uses plain HTTP. Pair only on a Wi-Fi network you trust.</small>
+  </main>
+</body>
+</html>

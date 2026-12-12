@@ -39,6 +39,8 @@ for name in ("pi.mjs", "commands.mjs", "checkpoints.mjs", "server.mjs", "login.m
     expected = Path("work/NativeTools") / name
     bundled = app / "NativeTools" / name
     assert bundled.is_file() and filecmp.cmp(expected, bundled, shallow=False), name
+for name in ("pair.html", "workspace.html", "desktop.css", "desktop.js", "mark.svg"):
+    assert filecmp.cmp(Path("Desktop") / name, app / "Desktop" / name, shallow=False), name
 executable = (app / info["CFBundleExecutable"]).read_bytes()
 assert b"-e /opt/pi/browser/memory.mjs" in executable
 PY

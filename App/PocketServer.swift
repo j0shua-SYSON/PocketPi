@@ -17,6 +17,11 @@ import Darwin
     private(set) var address: String?
     private(set) var pairingCode = PocketServer.newCode()
     private(set) var browsers = 0
+    var workspaceAccess = false {
+        didSet { if !workspaceAccess { chatKeys.removeAll() } }
+    }
+    @ObservationIgnored private var chatKeys:[String:String] = [:]
+    @ObservationIgnored private var subscriberTokens:[ObjectIdentifier:String] = [:]
     private(set) var problem: String?
     private(set) var ssh = SSHState.unknown
     private(set) var keys: [String] = []
@@ -31,6 +36,9 @@ import Darwin
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var lockedUntil = Date.distantPast
     @ObservationIgnored private var lastSent = ""
+    @ObservationIgnored private var writing = Set<ObjectIdentifier>()
+    @ObservationIgnored private var waiting = Set<ObjectIdentifier>()
+    @ObservationIgnored private var nextHeartbeat = Date.distantPast
     @ObservationIgnored private var pump: Task<Void,Never>?
     @ObservationIgnored private var service: RPC.GuestService?
     @ObservationIgnored private var bonjour: NetService?
@@ -49,7 +57,8 @@ import Darwin
         pairingCode = Self.newCode()
         sessions.removeAll()
         for connection in subscribers.values { connection.cancel() }
-        subscribers.removeAll(); browsers = 0
+        subscribers.removeAll(); subscriberTokens.removeAll(); browsers = 0; workspaceAccess = false
+        writing.removeAll(); waiting.removeAll(); lastSent = ""
     }
 
     /// This iPhone's Wi-Fi address.
@@ -131,8 +140,7 @@ import Darwin
         listener?.cancel(); listener = nil
         for connection in connections.values { connection.cancel() }
         connections.removeAll()
-        for connection in subscribers.values { connection.cancel() }
-        subscribers.removeAll(); sessions.removeAll()
+        newPairingCode()
         running = false; browsers = 0
     }
 
@@ -146,6 +154,8 @@ import Darwin
                 case .cancelled, .failed:
                     self?.connections.removeValue(forKey:id)
                     self?.subscribers.removeValue(forKey:id)
+                    self?.subscriberTokens.removeValue(forKey:id)
+                    self?.writing.remove(id); self?.waiting.remove(id)
                     self?.browsers = self?.subscribers.count ?? 0
                 default: break
                 }
@@ -225,6 +235,9 @@ import Darwin
     private func respond(_ connection:NWConnection,status:String = "200 OK",type:String = "text/html; charset=utf-8",
                          body:Data,headers:[String:String] = [:]) {
         var head = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n"
+        if type.hasPrefix("text/html") {
+            head += "Content-Security-Policy: default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\r\n"
+        }
         for (name,value) in headers { head += name + ": " + value + "\r\n" }
         connection.send(content:Data((head + "\r\n").utf8) + body,completion:.contentProcessed { _ in connection.cancel() })
     }
@@ -236,7 +249,10 @@ import Darwin
     private func handle(_ request:Request,on connection:NWConnection) {
         // Desktop agents use their own bearer token, never the browser's pairing cookie.
         if request.path == "/mcp" { handleMCP(request,on:connection); return }
-        let signedIn = request.cookie.map { sessions.contains($0) } ?? false
+        if request.method == "GET", let type = Self.assets[request.path] {
+            respond(connection,type:type,body:Self.resource(String(request.path.dropFirst())))
+            return
+        }
         // Pairing: the code from the QR link or the form gives this browser a session cookie.
         if let code = request.query["pair"] ?? (request.path == "/pair" ? Self.formValue(request.body,"code") : nil) {
             guard Date() >= lockedUntil else {
@@ -255,23 +271,86 @@ import Darwin
             }
             return
         }
-        guard signedIn else {
+        guard let token = request.cookie, sessions.contains(token) else {
             if request.path.hasPrefix("/api") { json(connection,["error":"Pair this browser first."],status:"401 Unauthorized") }
             else { respond(connection,body:Data(Self.pairingPage(nil).utf8)) }
             return
         }
         switch (request.method,request.path) {
-        case ("GET","/"): respond(connection,body:Data(Self.chatPage.utf8))
-        case ("GET","/api/events"): subscribe(connection)
-        case ("POST","/api/send"):
-            let text = ((try? JSONSerialization.jsonObject(with:request.body)) as? [String:Any])?["text"] as? String ?? ""
-            guard let book, !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { json(connection,["ok":false,"error":"Write a message first."]); return }
-            json(connection,["ok":book.submit(text),"error":book.ready ? "" : "Pi is starting. Try again in a moment."])
-        case ("POST","/api/stop"):
-            book?.stop(); json(connection,["ok":true])
+        case ("GET","/"): respond(connection,body:Self.resource("workspace.html"))
+        case ("GET","/api/events"): subscribe(connection,token:token)
+        case ("GET","/api/state"):
+            guard let snapshot = snapshot() else { json(connection,["error":"Pi is starting."],status:"503 Service Unavailable"); return }
+            respond(connection,type:"application/json",body:Data(snapshot.utf8))
+        case ("GET","/api/models"):
+            guard workspaceAccess, let book else { json(connection,["error":"Workspace controls are off."],status:"403 Forbidden"); return }
+            json(connection,["models":book.models.map { ["id":$0.id,"name":$0.name,"provider":$0.provider] }])
+        case ("POST",_) where request.headers["x-pocketpi"] == "1":
+            if request.path == "/api/logout" {
+                sessions.remove(token)
+                for (id,owner) in subscriberTokens where owner == token { subscribers[id]?.cancel() }
+                respond(connection,type:"application/json",body:Data("{}".utf8),
+                        headers:["Set-Cookie":"pocketpi=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/"])
+                return
+            }
+            guard let book, let input = (try? JSONSerialization.jsonObject(with:request.body)) as? [String:String] else {
+                json(connection,["error":"Invalid request."],status:"400 Bad Request"); return
+            }
+            if let error = desktopAction(request.path,input,book) {
+                json(connection,["error":error],status:"409 Conflict")
+            } else {
+                json(connection,["ok":true])
+                publish()
+            }
         default:
             respond(connection,status:"404 Not Found",type:"text/plain",body:Data("Not found".utf8))
         }
+    }
+
+    private func chats(_ book:Notebook) -> [SavedSession] {
+        guard workspaceAccess else { return [] }
+        let cwd = book.folders.first { $0.id == book.currentFolder }?.point ?? "/workspace"
+        return Array(book.sessions.lazy.filter { $0.cwd == cwd }.prefix(200))
+    }
+    private func canSend(_ book:Notebook) -> Bool {
+        book.ready && !book.history.awaitingStartup && book.history.error == nil && !book.selectingModel &&
+        !book.changingSession && !book.stopping && book.model != nil && book.dialog == nil
+    }
+    private func canSwitch(_ book:Notebook) -> Bool {
+        workspaceAccess && book.canStartSession && !book.selectingModel && book.canChangeConfiguration && book.dialog == nil
+    }
+    // Validate again at the instant the request runs. A different browser or
+    // the phone may have changed the conversation since the last snapshot.
+    func desktopAction(_ path:String,_ input:[String:String],_ book:Notebook) -> String? {
+        let changed = "The active chat or turn changed. Review it and try again."
+        guard input["session"] == book.composerID.uuidString else { return changed }
+        switch path {
+        case "/api/send":
+            guard canSend(book), input["submission"] == (book.submissionID ?? ""),
+                  input["model"] == book.model?.id, input["busy"] == String(book.busy) else { return changed }
+            guard let text = input["text"], !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                  let mode = input["mode"], ["steer","followUp"].contains(mode) else { return "Check your message." }
+            return book.submit(SavedDraft(text:text),photos:[],mode:mode) ? nil : "Pi couldn't accept the message. Check PocketPi on your device."
+        case "/api/stop":
+            guard book.busy, !book.stopping, input["submission"] == (book.submissionID ?? "") else { return changed }
+            book.stop()
+        default:
+            guard canSwitch(book) else { return "Enable Workspace Controls and wait for Pi to finish." }
+            switch path {
+            case "/api/new": book.newSession()
+            case "/api/open":
+                guard let id = input["id"], let row = chats(book).first(where:{ chatKeys[$0.id] == id }) else { return changed }
+                book.openSession(row)
+            case "/api/model":
+                guard let choice = book.models.first(where:{ $0.id == input["id"] }) else { return "Model unavailable." }
+                book.select(choice)
+            case "/api/effort":
+                guard let level = input["level"], book.effortLevels.contains(level) else { return "Thinking level unavailable." }
+                book.changeEffort(level)
+            default: return "Unknown action."
+            }
+        }
+        return nil
     }
 
     // MARK: MCP
@@ -340,32 +419,48 @@ import Darwin
 
     // MARK: Live updates (server-sent events)
 
-    private func subscribe(_ connection:NWConnection) {
+    private func subscribe(_ connection:NWConnection,token:String) {
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n"
         connection.send(content:Data(head.utf8),completion:.contentProcessed { _ in })
         let id = ObjectIdentifier(connection)
+        subscriberTokens[id] = token
         subscribers[id] = connection
         browsers = subscribers.count
-        if let snapshot = snapshot() { send(snapshot,to:connection) }
+        if let snapshot = snapshot() {
+            send(snapshot,to:connection)
+            // A just-connected browser may see a change before the periodic poll.
+            if snapshot != lastSent { publish() }
+        }
     }
-    private func send(_ snapshot:String,to connection:NWConnection) {
-        connection.send(content:Data(("data: " + snapshot + "\n\n").utf8),completion:.contentProcessed { [weak self] error in
-            guard error != nil else { return }
+    // Slow Wi-Fi clients keep just the latest pending frame, never a backlog of transcripts.
+    private func send(_ snapshot:String?,to connection:NWConnection) {
+        let id = ObjectIdentifier(connection)
+        guard let token = subscriberTokens[id], sessions.contains(token) else { return }
+        guard writing.insert(id).inserted else {
+            if snapshot != nil { waiting.insert(id) }
+            return
+        }
+        let event = snapshot.map { "data: " + $0 + "\n\n" } ?? ": keepalive\n\n"
+        connection.send(content:Data(event.utf8),completion:.contentProcessed { [weak self] error in
             MainActor.assumeIsolated {
-                self?.subscribers.removeValue(forKey:ObjectIdentifier(connection))
-                self?.browsers = self?.subscribers.count ?? 0
-                connection.cancel()
+                guard let self else { return }
+                self.writing.remove(id)
+                if error != nil { connection.cancel(); return }
+                if self.waiting.remove(id) != nil { self.send(self.lastSent,to:connection) }
             }
         })
     }
     private func publish() {
-        guard !subscribers.isEmpty, let snapshot = snapshot(), snapshot != lastSent else { return }
+        guard !subscribers.isEmpty, let snapshot = snapshot() else { return }
+        let changed = snapshot != lastSent
+        guard changed || Date() >= nextHeartbeat else { return }
+        nextHeartbeat = Date().addingTimeInterval(15)
         lastSent = snapshot
-        for connection in subscribers.values { send(snapshot,to:connection) }
+        for connection in subscribers.values { send(changed ? snapshot : nil,to:connection) }
     }
 
     /// The chat as the web page shows it: the last 80 rows, the reply as it streams, and Pi's state.
-    private func snapshot() -> String? {
+    func snapshot() -> String? {
         guard let book else { return nil }
         let rows:[[String:Any]] = book.lines.suffix(80).map { line in
             var row:[String:Any] = ["id":line.id,"text":String(line.text.prefix(30000))]
@@ -385,11 +480,42 @@ import Darwin
         }
         let live = book.stream.hasText ? (book.stream.finished + [book.stream.tail]).joined(separator:"\n\n") : ""
         let folder = book.folders.first { $0.id == book.currentFolder }?.name ?? String(localized:"PocketPi Files")
-        let state:[String:Any] = ["title":book.activeTitle.isEmpty ? String(localized:"New Chat") : book.activeTitle,
+        var state:[String:Any] = ["title":book.activeTitle.isEmpty ? String(localized:"New Chat") : book.activeTitle,
                                   "folder":folder,"model":book.displayedModel?.name ?? book.modelName,
                                   "busy":book.busy,"ready":book.ready,"waiting":book.dialog != nil,
                                   "status":book.turnStatus ?? "","live":String(live.suffix(60000)),"lines":rows]
-        guard let data = try? JSONSerialization.data(withJSONObject:state) else { return nil }
+        state["session"] = book.composerID.uuidString
+        state["submission"] = book.submissionID ?? ""
+        state["modelID"] = book.displayedModel?.id ?? ""
+        state["access"] = workspaceAccess
+        state["canSend"] = canSend(book)
+        state["canSwitch"] = canSwitch(book)
+        state["stopping"] = book.stopping
+        state["switching"] = book.changingSession || book.selectingModel
+        state["effort"] = book.effort
+        state["levels"] = book.effortLevels
+        state["queued"] = book.pending.filter { $0.queue != nil && $0.error == nil }.count
+        state["earlier"] = max(0,book.lines.count - rows.count)
+        let stats = book.sessionStats
+        if let percent = (stats["contextUsage"] as? [String:Any])?["percent"] as? Double, percent.isFinite { state["percent"] = percent }
+        if let tokens = stats["tokens"] as? [String:Int] {
+            state["input"] = tokens["input"]
+            state["output"] = tokens["output"]
+        }
+        if workspaceAccess {
+            let recent = chats(book)
+            var keys:[String:String] = [:]
+            state["chats"] = recent.map { chat -> [String:Any] in
+                let key = chatKeys[chat.id] ?? UUID().uuidString
+                keys[chat.id] = key
+                return ["id":key,"title":String(chat.name.prefix(200)),"active":book.sessionPath == chat.id,
+                        "pinned":book.pinnedSessions.contains(chat.id),"date":chat.date.timeIntervalSince1970]
+            }
+            chatKeys = keys
+            var seen = Set<String>()
+            state["files"] = Array(book.fileChanges.prefix(40).flatMap { $0.files.map(\.path) }.filter { seen.insert($0).inserted }.prefix(100))
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject:state,options:.sortedKeys) else { return nil }
         return String(decoding:data,as:UTF8.self)
     }
 
@@ -488,81 +614,17 @@ import Darwin
 
     // MARK: Pages
 
+    private static let assets = ["/desktop.css":"text/css; charset=utf-8",
+                                 "/desktop.js":"text/javascript; charset=utf-8","/mark.svg":"image/svg+xml"]
+    static func resource(_ name:String) -> Data {
+        guard let url = Bundle.main.url(forResource:name,withExtension:nil,subdirectory:"Desktop") else { return Data() }
+        return (try? Data(contentsOf:url)) ?? Data()
+    }
     private static func pairingPage(_ message:String?) -> String {
-        let note = message.map { "<p class=warn>" + escape($0) + "</p>" } ?? ""
-        return """
-        <!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-        <title>Pair with PocketPi</title><style>\(style)
-        form{display:flex;gap:8px;margin-top:16px}input{flex:1;font:inherit;font-size:20px;letter-spacing:.15em;text-transform:uppercase;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--field);color:inherit}
-        .warn{color:#d70015}</style></head><body><main class=narrow>
-        <h1>Pair with PocketPi</h1><p>Enter the code shown in PocketPi under <b>Settings › Pocket Server</b>, or scan its QR code.</p>\(note)
-        <form method=post action=/pair><input name=code autocomplete=off autocapitalize=characters maxlength=12 placeholder=CODE autofocus><button>Pair</button></form>
-        </main></body></html>
-        """
+        let note = message.map { "<p class=warn role=alert>" + escape($0) + "</p>" } ?? ""
+        return String(decoding:resource("pair.html"),as:UTF8.self).replacingOccurrences(of:"<!--error-->",with:note)
     }
     private static func escape(_ text:String) -> String {
         text.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;")
     }
-    private static let style = """
-    :root{color-scheme:light dark;--line:#8884;--field:#8881;--muted:#888}
-    *{box-sizing:border-box}body{margin:0;font:16px/1.45 -apple-system,system-ui,sans-serif}
-    main{max-width:860px;margin:0 auto;padding:16px}main.narrow{max-width:420px;padding-top:12vh}
-    button{font:inherit;font-weight:600;padding:10px 16px;border-radius:10px;border:0;background:#0a84ff;color:#fff;cursor:pointer}
-    button.quiet{background:var(--field);color:inherit}button:disabled{opacity:.45}
-    """
-    /// The web chat: live transcript, the reply as it streams, and a composer that sends to Pi on the phone.
-    private static let chatPage = """
-    <!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-    <title>PocketPi</title><style>\(style)
-    header{position:sticky;top:0;background:Canvas;border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:12px;align-items:center;z-index:1}
-    header h1{font-size:17px;margin:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}header small{color:var(--muted)}
-    #log{display:flex;flex-direction:column;gap:14px;padding:16px 16px 140px}
-    .user{align-self:flex-end;background:var(--field);padding:10px 14px;border-radius:18px;max-width:80%;white-space:pre-wrap}
-    .assistant{white-space:normal}.assistant p{margin:.4em 0}.notice,.summary{color:var(--muted);font-size:14px}.failure{color:#d70015}
-    .steps{font-size:13px;color:var(--muted);border-left:2px solid var(--line);padding-left:10px}.steps div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    pre{background:var(--field);padding:10px;border-radius:10px;overflow:auto;font-size:13px}code{font:13px ui-monospace,Menlo,monospace}
-    footer{position:fixed;bottom:0;left:0;right:0;background:Canvas;border-top:1px solid var(--line)}
-    footer div{max-width:860px;margin:0 auto;padding:10px 16px;display:flex;gap:8px;align-items:flex-end}
-    textarea{flex:1;font:inherit;resize:none;min-height:44px;max-height:40vh;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--field);color:inherit}
-    #status{font-size:13px;color:var(--muted);padding:0 16px 4px;max-width:860px;margin:0 auto}
-    </style></head><body>
-    <header><h1 id=title>PocketPi</h1><small id=meta></small></header>
-    <main><div id=log></div></main>
-    <footer><div id=status></div><div><textarea id=text placeholder="Ask Pi" rows=1></textarea>
-    <button id=send>Send</button><button id=stop class=quiet hidden>Stop</button></div></footer>
-    <script>
-    const $=id=>document.getElementById(id);
-    const esc=t=>t.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
-    function md(t){
-      const parts=t.split(/```[^\\n]*\\n?/);let html="";
-      parts.forEach((p,i)=>{ if(i%2){html+="<pre><code>"+esc(p)+"</code></pre>";return;}
-        html+=esc(p).replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\\*\\*([^*]+)\\*\\*/g,"<b>$1</b>")
-          .split(/\\n{2,}/).map(b=>"<p>"+b.replace(/\\n/g,"<br>")+"</p>").join("");});
-      return html;}
-    let last="";
-    function render(s){
-      $("title").textContent=s.title;$("meta").textContent=s.folder+" · "+s.model;
-      const rows=s.lines.map(l=>{
-        if(l.kind==="user")return '<div class=user>'+esc(l.text)+'</div>';
-        if(l.kind==="activity")return '<div class=steps>'+(l.steps||[]).map(x=>'<div>'+(x.failed?"⚠︎ ":"")+esc(x.label)+(x.detail?" · "+esc(x.detail):"")+'</div>').join("")+'</div>';
-        return '<div class='+l.kind+'>'+md(l.text)+'</div>';});
-      if(s.live)rows.push('<div class=assistant>'+md(s.live)+'</div>');
-      const html=rows.join("");
-      const atEnd=innerHeight+scrollY>=document.body.scrollHeight-80;
-      if(html!==last){$("log").innerHTML=html;last=html;if(atEnd)scrollTo(0,document.body.scrollHeight);}
-      $("stop").hidden=!s.busy;
-      $("status").textContent=s.waiting?"Pi is waiting for an answer on the iPhone.":!s.ready?"Pi is starting…":s.busy?(s.status||"Pi is working…"):"";
-    }
-    function connect(){const events=new EventSource("/api/events");events.onmessage=e=>render(JSON.parse(e.data));
-      events.onerror=()=>{events.close();setTimeout(connect,2000);};}
-    async function send(){const text=$("text").value.trim();if(!text)return;$("send").disabled=true;
-      try{const r=await fetch("/api/send",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text})});
-        const j=await r.json();if(j.ok){$("text").value="";}else{$("status").textContent=j.error||"Pi couldn’t take the message.";}}
-      finally{$("send").disabled=false;$("text").focus();}}
-    $("send").onclick=send;$("stop").onclick=()=>fetch("/api/stop",{method:"POST"});
-    $("text").addEventListener("keydown",e=>{if(e.key==="Enter"&&(e.metaKey||e.ctrlKey||!e.shiftKey)&&!e.isComposing){e.preventDefault();send();}});
-    $("text").addEventListener("input",e=>{e.target.style.height="auto";e.target.style.height=e.target.scrollHeight+"px";});
-    connect();
-    </script></body></html>
-    """
 }

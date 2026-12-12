@@ -10,18 +10,25 @@ struct GalleryPackage: Identifiable, Hashable {
     var published: String?
     var downloads: Int?
     func newer(than source:String) -> Bool {
-        guard let spec = Self.npmIdentity(source)?.specification, Self.valid(name:id,version:spec) else { return false }
-        func parts(_ value:String) -> ([Int],[String]) {
-            let base = value.split(separator:"+",maxSplits:1)[0].split(separator:"-",maxSplits:1)
-            return (base[0].split(separator:".").compactMap { Int($0) }, base.dropFirst().first?.split(separator:".").map(String.init) ?? [])
+        guard let identity = Self.npmIdentity(source), identity.name == id, let spec = identity.specification,
+              Self.valid(name:id,version:spec), Self.valid(name:id,version:version) else { return false }
+        // Compare digit sequences directly. SemVer has no machine integer limit.
+        func parts(_ value:String) -> ([Substring],[Substring]) {
+            let release = value.prefix { $0 != "+" }
+            let numbers = release.prefix { $0 != "-" }
+            return (numbers.split(separator:"."),release.dropFirst(numbers.count + 1).split(separator:"."))
+        }
+        func greater(_ a:Substring,_ b:Substring) -> Bool {
+            if a.count != b.count { return a.count > b.count }
+            return a > b
         }
         let (lhs,left) = parts(version), (rhs,right) = parts(spec)
-        if lhs != rhs { return rhs.lexicographicallyPrecedes(lhs) }
+        for (a,b) in zip(lhs,rhs) where a != b { return greater(a,b) }
         if left.isEmpty || right.isEmpty { return left.isEmpty && !right.isEmpty }
         for (a,b) in zip(left,right) where a != b {
-            if let x = Int(a), let y = Int(b) { return x > y }
-            if Int(a) != nil { return false }
-            if Int(b) != nil { return true }
+            let x = a.allSatisfy(\.isNumber), y = b.allSatisfy(\.isNumber)
+            if x && y { return greater(a,b) }
+            if x != y { return !x }
             return a > b
         }
         return left.count > right.count

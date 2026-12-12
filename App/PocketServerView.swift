@@ -84,7 +84,9 @@ struct PocketServerView: View {
                     .font(.title3.monospaced().weight(.semibold)).textSelection(.enabled)
             }
             Button("New Code",systemImage:"arrow.clockwise") { server.newPairingCode() }
-        } header: { Text("Web Chat") } footer: {
+            Toggle("Workspace Controls",isOn:$server.workspaceAccess)
+        } header: { Text("Web Workspace") } footer: {
+            Text("Allow paired browsers to see and switch chats in this folder, start chats, view changed file names and change models. Resets when the server stops or you create a new code.")
             Text(server.browsers == 0
                  ? "Scan the QR code with your laptop’s or tablet’s camera, or open the address and enter the code. A new code signs out every browser."
                  : "^[\(server.browsers) browser](inflect: true) connected. A new code signs them out.")

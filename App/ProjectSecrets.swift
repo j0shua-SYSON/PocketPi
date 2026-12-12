@@ -4,13 +4,17 @@ import Foundation
 /// never in the workspace, chats or backups, and reach the guest only as environment variables when Pi or a
 /// shell starts. A project's own value wins over one set for every project.
 enum ProjectSecrets {
+    static let reviewKey = "reviewSecretsAfterRestore"
     private static func account(_ folder:UUID?,everyProject:Bool) -> String {
         everyProject ? "environment.all" : "environment." + (folder?.uuidString ?? "workspace")
     }
     static func load(_ folder:UUID?,everyProject:Bool) -> [String:String] {
-        guard let data = try? DeviceSecret.get(account(folder,everyProject:everyProject)),
-              let values = try? JSONDecoder().decode([String:String].self,from:data) else { return [:] }
-        return values
+        guard !UserDefaults.standard.bool(forKey:reviewKey) else { return [:] }
+        return (try? read(folder,everyProject:everyProject)) ?? [:]
+    }
+    static func read(_ folder:UUID?,everyProject:Bool) throws -> [String:String] {
+        guard let data = try DeviceSecret.get(account(folder,everyProject:everyProject)) else { return [:] }
+        return try JSONDecoder().decode([String:String].self,from:data)
     }
     static func save(_ values:[String:String],folder:UUID?,everyProject:Bool) throws {
         try DeviceSecret.set(values.isEmpty ? nil : JSONEncoder().encode(values),account:account(folder,everyProject:everyProject))
@@ -36,6 +40,9 @@ enum ProjectSecrets {
     static func environment(for folder:UUID?,extra:[String:String] = [:]) -> [CChar] {
         var merged = load(nil,everyProject:true)
         merged.merge(load(folder,everyProject:false)) { _,project in project }
+        // Explicit command settings take precedence. execve accepts duplicate
+        // keys but different runtimes disagree on which value wins.
+        for name in extra.keys { merged.removeValue(forKey:name) }
         var block:[CChar] = []
         var size = 0
         for (name,value) in merged.sorted(by:{ $0.key < $1.key }) where problem(name:name,value:value) == nil {

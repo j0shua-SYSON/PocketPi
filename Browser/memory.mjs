@@ -5,8 +5,13 @@ import registerMemory from "./pi-memory.mjs";
 export default function register(pi) {
   const state = process.env.PI_CODING_AGENT_DIR || "/state";
   function preferences() {
-    try { return JSON.parse(readFileSync(join(state,"memory-preferences.json"),"utf8")); }
-    catch { return {}; }
+    const paused = {memory:false,persona:false};
+    try {
+      const value = JSON.parse(readFileSync(join(state,"memory-preferences.json"),"utf8"));
+      return typeof value?.memory === "boolean" && typeof value?.persona === "boolean" ? value : paused;
+    } catch (error) {
+      return error.code === "ENOENT" ? {memory:true,persona:true} : paused;
+    }
   }
   // Pi owns the extension lifecycle. Gate upstream callbacks on the current
   // device preference so switching memory off also affects the active chat.

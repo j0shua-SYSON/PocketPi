@@ -2,11 +2,9 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// A native pan surface for controls and short drafts. The keyboard follows the
-/// finger, while the bar itself stays pinned when the scroll view rubber-bands.
+/// The browser address row contains a single-line text field.
 struct KeyboardDragSurface<Surface:View>: View {
     var enabled:Bool
-    var tracking:Binding<Bool> = .constant(false)
     @ViewBuilder var content:() -> Surface
     @State private var height:CGFloat?
 
@@ -24,18 +22,87 @@ struct KeyboardDragSurface<Surface:View>: View {
         .scrollDismissesKeyboard(enabled ? .interactively : .never)
         .scrollClipDisabled()
         .frame(height:height ?? 60)
-        .modifier(DragTracking(tracking:tracking))
+    }
+}
+
+/// An empty hit surface behind the composer handles only the spaces between
+/// controls. The editor has its own native pan and never sits inside this view.
+struct ComposerKeyboardBackdrop:UIViewRepresentable {
+    let input:ComposerFocus
+    let focused:Bool
+
+    final class Backdrop:UIScrollView,UIScrollViewDelegate {
+        weak var input:ComposerFocus?
+        private weak var owner:UIView?
+        private var previous:CGFloat = 0
+        private var applied:CGFloat?
+        var active = false {
+            didSet {
+                guard oldValue != active else { return }
+                isScrollEnabled = active
+                if active { setNeedsLayout() } else { releaseGuide() }
+            }
+        }
+
+        override init(frame:CGRect) {
+            super.init(frame:frame)
+            delegate = self
+            backgroundColor = .clear
+            contentInsetAdjustmentBehavior = .never
+            keyboardDismissMode = .interactive
+            showsVerticalScrollIndicator = false
+            alwaysBounceVertical = true
+            scrollsToTop = false
+            isScrollEnabled = false
+            delaysContentTouches = false
+            accessibilityElementsHidden = true
+            addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(focusField)))
+        }
+        required init?(coder:NSCoder) { return nil }
+
+        @objc private func focusField() { _ = input?.view?.becomeFirstResponder() }
+        func scrollViewWillBeginDragging(_ scrollView:UIScrollView) { input?.dragging = true }
+        func scrollViewDidEndDragging(_ scrollView:UIScrollView,willDecelerate decelerate:Bool) {
+            input?.dragging = false
+        }
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { releaseGuide() } else { setNeedsLayout() }
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard active, window != nil, bounds.height > 0 else { return }
+            let padding = ceil(bounds.height)
+            if let owner, owner.window === window, applied == padding { return }
+            var node:UIResponder? = next
+            while let current = node, !(current is UIViewController) { node = current.next }
+            guard let host = (node as? UIViewController)?.viewIfLoaded else { return }
+            let guide = host.keyboardLayoutGuide
+            if owner !== host {
+                releaseGuide()
+                owner = host
+                previous = guide.keyboardDismissPadding
+            }
+            applied = padding
+            if guide.keyboardDismissPadding != padding { guide.keyboardDismissPadding = padding }
+        }
+        func releaseGuide() {
+            if let guide = owner?.keyboardLayoutGuide, let applied, guide.keyboardDismissPadding == applied {
+                guide.keyboardDismissPadding = previous
+            }
+            owner = nil
+            applied = nil
+        }
     }
 
-    private struct DragTracking:ViewModifier {
-        @Binding var tracking:Bool
-        @ViewBuilder func body(content:Content) -> some View {
-            if #available(iOS 18,*) {
-                content.onScrollPhaseChange { _,phase in
-                    tracking = phase == .tracking || phase == .interacting || phase == .decelerating
-                }.onDisappear { tracking = false }
-            } else { content }
-        }
+    func makeUIView(context:Context) -> Backdrop { Backdrop(frame:.zero) }
+    func updateUIView(_ view:Backdrop,context:Context) {
+        view.input = input
+        view.active = focused
+    }
+    static func dismantleUIView(_ view:Backdrop,coordinator:()) {
+        view.releaseGuide()
+        view.delegate = nil
     }
 }
 
@@ -85,6 +152,36 @@ struct ChatDraftField:UIViewRepresentable {
 
     final class TextView:UITextView {
         let placeholder = UILabel()
+        private var cachedFit:(width:CGFloat,font:UIFont?,empty:Bool,height:CGFloat)?
+        func invalidateFit() {
+            cachedFit = nil
+            invalidateIntrinsicContentSize()
+        }
+        func fittedHeight(width:CGFloat) -> CGFloat {
+            let empty = !hasText
+            if let fit = cachedFit, fit.width == width, fit.font == font, fit.empty == empty { return fit.height }
+            let size = CGSize(width:width,height:.greatestFiniteMagnitude)
+            let line = ceil(font?.lineHeight ?? 22)
+            let padding = textContainerInset.top + textContainerInset.bottom
+            let height = empty ? ceil(max(line,placeholder.sizeThatFits(size).height) + padding)
+                               : max(line + padding,ceil(sizeThatFits(size).height))
+            cachedFit = (width,font,empty,height)
+            return height
+        }
+        var fits:Bool { contentSize.height <= bounds.height + 1 }
+        func updateScrolling() {
+            let short = fits
+            if showsVerticalScrollIndicator == short { showsVerticalScrollIndicator = !short }
+            // A touch beginning further down a long draft scrolls that draft
+            // until the finger lifts. Never switch recognizers mid-gesture.
+            if !isTracking && !isDragging && !isDecelerating {
+                let mode:UIScrollView.KeyboardDismissMode = short || contentOffset.y <= 1 ? .interactive : .none
+                if keyboardDismissMode != mode { keyboardDismissMode = mode }
+            }
+            if short && bounds.height > 0 && contentOffset.y != 0 {
+                contentOffset = .zero
+            }
+        }
         var receive: (([NSItemProvider]) -> Void)?
         var complete: (() -> Bool)?
         override func accessibilityPerformEscape() -> Bool { resignFirstResponder() }
@@ -109,6 +206,8 @@ struct ChatDraftField:UIViewRepresentable {
         var sendFromKeyboard:(() -> Bool)?
         override func layoutSubviews() {
             super.layoutSubviews()
+            updateScrolling()
+            guard !placeholder.isHidden else { return }
             let inset = textContainerInset
             let padding = textContainer.lineFragmentPadding
             let width = max(0,bounds.width-inset.left-inset.right-2*padding)
@@ -142,25 +241,23 @@ struct ChatDraftField:UIViewRepresentable {
                 }
             } else { requestedFocus = false; editor.focused = false }
         }
-        // Let an overflowing draft scroll normally until the reader reaches the top.
         func scrollViewWillBeginDragging(_ scrollView:UIScrollView) {
             editor.input.dragging = true
-            updateDismissal(scrollView)
         }
         func scrollViewDidScroll(_ scrollView:UIScrollView) {
-            if scrollView.isDragging { updateDismissal(scrollView) }
-        }
-        private func updateDismissal(_ scrollView:UIScrollView) {
-            let atTop = scrollView.contentOffset.y <= -scrollView.adjustedContentInset.top + 1
-            scrollView.keyboardDismissMode = atTop ? .interactive : .none
+            (scrollView as? TextView)?.updateScrolling()
         }
         func scrollViewDidEndDragging(_ scrollView:UIScrollView,willDecelerate decelerate:Bool) {
             editor.input.dragging = false
+            if !decelerate { (scrollView as? TextView)?.updateScrolling() }
+        }
+        func scrollViewDidEndDecelerating(_ scrollView:UIScrollView) {
+            (scrollView as? TextView)?.updateScrolling()
         }
         func textViewDidChange(_ view:UITextView) {
-            editor.text = view.text
+            (view as? TextView)?.invalidateFit()
             (view as? TextView)?.placeholder.isHidden = !view.text.isEmpty
-            view.invalidateIntrinsicContentSize()
+            editor.text = view.text
         }
         func textViewDidChangeSelection(_ view:UITextView) {
             let range = view.selectedRange
@@ -179,7 +276,11 @@ struct ChatDraftField:UIViewRepresentable {
         view.textContainerInset = UIEdgeInsets(top:4,left:0,bottom:4,right:0)
         view.textContainer.lineFragmentPadding = 0
         view.contentInsetAdjustmentBehavior = .never
-        view.alwaysBounceVertical = false
+        // Keep the pan installed even for a single line. Switching scrolling
+        // off during measurement cancels UIKit’s interactive keyboard gesture.
+        view.alwaysBounceVertical = true
+        view.showsVerticalScrollIndicator = false
+        view.scrollsToTop = false
         view.keyboardDismissMode = .interactive
         view.adjustsFontForContentSizeCategory = true
         view.smartQuotesType = .no
@@ -212,17 +313,19 @@ struct ChatDraftField:UIViewRepresentable {
         input.view = view
         let font = UIFont.preferredFont(forTextStyle:.body,compatibleWith:view.traitCollection)
         // Reassigning the font restyles the whole draft and interrupts marked (IME) text, so only do it when it changes.
-        if view.font != font { view.font = font }
+        if view.font != font { view.font = font; view.invalidateFit() }
         if view.placeholder.font != font { view.placeholder.font = font }
-        if view.placeholder.text != prompt { view.placeholder.text = prompt; view.setNeedsLayout() }
+        if view.placeholder.text != prompt { view.placeholder.text = prompt; view.invalidateFit(); view.setNeedsLayout() }
         view.accessibilityLabel = "Message"
         view.accessibilityHint = prompt
         view.placeholder.alpha = context.environment.colorSchemeContrast == .increased ? 0.9 : 0.72
         view.receive = receive
         view.complete = complete
-        view.isEditable = context.environment.isEnabled
+        if view.isEditable != context.environment.isEnabled { view.isEditable = context.environment.isEnabled }
         view.alpha = view.isEditable ? 1 : 0.65
-        if view.isEditable { view.accessibilityTraits.remove(.notEnabled) } else { view.accessibilityTraits.insert(.notEnabled) }
+        // UITextView derives its text-entry and focus traits from its current
+        // editing state. Assigning a copy here freezes that state for VoiceOver.
+        view.isUserInteractionEnabled = context.environment.isEnabled
         if receive != nil, view.pasteConfiguration == nil {
             view.pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.text.identifier, UTType.image.identifier, UTType.fileURL.identifier])
         }
@@ -234,11 +337,11 @@ struct ChatDraftField:UIViewRepresentable {
             view.undoManager?.removeAllActions()
             let end = (text as NSString).length
             view.selectedRange = NSRange(location:end,length:0)
-            view.invalidateIntrinsicContentSize()
-        } else if view.text != text && (text.isEmpty || view.markedTextRange == nil) {
+            view.invalidateFit()
+        } else if !(view.text ?? "").utf8.elementsEqual(text.utf8) && (text.isEmpty || view.markedTextRange == nil) {
             if text.isEmpty { view.unmarkText() }
             view.text = text
-            view.invalidateIntrinsicContentSize()
+            view.invalidateFit()
         }
         view.placeholder.isHidden = !view.text.isEmpty
         let coordinator = context.coordinator
@@ -253,20 +356,8 @@ struct ChatDraftField:UIViewRepresentable {
 
     func sizeThatFits(_ proposal:ProposedViewSize,uiView:TextView,context:Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
-        let row = ceil(uiView.font?.lineHeight ?? 22)
-        let wanted = ceil(uiView.sizeThatFits(CGSize(width:width,height:.greatestFiniteMagnitude)).height)
-        let placeholderHeight = text.isEmpty ? uiView.placeholder.sizeThatFits(CGSize(width:width,height:.greatestFiniteMagnitude)).height : 0
-        let minimum = ceil(max(row, placeholderHeight)) + 8
+        let minimum = ceil(uiView.font?.lineHeight ?? 22) + 8
         let limit = max(minimum,maximumHeight)
-        let overflow = wanted > limit + 1
-        if uiView.isScrollEnabled != overflow {
-            uiView.isScrollEnabled = overflow
-            // Keep the caret visible after crossing the height cap, and drop stale offsets below it.
-            DispatchQueue.main.async { [weak uiView] in
-                guard let uiView else { return }
-                if overflow { uiView.scrollRangeToVisible(uiView.selectedRange) } else { uiView.contentOffset = .zero }
-            }
-        }
-        return CGSize(width:width,height:min(limit,max(minimum,wanted)))
+        return CGSize(width:width,height:min(limit,uiView.fittedHeight(width:width)))
     }
 }

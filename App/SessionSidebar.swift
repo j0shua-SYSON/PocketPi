@@ -67,14 +67,23 @@ struct SessionSidebar: View {
     /// iPad sidebar selection. Rows carry tags, so taps and arrow keys both go through here.
     private var selection:Binding<String?> {
         Binding(get:{ destination == .chat ? book.openingSession?.id ?? book.sessionPath ?? "section.Chat" : "section." + destination.rawValue },set:{ value in
-            if let value, value.hasPrefix("section."),let tab = Destination(rawValue:String(value.dropFirst(8))) { destination = tab }
+            if let value, value.hasPrefix("section."),let tab = Destination(rawValue:String(value.dropFirst(8))) {
+                if destination != tab { taps += 1 }
+                destination = tab
+            }
             else if let row = book.sessions.first(where:{ $0.id == value }) { select(row) }
         })
     }
     private func select(_ row:SavedSession) {
         // On iPhone the drawer closing gives the feedback; the iPad sidebar has its own selection highlight.
         let cwd = book.folders.first { $0.id == book.currentFolder }?.point ?? "/workspace"
-        if row.id == book.sessionPath || book.canStartSession && row.cwd == cwd { open(row) } else { reading = row }
+        if row.id == book.sessionPath || book.canStartSession && row.cwd == cwd {
+            if !drawer && !isOpenChat(row) { taps += 1 }
+            open(row)
+        } else {
+            taps += 1
+            reading = row
+        }
     }
     private var matches: [SavedSession] {
         search.isEmpty ? book.sessions : book.sessions.filter { $0.name.localizedStandardContains(search) || contentMatches[$0.id] != nil }
@@ -205,8 +214,6 @@ struct SessionSidebar: View {
         .background(PocketBackground.color)
         .drawerBar(edge:.top) { drawerHeader }
         .drawerBar(edge:.bottom) { drawerButtons }
-        .haptic(.selection,trigger:taps)
-        .haptic(.impact(weight:.medium,intensity:0.8),trigger:book.pinnedSessions)
         .task(id:searchScope) { await searchContents() }
         // A closed drawer also puts away the chat it was showing in the reader, so the chat it closed for is in view.
         .onChange(of:drawerOpen) { if !drawerOpen { endSearch(); reading = nil } }
@@ -328,13 +335,36 @@ struct SessionSidebar: View {
         .accessibilityIdentifier("drawer-folder")
     }
 
-    private func drawerCircle(_ symbol:String,label:LocalizedStringKey,id:String,action:@escaping () -> Void) -> some View {
-        Button(action:action) {
-            Image(systemName:symbol).font(.body.weight(.medium)).foregroundStyle(Color.primary)
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width:44,height:44).pocketFloatingCircle()
+    private func drawerCircle(_ symbol:String,label:LocalizedStringKey,id:String,
+                              large:Bool = false,primary:Bool = false,action:@escaping () -> Void) -> some View {
+        Group {
+            if #available(iOS 26,*) {
+                let button = Button(action:action) {
+                    Image(systemName:symbol)
+                        .font(large ? .title3.weight(.medium) : .body.weight(.medium))
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .buttonBorderShape(.circle)
+                .controlSize(large ? .extraLarge : .large)
+                if primary {
+                    button.buttonStyle(.glassProminent).tint(Color.primary)
+                        .foregroundStyle(Color(uiColor:.systemBackground))
+                } else {
+                    button.buttonStyle(.glass).foregroundStyle(Color.primary)
+                }
+            } else {
+                let size:CGFloat = large ? 52 : 44
+                Button(action:action) {
+                    Image(systemName:symbol)
+                        .font(large ? .title3.weight(.medium) : .body.weight(.medium))
+                        .foregroundStyle(primary ? Color(uiColor:.systemBackground) : Color.primary)
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width:size,height:size)
+                        .background { if primary { Circle().fill(Color.primary) } else { Circle().fill(.regularMaterial) } }
+                        .contentShape(Circle())
+                }.buttonStyle(PocketPress())
+            }
         }
-        .buttonStyle(PocketPress())
         .accessibilityLabel(Text(label))
         .accessibilityIdentifier(id)
         .accessibilityShowsLargeContentViewer()
@@ -375,23 +405,11 @@ struct SessionSidebar: View {
     /// Settings and New Chat float over the end of the list, which fades out beneath them.
     private var drawerButtons:some View {
         HStack(alignment:.bottom) {
-            Button(action:settings) {
-                Image(systemName:"gearshape").font(.title3).foregroundStyle(Color.primary)
-                    .frame(width:52,height:52).pocketFloatingCircle()
-            }
-            .buttonStyle(PocketPress())
-            .accessibilityLabel("Settings").accessibilityIdentifier("settings-sidebar")
-            .accessibilityShowsLargeContentViewer()
+            drawerCircle("gearshape",label:"Settings",id:"settings-sidebar",large:true) { taps += 1; settings() }
             Spacer(minLength:PocketSpacing.small)
-            Button(action:newChat) {
-                Image(systemName:"square.and.pencil").font(.title3.weight(.semibold)).foregroundStyle(Color(uiColor:.systemBackground))
-                    .frame(width:52,height:52).background(Color.primary,in:Circle())
-                    .opacity(book.canOpenNewChat ? 1 : 0.4)
-            }
-            .buttonStyle(PocketPress())
-            .disabled(!book.canOpenNewChat)
-            .accessibilityLabel("New Chat").accessibilityIdentifier("new-chat-toolbar")
-            .accessibilityShowsLargeContentViewer()
+            drawerCircle("square.and.pencil",label:"New Chat",id:drawer ? "new-chat-toolbar" : "new-chat-sidebar",
+                         large:true,primary:true,action:newChat)
+                .disabled(!book.canOpenNewChat)
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(.horizontal,DrawerMetrics.buttonInset).padding(.top,PocketSpacing.small).padding(.bottom,PocketSpacing.tight)
@@ -417,7 +435,8 @@ struct SessionSidebar: View {
     // MARK: Shared
 
     @ViewBuilder private var sessionList:some View {
-        if drawer { drawerList } else { sidebarList }
+        if drawer { drawerList }
+        else { sidebarList.drawerBar(edge:.bottom) { drawerButtons } }
     }
 
     private func chooseFolder(_ id:UUID?) {
@@ -432,6 +451,8 @@ struct SessionSidebar: View {
     }
     private var chatListActions:some View {
         sessionList
+            .haptic(.impact(weight:.medium,intensity:1),trigger:taps)
+            .haptic(.impact(weight:.heavy,intensity:0.9),trigger:book.pinnedSessions)
         .onChange(of:book.sessions,initial:true) { _,_ in regroup() }
         .onChange(of:book.pinnedSessions) { _,_ in regroup() }
         .onChange(of:searching) { if !searching && book.browseAllFolders { book.browseAllFolders = false } }
@@ -441,17 +462,6 @@ struct SessionSidebar: View {
         } message: { item in Text("“\(item.name)” and its draft will be deleted from this device.") }
         .navigationTitle(Text(showsDestinations ? "PocketPi" : "Chats"))
         .toolbarTitleDisplayMode(showsDestinations ? .inline : .large)
-        .toolbar { listToolbar }
-    }
-
-    private var settingsButton:some View {
-        Button("Settings",systemImage:"gearshape",action:settings)
-            .accessibilityIdentifier("settings-sidebar")
-    }
-    @ToolbarContentBuilder private var listToolbar:some ToolbarContent {
-        // iPad: New Chat lives in the detail toolbar, which is visible whether or not the sidebar is.
-        // The iPhone drawer has its own floating buttons instead.
-        if showsDestinations { ToolbarItemGroup(placement:.bottomBar) { settingsButton; Spacer() } }
     }
 
     var body:some View {

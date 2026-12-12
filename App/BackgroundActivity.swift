@@ -62,6 +62,8 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
     private var reasons = Set<String>()
     private static let identifier = "com.j0shua.PocketPi.turn"
     private var continued: BGTask?
+    private var turnExpired = false
+    private var graceID: UUID?
     private var registered = false
     private var live: Activity<TurnActivity>?
     private var steps = 0
@@ -77,15 +79,22 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
         if #available(iOS 26,*) {
             registered = BGTaskScheduler.shared.register(forTaskWithIdentifier:Self.identifier,using:.main) { [weak self] raw in
                 MainActor.assumeIsolated {
-                    guard let self, self.reasons.contains("turn"), let task = raw as? BGContinuedProcessingTask else { raw.setTaskCompleted(success:false); return }
+                    guard let self, self.continued == nil, self.reasons.contains("turn"), let task = raw as? BGContinuedProcessingTask else { raw.setTaskCompleted(success:false); return }
                     self.continued = task
                     self.endGrace()
                     task.progress.totalUnitCount = Int64(max(2,self.steps+2))
-                    task.progress.completedUnitCount = Int64(self.steps)
+                    task.progress.completedUnitCount = Int64(self.completedTools)
                     task.updateTitle("PocketPi",subtitle:self.subtitle)
                     task.expirationHandler = { [weak self,weak task] in
-                        task?.setTaskCompleted(success:false)
-                        Task { @MainActor in self?.continued = nil; self?.interrupted(); self?.onExpire?() }
+                        Task { @MainActor in
+                            guard let self, let task, self.continued === task else { return }
+                            self.continued = nil
+                            task.expirationHandler = nil
+                            task.setTaskCompleted(success:false)
+                            self.turnExpired = true
+                            self.interrupted()
+                            self.onExpire?()
+                        }
                     }
                 }
             }
@@ -136,6 +145,7 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
         }
     }
     private func beginTurn() {
+        turnExpired = false
         steps = 0; completedTools = 0; failedTools = 0
         recent = []; activeTools = [:]; endedTools = []
         subtitle = "Starting Pi"; detail = nil; symbol = "sparkles"
@@ -150,10 +160,15 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
     }
     private func endTurn() {
         if #available(iOS 26,*) {
-            if let task = continued as? BGContinuedProcessingTask { task.progress.completedUnitCount = task.progress.totalUnitCount; task.setTaskCompleted(success:!expired) }
+            if let task = continued as? BGContinuedProcessingTask {
+                task.expirationHandler = nil
+                task.progress.completedUnitCount = task.progress.totalUnitCount
+                task.setTaskCompleted(success:!turnExpired)
+            }
             continued = nil; BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:Self.identifier)
         }
         if let live { self.live = nil; Task { await live.end(nil,dismissalPolicy:.immediate) } }
+        guard !turnExpired else { return }
         if let finish = describeFinish?() { notify(finish.body,title:finish.title,session:finish.session) }
         else { notify("Your chat is ready.") }
     }
@@ -238,8 +253,15 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
             } else { stopLocation() }
         } else { stopLocation() }
         if running && !foreground && continued == nil && !receivingUpdates && grace == .invalid && !graceSpent {
+            let id = UUID()
+            graceID = id
             grace = UIApplication.shared.beginBackgroundTask(withName:"Pi work") { [weak self] in
-                MainActor.assumeIsolated { self?.graceSpent = true; self?.endGrace(); self?.interrupted() }
+                MainActor.assumeIsolated {
+                    guard let self, self.graceID == id else { return }
+                    self.graceSpent = true
+                    self.endGrace()
+                    self.interrupted()
+                }
             }
         } else if !running || foreground || continued != nil { endGrace() }
     }
@@ -248,6 +270,7 @@ final class BackgroundActivity: NSObject, ObservableObject, CLLocationManagerDel
         if tracking { location.stopUpdatingLocation(); location.allowsBackgroundLocationUpdates = false; tracking = false }
     }
     private func endGrace() {
+        graceID = nil
         guard grace != .invalid else { return }
         UIApplication.shared.endBackgroundTask(grace)
         grace = .invalid

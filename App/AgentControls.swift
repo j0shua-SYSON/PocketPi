@@ -26,14 +26,13 @@ struct AgentControls:Codable,Equatable {
         webSearch = try values.decodeIfPresent(Bool.self,forKey:.webSearch) ?? false
         phone = try values.decodeIfPresent(String.self,forKey:.phone) ?? "allow"
         allowedCommands = try values.decodeIfPresent([String].self,forKey:.allowedCommands) ?? []
-        // A damaged site list mustn't reset every other permission to full access, so it's read on its own.
-        if let sites = try? values.decodeIfPresent([String:String].self,forKey:.browserSites) { browserSites = sites }
+        browserSites = try values.decodeIfPresent([String:String].self,forKey:.browserSites) ?? [:]
         let saved = try values.decodeIfPresent(Int.self,forKey:.version) ?? 1
         let files = try values.decodeIfPresent(String.self,forKey:.fileChanges)
         let browser = try values.decodeIfPresent(String.self,forKey:.browserChanges)
         if saved < 2 {
-            fileChanges = files ?? "ask"
-            browserChanges = browser ?? "ask"
+            fileChanges = files ?? "allow"
+            browserChanges = browser ?? "allow"
             commands = fileChanges
         } else {
             fileChanges = files ?? "allow"
@@ -51,6 +50,17 @@ struct AgentControls:Codable,Equatable {
         do { return try JSONDecoder().decode(Self.self,from:Data(contentsOf:file)) }
         catch CocoaError.fileReadNoSuchFile { return Self() }
     }
+    static var needsRepair:Bool { (try? read()) == nil }
+
+    static func repair() throws {
+        guard needsRepair else { return }
+        var fresh = Self()
+        fresh.apply(.readOnly)
+        let previous = file.deletingLastPathComponent().appendingPathComponent("permissions-" + UUID().uuidString + ".bak")
+        try FileManager.default.copyItem(at:file,to:previous)
+        try JSONEncoder().encode(fresh).write(to:file,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
+    }
+
     static func load() -> Self {
         do { return try read() }
         catch {

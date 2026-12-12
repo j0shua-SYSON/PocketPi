@@ -4,9 +4,23 @@ import SwiftUI
 struct PermissionSettings: View {
     @Binding var controls: AgentControls
     @State private var problem: String?
+    @State private var needsRepair = false
 
     var body: some View {
         Form {
+            if needsRepair {
+                Section {
+                    Button("Reset Permissions to Read Only") {
+                        do {
+                            try AgentControls.repair()
+                            controls = AgentControls.load()
+                            needsRepair = AgentControls.needsRepair
+                        } catch { problem = error.localizedDescription }
+                    }
+                } footer: {
+                    Text("Saved permissions couldn’t be read. Resetting keeps a copy and pauses changes until you choose a new access level.")
+                }
+            }
             Section {
                 ForEach([AgentControls.Level.full,.ask,.readOnly]) { level in
                     Button { save { $0.apply(level) } } label: {
@@ -44,7 +58,10 @@ struct PermissionSettings: View {
                     ForEach(controls.allowedCommands,id:\.self) { prefix in
                         Label { Text(verbatim:prefix).font(.callout.monospaced()) } icon: { Image(systemName:"terminal") }
                     }
-                    .onDelete { offsets in save { $0.allowedCommands.remove(atOffsets:offsets) } }
+                    .onDelete { offsets in
+                    let removed = Set(offsets.compactMap { controls.allowedCommands.indices.contains($0) ? controls.allowedCommands[$0] : nil })
+                    save { $0.allowedCommands.removeAll(where:removed.contains) }
+                }
                 } header: { Text("Commands Pi Can Always Run") } footer: {
                     Text("When commands are set to Ask First, Pi runs these without asking, including with extra arguments. Commands that chain or redirect with shell syntax still ask. Swipe to remove one.")
                 }
@@ -56,7 +73,7 @@ struct PermissionSettings: View {
             }
         }
         .navigationTitle("Permissions").navigationBarTitleDisplayMode(.inline)
-        .onAppear { controls = AgentControls.load() }
+        .onAppear { controls = AgentControls.load(); needsRepair = AgentControls.needsRepair }
         .alert("Couldn’t save permissions",isPresented:Binding(get:{ problem != nil },set:{ if !$0 { problem = nil } })) {
             Button("OK",role:.cancel) {}
         } message: { Text(verbatim:problem ?? "") }

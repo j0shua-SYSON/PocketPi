@@ -72,7 +72,14 @@ Store API keys and tokens for your own tools in **Secrets**, for one folder or e
 **Terminal** is a full Linux shell in your project, with Esc, Tab, Ctrl and arrow keys above the keyboard. **Browser** shows the page Pi is working with, and has pages of its own for your browsing. Servers you or Pi start appear in the chat; tap one to open it. **Canvas** displays interactive pages Pi builds, side by side with the chat on iPad, and can be exported as a PDF or image.
 
 ### Automation
-Open **Night Shift** to queue tasks for tonight, optionally repeating every night or week. Choose **Try in Parallel** from **+** to compare models on one task. In **Settings → Pocket Server**, open PocketPi to your network for browser chat, SSH and the MCP server; it's off until you turn it on, works only on Wi-Fi, and only while PocketPi is running.
+Open **Night Shift** to queue tasks for tonight, optionally repeating every night or week. Choose **Try in Parallel** from **+** to compare models on one task. Pocket Server also supports SSH and MCP while PocketPi is running.
+
+### Desktop workspace
+On a trusted Wi-Fi network, open **Settings → Pocket Server**, turn on **Open to My Network** and enter the address and pairing code in a browser. The connection uses plain HTTP. Keep PocketPi running.
+
+Follow replies, expand tool calls, search messages, steer Pi or queue a follow-up. The inspector shows recent activity and context usage. Turn on **Workspace Controls** on your device to switch chats in the current folder, start a new chat, insert changed file paths and select a model. Changes affect the chat on your device too.
+
+The web view shows up to 80 recent entries and 200 chats. Drafts stay in the tab until you reload or disconnect. **New Code** disconnects all browsers and resets Workspace Controls.
 
 ### Settings
 - **Permissions:** Full Access, Ask First or Read Only, or set commands, file changes, browser actions and iPhone data individually. Commands you trust can be allowed permanently from the approval card.
