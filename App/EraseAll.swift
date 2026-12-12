@@ -42,11 +42,12 @@ enum EraseAll {
         await store.removeData(ofTypes:types,modifiedSince:.distantPast)
     }
 
-    /// Every Keychain item this app can reach: passwords, keys and certificates.
-    static func removeKeychainItems() {
-        for kind in [kSecClassGenericPassword,kSecClassInternetPassword,kSecClassKey,kSecClassCertificate,kSecClassIdentity] {
-            SecItemDelete([kSecClass as String:kind] as CFDictionary)
-        }
+    @discardableResult
+    static func removeKeychainItems() -> Bool {
+        let query:[String:Any] = [kSecClass as String:kSecClassGenericPassword,
+                                  kSecAttrService as String:DeviceSecret.service]
+        let result = SecItemDelete(query as CFDictionary)
+        return result == errSecSuccess || result == errSecItemNotFound
     }
 
     /// Runs first at launch. Moving the folders aside is instant; deleting them (the Linux workstation can be
@@ -55,24 +56,30 @@ enum EraseAll {
         let manager = FileManager.default
         let temporary = manager.temporaryDirectory
         if pending {
-            removeKeychainItems()
+            guard removeKeychainItems() else { return }
             let trash = temporary.appendingPathComponent("Erased-" + UUID().uuidString,isDirectory:true)
             try? manager.createDirectory(at:trash,withIntermediateDirectories:true)
             var places = [FileManager.SearchPathDirectory.documentDirectory,.applicationSupportDirectory,.cachesDirectory]
                 .compactMap { manager.urls(for:$0,in:.userDomainMask).first }
-            if let group = manager.containerURL(forSecurityApplicationGroupIdentifier:ShareInbox.group) { places.append(group) }
+            if let group = manager.containerURL(forSecurityApplicationGroupIdentifier:ShareInbox.group) { places.append(group.appendingPathComponent("Inbox",isDirectory:true)) }
             // Website data and cookies live in Library/WebKit and Library/Cookies, outside the folders above.
             if let library = manager.urls(for:.libraryDirectory,in:.userDomainMask).first {
                 places.append(library.appendingPathComponent("WebKit",isDirectory:true))
                 places.append(library.appendingPathComponent("Cookies",isDirectory:true))
             }
-            for place in places {
-                for item in (try? manager.contentsOfDirectory(at:place,includingPropertiesForKeys:nil)) ?? [] {
-                    if (try? manager.moveItem(at:item,to:trash.appendingPathComponent(UUID().uuidString))) == nil {
-                        try? manager.removeItem(at:item)
-                    }
+            do {
+                var items = try manager.contentsOfDirectory(at:temporary,includingPropertiesForKeys:nil).filter {
+                    ["Chat Export","Canvas Export"].contains($0.lastPathComponent) || $0.lastPathComponent.hasPrefix("PocketPi-import-")
                 }
-            }
+                for place in places {
+                    do { items += try manager.contentsOfDirectory(at:place,includingPropertiesForKeys:nil) }
+                    catch CocoaError.fileReadNoSuchFile { continue }
+                }
+                for item in items {
+                    do { try manager.moveItem(at:item,to:trash.appendingPathComponent(UUID().uuidString)) }
+                    catch { try manager.removeItem(at:item) }
+                }
+            } catch { return } // Leave the durable marker until the next launch.
             if let domain = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName:domain) }
             UserDefaults(suiteName:ShareInbox.group)?.removePersistentDomain(forName:ShareInbox.group)
             UserDefaults.standard.synchronize()

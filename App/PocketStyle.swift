@@ -81,7 +81,7 @@ extension View {
             .padding(.horizontal,PocketSpacing.section).padding(.vertical,vertical)
             .background(.bar)
             .overlay(alignment:.bottom) { Divider() }
-            .transition(.move(edge:.top).combined(with:.opacity))
+            .transition(.opacity)
     }
     /// A small round control that floats over content, such as "Jump to latest".
     @ViewBuilder func pocketFloatingCircle() -> some View {
@@ -200,6 +200,7 @@ struct CopyButton:View {
     let text:String
     var iconOnly = false
     init(_ title:LocalizedStringKey,text:String,iconOnly:Bool = false) { self.title = title; self.text = text; self.iconOnly = iconOnly }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copies = 0
     @State private var showsCheck = false
     var body:some View {
@@ -207,15 +208,16 @@ struct CopyButton:View {
             UIPasteboard.general.string = text
             copies += 1
             PocketFeedback.announce(String(localized:"Copied"))
-            withAnimation(.snappy(duration:0.2)) { showsCheck = true }
+            withAnimation(reduceMotion ? nil : .snappy(duration:0.2)) { showsCheck = true }
         } label: {
             Label(title,systemImage:showsCheck ? "checkmark" : "doc.on.doc").contentTransition(.symbolEffect(.replace))
         }
         .haptic(.success,trigger:copies)
         .task(id:copies) {
-            guard copies > 0 else { return }
-            try? await Task.sleep(for:.seconds(1.5))
-            withAnimation(.snappy(duration:0.2)) { showsCheck = false }
+            guard copies > 0 && showsCheck else { return }
+            do { try await Task.sleep(for:.seconds(1.5)) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(reduceMotion ? nil : .snappy(duration:0.2)) { showsCheck = false }
         }
         if iconOnly { button.labelStyle(.iconOnly) } else { button }
     }

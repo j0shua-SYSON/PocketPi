@@ -25,7 +25,7 @@ struct WorkstationArchive {
     private static let currentRoot = "Linux-1.8.0-v1"
     private static let legacyRoot = "Linux-1.0.2-v3"
     private let sections = ["Documents", "Pi", "Drafts", "DraftMedia", "WebSearch.json"]
-    private let preferences = ["duringTurn", "keepScreenAwake", "terminalFontSize", "terminalOptionMeta", "workspaceFileSort", "sessionTitles", "draftLocations", "model", "recentModelIDs", "lastModelName", "pinnedSessions", "knownProviderModels", "latestProviderModels", "currentFolder", "browserHistory.agent", "browserHistory.personal", "notifyWhenFinished", "backgroundLocationMode", "restoreProviderIDs"]
+    private let preferences = ["duringTurn", "keepScreenAwake", "terminalFontSize", "terminalOptionMeta", "workspaceFileSort", "sessionTitles", "draftLocations", "model", "recentModelIDs", "lastModelName", "pinnedSessions", "knownProviderModels", "latestProviderModels", "currentFolder", "browserHistory.agent", "browserHistory.personal", "notifyWhenFinished", "backgroundLocationMode", "restoreProviderIDs", "snippets", "defaultThinkingLevel", "haptics", "usagePeriod", "budget.enabled", "budget.limit", "budget.stop"]
 
     var directory: URL { workspace.support.appendingPathComponent("Workstation Transfers", isDirectory: true) }
     var recovery: URL { directory.appendingPathComponent("Last Restore") }
@@ -237,6 +237,21 @@ struct WorkstationArchive {
         }
         let pi = content.appendingPathComponent("Pi")
         guard try !fm.contentsOfDirectory(atPath:pi.path).contains(where:excludedState) else { throw PocketError("This backup contains device-specific Pi credentials or requests.") }
+        let models = pi.appendingPathComponent("models.json")
+        if exists(models) {
+            try regular(models)
+            let json = try JSONSerialization.jsonObject(with:Data(contentsOf:models))
+            guard json is [String:Any] else { throw PocketError("Invalid model configuration.") }
+            let safe = try portableModels(json)
+            try JSONSerialization.data(withJSONObject:safe,options:.sortedKeys).write(to:models,options:.atomic)
+        }
+        let search = content.appendingPathComponent("WebSearch.json")
+        if exists(search) {
+            try regular(search)
+            var settings = try JSONDecoder().decode(SearchConfiguration.self,from:Data(contentsOf:search))
+            settings.key = ""
+            try JSONEncoder().encode(settings).write(to:search,options:.atomic)
+        }
         _ = try readPreferences(content)
         if let installed = manifest.linux {
             let tar = content.appendingPathComponent("linux.tar.gz"), root = content.appendingPathComponent(installed)
@@ -254,9 +269,16 @@ struct WorkstationArchive {
         try regular(file)
         guard let size = try file.resourceValues(forKeys:[.fileSizeKey]).fileSize, size <= 32*1024*1024,
               let prefs = try PropertyListSerialization.propertyList(from:Data(contentsOf:file),format:nil) as? [String:Any] else { throw PocketError("The backup preferences are invalid.") }
-        if let bytes = prefs["folderBookmarks"] as? Data {
+        guard let bytes = prefs["folderBookmarks"] as? Data else { throw PocketError("Missing saved folder list.") }
+        do {
             let folders = try JSONDecoder().decode([MountedFolder].self,from:bytes)
-            guard folders.allSatisfy({ $0.bookmark == nil && !($0.workspacePath?.hasPrefix("/") ?? false) && !($0.workspacePath?.split(separator:"/").contains("..") ?? false) }) else { throw PocketError("Invalid saved folder connection.") }
+            let ids = Set(folders.map(\.id))
+            if let active = prefs["currentFolder"] {
+                guard let key = active as? String, key == "workspace" || UUID(uuidString:key).map(ids.contains) == true else {
+                    throw PocketError("The selected folder isn’t in this backup.")
+                }
+            }
+            guard ids.count == folders.count, folders.allSatisfy({ $0.bookmark == nil && !($0.workspacePath?.hasPrefix("/") ?? false) && !($0.workspacePath?.split(separator:"/").contains("..") ?? false) }) else { throw PocketError("Invalid saved folder connection.") }
         }
         return prefs
     }
@@ -270,8 +292,25 @@ struct WorkstationArchive {
             try PropertyListSerialization.data(fromPropertyList:prefs,format:.binary,options:0).write(to:file,options:.atomic)
         }
     }
-    private func undo() throws {
+    func requestUndo() throws {
         let transaction = exists(pending) ? pending : recovery
+        guard exists(transaction) else { throw PocketError("There’s no restore to undo.") }
+        let token = Data(UUID().uuidString.utf8)
+        try token.write(to:transaction.appendingPathComponent(".undo-id"),options:.atomic)
+        try token.write(to:undoRequest,options:.atomic)
+    }
+
+    private func undo() throws {
+        if try Data(contentsOf:undoRequest).isEmpty {
+            guard exists(pending) || exists(recovery) else { try fm.removeItem(at:undoRequest); return }
+            try requestUndo()
+        }
+        let token = try Data(contentsOf:undoRequest)
+        let transaction = exists(pending) ? pending : recovery
+        guard (try? Data(contentsOf:transaction.appendingPathComponent(".undo-id"))) == token else {
+            try fm.removeItem(at:undoRequest)
+            return
+        }
         guard exists(transaction) else { try fm.removeItem(at:undoRequest); return }
         let old = transaction.appendingPathComponent("Previous")
         let prefs = old.appendingPathComponent(".original-preferences")
@@ -318,7 +357,7 @@ struct WorkstationArchive {
                 try Data().write(to:done,options:.atomic)
             }
             try resetCredentials()
-            for key in defaults.dictionaryRepresentation().keys where portablePreference(key) || key == "detachedFolderIDs" { defaults.removeObject(forKey:key) }
+            for key in defaults.dictionaryRepresentation().keys where portablePreference(key) || ["folderBookmarks","detachedFolderIDs"].contains(key) { defaults.removeObject(forKey:key) }
             for (key,value) in prefs where portablePreference(key) || key == "folderBookmarks" { defaults.set(value,forKey:key) }
             defaults.synchronize()
             if exists(recovery) { try fm.removeItem(at:recovery) }

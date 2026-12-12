@@ -39,14 +39,14 @@ final class PackageGalleryTests: XCTestCase {
         app.buttons["Add to Message"].firstMatch.tap()
         app.buttons["Skills and Commands"].firstMatch.tap()
         let commandSearch = app.searchFields["Search commands"].firstMatch
-        commandSearch.tap(); commandSearch.typeText("package-proof")
+        waitForTap(commandSearch); app.typeText("package-proof")
         XCTAssertTrue(app.buttons["pi-command-package-proof"].firstMatch.waitForExistence(timeout:90),app.debugDescription)
         app.buttons["pi-command-package-proof"].firstMatch.tap()
         let inserted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value BEGINSWITH '/package-proof'"),object:app.textViews["composer"].firstMatch)
         XCTAssertEqual(XCTWaiter.wait(for:[inserted],timeout:10),.completed,app.debugDescription)
 
         openGallery(app)
-        app.segmentedControls.buttons["Installed"].firstMatch.tap()
+        waitForTap(app.buttons["Installed"].firstMatch)
         let installed = app.buttons["installed-package-" + source].firstMatch
         XCTAssertTrue(installed.waitForExistence(timeout:8),app.debugDescription)
         installed.tap()

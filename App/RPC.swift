@@ -137,7 +137,7 @@ final class RPC {
                     let output = CommandOutput()
                     let drained = DispatchGroup()
                     drained.enter()
-                    PipeReader.drain(pipe.fileHandleForReading,on:self.commands) { chunk in
+                    let reader = PipeReader.drain(pipe.fileHandleForReading,on:self.commands) { chunk in
                         output.append(chunk)
                         if let progress { progress(String(decoding:chunk,as:UTF8.self).replacingOccurrences(of:marker,with:"")) }
                     } finished: { drained.leave() }
@@ -146,6 +146,7 @@ final class RPC {
                     let waiter = Thread {
                         let wait = pp_wait(pid)
                         deadline.cancel()
+                        PipeReader.finishAfterExit(reader)
                         drained.notify(queue:self.commands) {
                             var text = output.text
                             var status:Int32 = wait == 0 ? 0 : -1
@@ -178,7 +179,12 @@ final class RPC {
                 do {
                     guard self.booted else { throw PocketError(String(localized:"The workspace is still opening. Try again in a moment.")) }
                     var cwd = "/workspace"
-                    if let folder, let entry = self.folders.entries.first(where:{ $0.id == folder && !$0.needsAccess }) { cwd = entry.point }
+                    if let folder {
+                        guard let entry = self.folders.entries.first(where:{ $0.id == folder && !$0.needsAccess }) else {
+                            throw PocketError(String(localized:"Reconnect this working folder first."))
+                        }
+                        cwd = entry.point
+                    }
                     let environment = ProjectSecrets.environment(for:folder,extra:["LANG":"C.UTF-8"].merging(extra) { _,new in new })
                     let input = try FileHandle(forReadingFrom:URL(fileURLWithPath:"/dev/null"))
                     defer { try? input.close() }
@@ -195,9 +201,10 @@ final class RPC {
                     let output = CommandOutput()
                     let drained = DispatchGroup()
                     drained.enter()
-                    PipeReader.drain(pipe.fileHandleForReading,on:self.commands) { output.append($0) } finished: { drained.leave() }
+                    let reader = PipeReader.drain(pipe.fileHandleForReading,on:self.commands) { output.append($0) } finished: { drained.leave() }
                     let waiter = Thread {
                         let status = pp_wait(pid)
+                        PipeReader.finishAfterExit(reader)
                         drained.notify(queue:self.commands) { ended(status,String(output.text.suffix(4000))) }
                     }
                     waiter.name = "PocketPi.Service.Wait"
@@ -351,7 +358,7 @@ final class RPC {
             var tail = Data()
             let drained = DispatchGroup()
             drained.enter()
-            PipeReader.drain(output.fileHandleForReading,on:packages) { chunk in
+            let reader = PipeReader.drain(output.fileHandleForReading,on:packages) { chunk in
                 tail.append(chunk); tail = Data(tail.suffix(4096))
                 if let last = String(decoding:tail,as:UTF8.self).split(whereSeparator:\.isNewline).last {
                     let caption = String(last.prefix(180))
@@ -360,6 +367,7 @@ final class RPC {
             } finished: { drained.leave() }
             let waiter = Thread {
                 let status = pp_wait(pid)
+                PipeReader.finishAfterExit(reader)
                 drained.notify(queue:self.packages) {
                     if status == 0 {
                         complete(Result { })
@@ -430,37 +438,39 @@ final class RPC {
             try? stdout.fileHandleForWriting.close()
             try? stderr.fileHandleForWriting.close()
             input = stdin.fileHandleForWriting
-            let output = readOutput(stdout.fileHandleForReading, login:login?.id,folder:folders.active,generation:generation)
+            let output = DispatchGroup()
+            let stdoutReader = readOutput(stdout.fileHandleForReading,finished:output, login:login?.id,folder:folders.active,generation:generation)
             let diagnostics = stderr.fileHandleForReading
             let logQueue = DispatchQueue(label:"PocketPi.Runtime.Diagnostics",qos:.utility)
             var tail = Data()
-            PipeReader.drain(diagnostics,on:logQueue) { bytes in
+            output.enter()
+            let stderrReader = PipeReader.drain(diagnostics,on:logQueue) { bytes in
                 if login == nil { tail.append(bytes); tail = Data(tail.suffix(3000)) }
-            } finished: {
-                let diagnosticTail = String(decoding:tail,as:UTF8.self)
-                let waiter = Thread {
-                    let waitStatus = pp_wait(pid)
+            } finished: { output.leave() }
+            let waiter = Thread {
+                let waitStatus = pp_wait(pid)
+                PipeReader.finishAfterExit(stdoutReader,stderrReader)
+                output.notify(queue:self.control) {
+                    let diagnosticTail = String(decoding:tail,as:UTF8.self)
                     let reason = "Pi exited (wait status \(waitStatus)). " + diagnosticTail
-                    output.notify(queue:self.control) {
                     self.child = nil
-                    self.running = false
-                    self.input = nil
-                    self.activeLogin = nil
-                    if let login {
-                        // Only reaches the UI if no terminal record arrived before EOF.
-                        self.loginRecord(["attempt":login.id,"outcome":"failed"])
-                    }
-                    if self.restart || login != nil {
-                        self.restart = false
-                        self.startIfConfigured()
-                    } else {
-                        self.reportFailure(reason)
-                    }
-                    }
+                self.running = false
+                self.input = nil
+                self.activeLogin = nil
+                if let login {
+                    // Only reaches the UI if no terminal record arrived before EOF.
+                    self.loginRecord(["attempt":login.id,"outcome":"failed"])
                 }
-                waiter.name = "PocketPi.Runtime.Wait"
-                waiter.start()
+                if self.restart || login != nil {
+                    self.restart = false
+                    self.startIfConfigured()
+                } else {
+                    self.reportFailure(reason)
+                }
+                }
             }
+            waiter.name = "PocketPi.Runtime.Wait"
+            waiter.start()
             if let login {
                 do { try write(["type":"begin","attempt":login.id,"provider":login.provider]) }
                 catch { try? input?.close() }
@@ -491,13 +501,12 @@ final class RPC {
         if booted { configurable() }
     }
 
-    private func readOutput(_ pipe: FileHandle, login:String?,folder:UUID?,generation:Generation) -> DispatchGroup {
-        let finished = DispatchGroup()
+    private func readOutput(_ pipe: FileHandle,finished:DispatchGroup, login:String?,folder:UUID?,generation:Generation) -> DispatchSourceRead {
         finished.enter()
         let decoder = DispatchQueue(label:"PocketPi.Runtime.Events",qos:.userInitiated)
         var pending = Data()
         var searched = 0
-        PipeReader.drain(pipe,on:decoder) { chunk in
+        return PipeReader.drain(pipe,on:decoder) { chunk in
                 pending.append(chunk)
                 var cursor = pending.startIndex
                 var searchFrom = cursor + searched
@@ -513,7 +522,6 @@ final class RPC {
                 if cursor != pending.startIndex { pending.removeSubrange(..<cursor) }
                 searched = pending.count
         } finished: { finished.leave() }
-        return finished
     }
     func send(_ value: [String: Any]) {
         control.async {

@@ -112,7 +112,8 @@ enum FilesImport {
         if folder {
             var failure:Error?
             let walk = fm.enumerator(at:source,includingPropertiesForKeys:[.fileSizeKey,.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey],errorHandler:{ _,error in failure = error; return false })
-            while let url = walk?.nextObject() as? URL {
+            guard let walk else { throw CocoaError(.fileReadUnknown) }
+            while let url = walk.nextObject() as? URL {
                 let path = String(url.path.dropFirst(source.path.count+1))
                 try add(url,destination.appendingPathComponent(path))
             }
@@ -136,7 +137,8 @@ enum FilesImport {
 
     static func installFolder(_ document:PickedDocument,in workspace:URL) throws -> PickedDocument {
         let leaf = document.url.lastPathComponent
-        var suffix = 1
+        guard !leaf.isEmpty, leaf != ".", leaf != ".." else { throw CocoaError(.fileReadInvalidFileName) }
+        var suffix = leaf.lowercased() == "attachments" ? 2 : 1
         while true {
             let target = workspace.appendingPathComponent(suffix == 1 ? leaf : "\(leaf) \(suffix)",isDirectory:true)
             do { try FileManager.default.moveItem(at:document.url,to:target) }

@@ -28,22 +28,31 @@ enum ZipPacker {
         let manager = FileManager.default
         let skipped:Set<String> = ["node_modules",".git",".venv","venv","__pycache__",".build","DerivedData",".gradle",".next",".cache","Pods"]
         try manager.createDirectory(at:target,withIntermediateDirectories:true)
-        guard let items = manager.enumerator(at:source,includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey,.fileSizeKey],options:[]) else { return 0 }
+        var failure:Error?
+        guard let items = manager.enumerator(at:source,includingPropertiesForKeys:[.isDirectoryKey,.isSymbolicLinkKey,.fileSizeKey],
+            errorHandler:{ _,error in failure = error; return false }) else { throw CocoaError(.fileReadUnknown) }
         var total:Int64 = 0
         for case let item as URL in items {
-            let values = try? item.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.fileSizeKey])
-            if skipped.contains(item.lastPathComponent) && values?.isDirectory == true { items.skipDescendants(); continue }
-            guard values?.isSymbolicLink != true, let relative = Folders.workspacePath(item,root:source), !relative.isEmpty else { continue }
+            let values = try item.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey,.fileSizeKey])
+            let leaf = item.lastPathComponent.lowercased()
+            if [".ssh",".aws",".gnupg",".npmrc",".netrc",".env","credentials","auth.json","id_rsa","id_ed25519"].contains(leaf)
+                || leaf.hasPrefix(".env.") || ["pem","key","p12","pfx"].contains(item.pathExtension.lowercased()) {
+                if values.isDirectory == true { items.skipDescendants() }
+                continue
+            }
+            if skipped.contains(item.lastPathComponent) && values.isDirectory == true { items.skipDescendants(); continue }
+            guard values.isSymbolicLink != true, let relative = Folders.workspacePath(item,root:source), !relative.isEmpty else { continue }
             let destination = target.appendingPathComponent(relative)
-            if values?.isDirectory == true {
+            if values.isDirectory == true {
                 try manager.createDirectory(at:destination,withIntermediateDirectories:true)
             } else {
-                total += Int64(values?.fileSize ?? 0)
+                total += Int64(values.fileSize ?? 0)
                 guard total <= limit else { throw PocketError(String(localized:"The project is too large to include.")) }
                 try manager.createDirectory(at:destination.deletingLastPathComponent(),withIntermediateDirectories:true)
                 try manager.copyItem(at:item,to:destination)
             }
         }
+        if let failure { throw failure }
         return total
     }
 }
@@ -63,7 +72,7 @@ struct ContinueExport: Transferable {
     }
 
     private func write() async throws -> URL {
-        let title = self.title, session = self.session, project = self.project, folderName = self.folderName, cwd = self.cwd
+        let title = self.title, session = self.session, project = self.project, cwd = self.cwd
         return try await Task.detached(priority:.userInitiated) {
             let name = ChatExport.filename(title)
             let stage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
@@ -71,15 +80,12 @@ struct ContinueExport: Transferable {
             try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
             defer { try? FileManager.default.removeItem(at:stage) }
             try FileManager.default.copyItem(at:session,to:root.appendingPathComponent("chat.jsonl"))
-            var included = false
+            let included = project != nil
             if let project {
-                do {
-                    try ZipPacker.copyProject(project,to:root.appendingPathComponent(ChatExport.filename(folderName),isDirectory:true),limit:500_000_000)
-                    included = true
-                } catch { try? FileManager.default.removeItem(at:root.appendingPathComponent(ChatExport.filename(folderName))) }
+                try ZipPacker.copyProject(project,to:root.appendingPathComponent("Project",isDirectory:true),limit:500_000_000)
             }
             let folderLine = included
-                ? "2. Open a terminal in the `\(ChatExport.filename(folderName))` folder included here (or your own copy of the project)."
+                ? "2. Open a terminal in the `Project` folder included here (or your own copy of the project)."
                 : "2. Open a terminal in your copy of the project. This chat ran in `\(cwd)` on the phone."
             let readme = """
             # Continue “\(title)” with Pi
@@ -92,7 +98,7 @@ struct ContinueExport: Transferable {
 
             `pi --session chat.jsonl` reopens the same file instead; Pi will ask how to handle the folder it was recorded in.
 
-            Secrets and sign-ins aren’t included. Sign in to your provider in Pi on the computer.
+            Review chat and project files for sensitive information before sharing. Sign in to your provider in Pi on the computer.
             """
             try Data(readme.utf8).write(to:root.appendingPathComponent("README.md"))
             return try ZipPacker.zip(root,as:name)
@@ -120,7 +126,7 @@ struct PiSetupView: View {
                     Label("Export Pi Setup…",systemImage:"square.and.arrow.up")
                 }
             } footer: {
-                Text("Includes skills, prompt templates, extensions, settings, standing instructions and persona; never API keys, sign-ins or chats. On a computer, unzip it and copy what’s inside the Pi Setup folder into ~/.pi/agent.")
+                Text("Includes skills, prompt templates, extensions, settings, standing instructions and persona. Check those files for secrets before sharing. On a computer, unzip it and copy what’s inside the Pi Setup folder into ~/.pi/agent.")
             }
             Section {
                 Button("Import From a Folder…",systemImage:"square.and.arrow.down") { importing = true }
@@ -141,48 +147,93 @@ struct PiSetupView: View {
         }
     }
 
+    static func installSetup(from folder:URL,state:URL) throws -> Int {
+        let fm = FileManager.default
+        let stage = state.deletingLastPathComponent().appendingPathComponent("Setup-" + UUID().uuidString)
+        try fm.createDirectory(at:stage,withIntermediateDirectories:true)
+        var keepBackup = false
+        defer { if !keepBackup { try? fm.removeItem(at:stage) } }
+        var plan:[(URL,URL)] = []
+        func check(_ url:URL,folder:Bool? = nil) throws {
+            let info = try url.resourceValues(forKeys:[.isSymbolicLinkKey,.isDirectoryKey,.isRegularFileKey])
+            guard info.isSymbolicLink == false, info.isDirectory == true || info.isRegularFile == true,
+                  folder == nil || folder == info.isDirectory else { throw CocoaError(.fileReadInvalidFileName) }
+        }
+        func copy(_ source:URL,_ target:URL) throws {
+            try check(source)
+            if try source.resourceValues(forKeys:[.isDirectoryKey]).isDirectory == true {
+                try fm.createDirectory(at:target,withIntermediateDirectories:false)
+                for item in try fm.contentsOfDirectory(at:source,includingPropertiesForKeys:nil) {
+                    try copy(item,target.appendingPathComponent(item.lastPathComponent))
+                }
+            } else { try fm.copyItem(at:source,to:target) }
+        }
+        let available = try fm.contentsOfDirectory(atPath:folder.path)
+        for name in folders where available.contains(name) {
+            let src = folder.appendingPathComponent(name), dst = state.appendingPathComponent(name)
+            try check(src,folder:true)
+            if fm.fileExists(atPath:dst.path) { try check(dst,folder:true) }
+            for item in try fm.contentsOfDirectory(at:src,includingPropertiesForKeys:nil,options:.skipsHiddenFiles) {
+                let staged = stage.appendingPathComponent(UUID().uuidString)
+                try copy(item,staged)
+                plan.append((staged,dst.appendingPathComponent(item.lastPathComponent)))
+            }
+        }
+        for name in files where available.contains(name) {
+            let src = folder.appendingPathComponent(name), dst = state.appendingPathComponent(name)
+            try check(src,folder:false)
+            let staged = stage.appendingPathComponent(UUID().uuidString)
+            if name == "settings.json" {
+                guard var changes = try JSONSerialization.jsonObject(with:Data(contentsOf:src)) as? [String:Any] else {
+                    throw PocketError("Invalid Pi settings.")
+                }
+                for key in ["npmCommand","sessionDir"] { changes.removeValue(forKey:key) }
+                if changes.isEmpty { continue }
+                if fm.fileExists(atPath:dst.path) { try check(dst,folder:false); try fm.copyItem(at:dst,to:staged) }
+                try PiSettingsFile(url:staged).apply(changes)
+            } else {
+                try copy(src,staged)
+                let bytes = try Data(contentsOf:staged)
+                guard String(data:bytes,encoding:.utf8) != nil else { throw CocoaError(.fileReadCorruptFile) }
+                if name == "SOUL.md", bytes.count > personaLimit { throw PocketError("Keep SOUL.md under 16 KiB.") }
+            }
+            plan.append((staged,dst))
+        }
+        var rollback:[(URL,URL?)] = []
+        do {
+            for (source,target) in plan {
+                try fm.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true)
+                let old = fm.fileExists(atPath:target.path) ? stage.appendingPathComponent(UUID().uuidString) : nil
+                if let old { try fm.moveItem(at:target,to:old) }
+                rollback.append((target,old))
+                try fm.moveItem(at:source,to:target)
+            }
+        } catch {
+            for (target,old) in rollback.reversed() {
+                do {
+                    if fm.fileExists(atPath:target.path) { try fm.removeItem(at:target) }
+                    if let old { try fm.moveItem(at:old,to:target) }
+                } catch { keepBackup = true }
+            }
+            if keepBackup { throw PocketError("Recovery files were kept in \(stage.lastPathComponent).") }
+            throw error
+        }
+        return plan.count
+    }
+
     private func importSetup(from folder:URL) {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         do {
-            let manager = FileManager.default
-            // The persona has the same limit as in Settings → Memory; check it before changing anything.
-            let soul = folder.appendingPathComponent("SOUL.md")
-            if manager.fileExists(atPath:soul.path) {
-                let attributes:[FileAttributeKey:Any] = try manager.attributesOfItem(atPath:soul.path)
-                let size:Int = (attributes[.size] as? NSNumber)?.intValue ?? 0
-                if size > Self.personaLimit {
-                    throw PocketError(String(localized:"SOUL.md in that folder is over 16 KiB. Keep the persona under 16 KiB, then import again."))
-                }
+            guard book.canChangeConfiguration else { throw PocketError("Wait for Pi to finish before importing.") }
+            var error:NSError?
+            var result:Result<Int,Error>?
+            NSFileCoordinator().coordinate(readingItemAt:folder,options:[],error:&error) { source in
+                result = Result { try Self.installSetup(from:source,state:state) }
             }
-            var count = 0
-            for name in Self.folders {
-                let source = folder.appendingPathComponent(name,isDirectory:true)
-                guard manager.fileExists(atPath:source.path) else { continue }
-                let target = state.appendingPathComponent(name,isDirectory:true)
-                try manager.createDirectory(at:target,withIntermediateDirectories:true)
-                for item in try manager.contentsOfDirectory(at:source,includingPropertiesForKeys:nil,options:.skipsHiddenFiles) {
-                    let destination = target.appendingPathComponent(item.lastPathComponent)
-                    if manager.fileExists(atPath:destination.path) { try manager.removeItem(at:destination) }
-                    try manager.copyItem(at:item,to:destination)
-                    count += 1
-                }
-            }
-            for name in ["AGENTS.md","SOUL.md"] {
-                let source = folder.appendingPathComponent(name)
-                guard manager.fileExists(atPath:source.path) else { continue }
-                let destination = state.appendingPathComponent(name)
-                if manager.fileExists(atPath:destination.path) { try manager.removeItem(at:destination) }
-                try manager.copyItem(at:source,to:destination)
-                count += 1
-            }
-            // Settings merge key by key, so device-specific values such as npmCommand survive.
-            let settings = folder.appendingPathComponent("settings.json")
-            if let data = try? Data(contentsOf:settings), let incoming = try JSONSerialization.jsonObject(with:data) as? [String:Any] {
-                var values = PiSettingsFile.Values()
-                for (key,value) in incoming where !["npmCommand","sessionDir"].contains(key) { values[key] = value }
-                if !values.isEmpty { try book.settings.apply(values); count += 1 }
-            }
+            if let error { throw error }
+            guard let result else { throw CocoaError(.fileReadUnknown) }
+            let count = try result.get()
             guard count > 0 else {
                 message = String(localized:"That folder doesn’t contain skills, prompt templates, extensions, settings, standing instructions (AGENTS.md) or a persona (SOUL.md)."); failed = true
                 return

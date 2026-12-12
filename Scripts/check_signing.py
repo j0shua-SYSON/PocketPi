@@ -49,7 +49,9 @@ def check_identity(bundle, profile, signed, required_groups=()):
         if signed.get("application-identifier") != expected:
             raise ValueError("The signed App ID does not match the profile prefix and bundle ID.")
         team = signed.get("com.apple.developer.team-identifier")
-        if team is not None and (team != allowed.get("com.apple.developer.team-identifier") or
+        if not team and (allowed.get("com.apple.developer.team-identifier") or profile.get("TeamIdentifier")):
+            raise ValueError("Missing signed Team ID.")
+        if team is not None and (team != allowed.get("com.apple.developer.team-identifier", team) or
                                  ("TeamIdentifier" in profile and team not in profile["TeamIdentifier"])):
             raise ValueError("The signed Team ID differs from the team authorized by the profile.")
         if signed.get("get-task-allow") and not allowed.get("get-task-allow"):
@@ -127,7 +129,11 @@ def inspect_bundle(archive, members, folder, info_path, ldid, expected_bundle=No
         signed = read_tool_plist([*command, executable], "Could not read signed entitlements from the executable.")
     distribution = check_identity(bundle, profile, signed, required_groups)
     print(distribution)
-    return bundle, signed is not None
+    team = profile["Entitlements"].get("com.apple.developer.team-identifier")
+    teams = profile.get("TeamIdentifier", [])
+    if team and teams and team not in teams:
+        raise ValueError("Profile team identifiers disagree.")
+    return bundle, signed is not None, team or (teams[0] if len(teams) == 1 else None)
 
 
 def inspect(ipa, ldid=None):
@@ -141,7 +147,7 @@ def inspect(ipa, ldid=None):
             raise ValueError("Expected one main app in the IPA.")
         main = infos[0]
         group = ("group.com.j0shua.PocketPi",)
-        bundle, signed = inspect_bundle(archive, members, folder, main, ldid, required_groups=group)
+        bundle, signed, team = inspect_bundle(archive, members, folder, main, ldid, required_groups=group)
         plugins = main.rsplit("/", 1)[0] + "/PlugIns/"
         paths = [name for name in members if name.startswith(plugins) and re.fullmatch(r"[^/]+\.appex/Info\.plist",name[len(plugins):])]
         seen = set()
@@ -152,7 +158,9 @@ def inspect(ipa, ldid=None):
             if not suffix or suffix in seen:
                 raise ValueError("Unexpected or duplicate extension in the IPA.")
             seen.add(suffix)
-            _, checked = inspect_bundle(archive,members,folder,path,ldid,bundle + suffix,group if suffix == ".Share" else ())
+            _, checked, extension_team = inspect_bundle(archive,members,folder,path,ldid,bundle + suffix,group if suffix == ".Share" else ())
+            if extension_team != team:
+                raise ValueError("The extension and main app have different Team IDs.")
             signed = signed and checked
         if seen != {".Share", ".Status"}:
             raise ValueError("The IPA must include the Share and Live Activity extensions.")

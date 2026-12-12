@@ -98,10 +98,11 @@ struct CodeEditor: View {
         // No extension, or one iOS doesn't know (Makefile, Dockerfile, .gitignore, LICENSE): look at the start of it.
         guard let handle = try? FileHandle(forReadingFrom:url) else { return false }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount:4096) else { return false }
+        let data:Data
+        do { data = try handle.read(upToCount:4096) ?? Data() } catch { return false }
         if data.isEmpty { return true }
         if data.contains(0) { return false }
-        return String(data:data,encoding:.utf8) != nil || String(data:data.dropLast(3),encoding:.utf8) != nil
+        return String(data:data,encoding:.utf8) != nil || (data.count == 4096 && (1...3).contains { String(data:data.dropLast($0),encoding:.utf8) != nil })
     }
     let url: URL
     /// The path Pi sees (for example /workspace/app/main.py), used when asking Pi about a selection.
@@ -114,12 +115,12 @@ struct CodeEditor: View {
     @State private var loaded = false
     @State private var problem: String?
     @State private var readOnly = false
-    @State private var diskDate: Date?
+    @State private var loadID = UUID()
     @State private var conflict = false
     @State private var confirmDiscard = false
     @State private var selection = NSRange(location:0,length:0)
     @State private var handle = CodeEditorHandle()
-    private var dirty: Bool { loaded && text != saved }
+    private var dirty: Bool { loaded && !text.utf8.elementsEqual(saved.utf8) }
 
     var body: some View {
         Group {
@@ -157,17 +158,17 @@ struct CodeEditor: View {
             }
         }
         .task { await load() }
-        .onChange(of:scenePhase) { _,phase in if phase == .active && !dirty { Task { await reloadIfChanged() } } }
+        .onChange(of:scenePhase) { _,phase in if phase == .active && !dirty { Task { await load(ifClean:true) } } }
         .interactiveDismissDisabled(dirty)
         .confirmationDialog("Discard your changes to this file?",isPresented:$confirmDiscard,titleVisibility:.visible) {
             Button("Discard Changes",role:.destructive) { text = saved; dismiss() }
         }
-        .alert("This file changed since you opened it",isPresented:$conflict) {
+        .alert("This file changed or was removed",isPresented:$conflict) {
             Button("Keep My Version",role:.destructive) { save(force:true) }
             Button("Use the File’s Version") { Task { await load() } }
             Button("Cancel",role:.cancel) {}
-        } message: { Text("Pi or another app saved it. Choose which version to keep.") }
-        .alert("Couldn’t Save",isPresented:Binding(get:{ loaded && problem != nil },set:{ if !$0 { problem = nil } })) {
+        } message: { Text("Keep your version to replace or recreate the file, or reload the version on disk.") }
+        .alert("File Unavailable",isPresented:Binding(get:{ loaded && problem != nil },set:{ if !$0 { problem = nil } })) {
             Button("OK",role:.cancel) {}
         } message: { Text(verbatim:problem ?? "") }
     }
@@ -206,41 +207,56 @@ struct CodeEditor: View {
         return "In `\(piPath)`, \(lines):\n\(fence)\(url.pathExtension)\n\(snippet)\n\(fence)\n"
     }
 
-    private func load() async {
+    private func load(ifClean:Bool = false) async {
+        guard !ifClean || !dirty else { return }
+        let request = UUID()
+        loadID = request
+        let original = text
         let file = url
-        let result = await Task.detached(priority:.userInitiated) { () -> Result<(String,Date?,Bool),Error> in
+        let result = await Task.detached(priority:.userInitiated) { () -> Result<(String,Bool),Error> in
             Result {
-                let values = try file.resourceValues(forKeys:[.fileSizeKey,.contentModificationDateKey,.isWritableKey])
+                let values = try file.resourceValues(forKeys:[.fileSizeKey,.isWritableKey])
                 guard (values.fileSize ?? 0) <= 2_000_000 else { throw PocketError(String(localized:"This file is larger than 2 MB. Open it in another app.")) }
                 let data = try Data(contentsOf:file)
                 guard let string = String(data:data,encoding:.utf8) else { throw PocketError(String(localized:"This isn’t a UTF-8 text file.")) }
-                return (string,values.contentModificationDate,values.isWritable ?? true)
+                return (string,values.isWritable ?? true)
             }
         }.value
+        guard !Task.isCancelled, loadID == request else { return }
         switch result {
-        case .success(let (string,date,writable)):
-            text = string; saved = string; diskDate = date; readOnly = !writable; problem = nil; loaded = true
+        case .success(let (string,writable)):
+            guard text.utf8.elementsEqual(original.utf8) else {
+                if !string.utf8.elementsEqual(saved.utf8) { conflict = true }
+                return
+            }
+            text = string; saved = string; readOnly = !writable; problem = nil; loaded = true
         case .failure(let error):
             problem = error.localizedDescription
         }
     }
 
-    private func reloadIfChanged() async {
-        let date = (try? url.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate
-        if let date, date != diskDate { await load() }
-    }
-
     private func save(force: Bool) {
-        let current = (try? url.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate
-        if !force, let current, let diskDate, current > diskDate { conflict = true; return }
+        loadID = UUID()
+        let baseline = Data(saved.utf8)
+        let contents = Data(text.utf8)
+        var changed = false
         var coordination: NSError?
         var failure: Error?
         NSFileCoordinator().coordinate(writingItemAt:url,options:.forReplacing,error:&coordination) { target in
-            do { try Data(text.utf8).write(to:target,options:.atomic) } catch { failure = error }
+            // Compare inside the coordinated write. A replacement may have an
+            // identical or older timestamp, and a deleted file needs consent too.
+            if !force {
+                guard let size = try? target.resourceValues(forKeys:[.fileSizeKey]).fileSize,
+                      size == baseline.count, (try? Data(contentsOf:target)) == baseline else {
+                    changed = true
+                    return
+                }
+            }
+            do { try contents.write(to:target,options:.atomic) } catch { failure = error }
         }
+        if changed || (!force && !FileManager.default.fileExists(atPath:url.path)) { conflict = true; return }
         if let error = failure ?? coordination.map({ $0 as Error }) { problem = error.localizedDescription; return }
         saved = text
-        diskDate = (try? url.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate
         if Haptics.enabled { UINotificationFeedbackGenerator().notificationOccurred(.success) }
     }
 }
@@ -292,7 +308,7 @@ private struct CodeTextView: UIViewRepresentable {
         view.isEditable = editable
         handle.textView = view
         // Only replace the text when it changed from outside (load, revert), so the caret and undo stay put while typing.
-        if view.text != text {
+        if !(view.text ?? "").utf8.elementsEqual(text.utf8) {
             view.text = text
             SyntaxPalette.apply(language,to:view.textStorage,font:Self.font)
         }

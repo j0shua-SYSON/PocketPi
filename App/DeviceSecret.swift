@@ -6,9 +6,10 @@ extension Notification.Name {
 }
 
 enum DeviceSecret {
+    static let service = (Bundle.main.bundleIdentifier ?? "com.j0shua.PocketPi") + ".secrets"
     private static func query(_ account:String) -> [String:Any] {
         [kSecClass as String:kSecClassGenericPassword,
-         kSecAttrService as String:(Bundle.main.bundleIdentifier ?? "com.j0shua.PocketPi") + ".secrets",
+         kSecAttrService as String:service,
          kSecAttrAccount as String:account]
     }
     static func get(_ account:String) throws -> Data? {

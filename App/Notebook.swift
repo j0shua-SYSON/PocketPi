@@ -37,6 +37,8 @@ struct PendingPrompt:Identifiable {
     let photos: [Data]
     var position = 0
     var text: String { draft.wireText }
+    var accepted = false
+    var queuedText: String?
     var queue: String? = nil
     var error:String?
     var detail:String?
@@ -114,8 +116,8 @@ final class Notebook {
             if pinnedSessions.contains(id) { togglePin(id) }
             let locations = composerIDs.filter { $0.key.path == id }
             for (key,draftID) in locations {
-                drafts.discard(draftID)
                 composerIDs.removeValue(forKey:key)
+                if !composerIDs.values.contains(draftID) { drafts.discard(draftID) }
             }
             sessionNames.removeValue(forKey:id)
             UserDefaults.standard.set(sessionNames,forKey:"sessionTitles")
@@ -129,13 +131,21 @@ final class Notebook {
         let folder:UUID?
         let path:String?
     }
+    private static var draftLocationsKey:String {
+        #if DEBUG && targetEnvironment(simulator)
+        if let value = ProcessInfo.processInfo.environment["POCKETPI_TEST_DRAFT_STORE"], let id = UUID(uuidString:value) {
+            return "draftLocations.ui." + id.uuidString
+        }
+        #endif
+        return "draftLocations"
+    }
     @ObservationIgnored private var composerIDs:[DraftLocation:UUID] {
         didSet {
-            if let data = try? JSONEncoder().encode(composerIDs) { UserDefaults.standard.set(data,forKey:"draftLocations") }
+            if let data = try? JSONEncoder().encode(composerIDs) { UserDefaults.standard.set(data,forKey:Self.draftLocationsKey) }
         }
     }
     init() {
-        let saved = UserDefaults.standard.data(forKey:"draftLocations").flatMap { try? JSONDecoder().decode([DraftLocation:UUID].self,from:$0) } ?? [:]
+        let saved = UserDefaults.standard.data(forKey:Self.draftLocationsKey).flatMap { try? JSONDecoder().decode([DraftLocation:UUID].self,from:$0) } ?? [:]
         let folder = UserDefaults.standard.string(forKey:"currentFolder").flatMap(UUID.init(uuidString:))
         let key = DraftLocation(folder:folder,path:nil)
         let id = saved[key] ?? UUID()
@@ -176,6 +186,8 @@ final class Notebook {
     var ready = false
     private(set) var workStart = 0
     private(set) var stopping = false
+    private(set) var submissionID:String?
+    private(set) var interrupted = false
     private var agentRunning = false
     var busy = false { didSet {
         // A crash reports itself; announcing "finished" first would be wrong.
@@ -198,13 +210,32 @@ final class Notebook {
     var turnStatus: String?
     private var forkDraft: String?
     private var forkOriginal: [Data] = []
-    private var pendingForkPhotos = false
+    private var branchRequest:String?
+    private func resetBranch() {
+        branchRequest = nil
+        forkDraft = nil
+        forkOriginal = []
+        regenerateBranch = false
+    }
+    func duplicateSession() {
+        guard canStartSession else { return }
+        startBranch(nil)
+    }
+    private func startBranch(_ entry:String?) {
+        let id = UUID().uuidString
+        branchRequest = id
+        creatingSession = true
+        history.invalidate()
+        var request = ["id":id,"type":entry == nil ? "clone" : "fork"]
+        request["entryId"] = entry
+        rpc.send(request)
+    }
     private var regenerateBranch = false
     func branch(from line:Line,regenerate:Bool = false) {
         guard canStartSession, let entry = line.entryID else { return }
         regenerateBranch = regenerate
         forkDraft = line.wireText ?? line.text; forkOriginal = line.photos
-        send("fork",["entryId":entry])
+        startBranch(entry)
     }
     private func completeFork() {
         guard let text = forkDraft, let path = sessionPath else { return }
@@ -219,7 +250,7 @@ final class Notebook {
                 try data.write(to:photo.photoURL,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication]); saved.attachments.append(photo)
             } catch { problem = "Couldn’t restore a photo to this branch." }
         }
-        drafts[id] = saved; forkDraft = nil; forkOriginal = []; pendingForkPhotos = false
+        drafts[id] = saved
         if regenerateBranch && submit(saved,photos:photos,mode:nil) { drafts[id] = SavedDraft(); noticeText = "Retrying in a new branch." }
         else { noticeText = path.isEmpty ? nil : "Branch ready to edit." }
         regenerateBranch = false
@@ -445,7 +476,7 @@ final class Notebook {
                 }
                 let emptyDraft = self.composerIDs[DraftLocation(folder:id,path:nil)]
                 self.resumingEmptyDraft = emptyDraft != nil
-                self.composerID = emptyDraft ?? (self.sessionPath == nil ? self.composerID : UUID())
+                self.composerID = emptyDraft ?? UUID()
                 self.sessionPath = nil
                 self.sessionStats = [:]
                 self.lines = []
@@ -554,7 +585,7 @@ final class Notebook {
         commandsLoaded = false
         commands = []
         history = ConversationHistory()
-        catalogLoaded = false; modelCatalogError = nil; modelCatalogDetail = nil; modelRequest = nil; reportedModel = nil
+        catalogLoaded = false; modelCatalogError = nil; modelCatalogDetail = nil; modelRequest = nil; requestedModel = nil; effortRequest = nil; reportedModel = nil
         model = nil; models = cachedModels(); effortLevels = []; unavailableModel = nil; rejectedModels = []
     }
     func retryModelCatalog() {
@@ -872,6 +903,7 @@ final class Notebook {
     func stop() {
         guard busy, !stopping else { return }
         stopping = true
+        interrupted = true
         cancelDialogs()
         // Drain the queues before abort can settle the current turn and start another.
         send("clear_queue")
@@ -882,7 +914,7 @@ final class Notebook {
     func submit(_ text: String) -> Bool { submit(SavedDraft(text: text), photos: [], mode: nil) }
     @discardableResult
     func submit(_ draft: SavedDraft, photos: [Data], mode override: String?) -> Bool {
-        guard history.error == nil, !changingSession, ready, !stopping, let model,
+        guard history.error == nil, !history.awaitingStartup, !changingSession, !selectingModel, ready, !stopping, let model,
               photos.isEmpty || model.acceptsImages else { return false }
         if SpendingGuard.shared.blocksNewTasks {
             noticeText = SpendingGuard.shared.message + " " + String(localized:"Raise it in Settings → Usage to keep going.")
@@ -897,6 +929,8 @@ final class Notebook {
             args["images"] = photos.map { ["type": "image", "mimeType": "image/jpeg", "data": $0.base64EncodedString()] }
         }
         let prompt = PendingPrompt(draft: draft, photos: photos, position:lines.count, queue: busy ? mode : nil)
+        submissionID = prompt.id
+        interrupted = false
         pending.append(prompt)
         if let path = sessionPath, !sessions.contains(where:{ $0.id == path }) {
             let name = Self.title(for:draft)
@@ -961,13 +995,20 @@ final class Notebook {
         rpc.send(["type":"new_session","id":id])
     }
     private func endSessionCreation() {
+        resetBranch()
         createRequest = nil
         createdStateRequest = nil
         createdHistoryRequest = nil
         creatingSession = false
     }
+    // Before the first message Pi may assign a temporary path, while the folder's
+    // empty slot keeps the unsent draft alive. A populated chat owns its draft alone.
+    private func claimSessionDraft() {
+        let blank = DraftLocation(folder:currentFolder,path:nil)
+        if composerIDs[blank] == composerID { composerIDs.removeValue(forKey:blank) }
+    }
     private func selectComposer(for path:String?,continuing:Bool = true) {
-        if sessionPath != nil && lines.isEmpty && pending.isEmpty && drafts[composerID] != SavedDraft() {
+        if sessionPath != nil && sessionPath != path && lines.isEmpty && pending.isEmpty && drafts[composerID] != SavedDraft() {
             composerIDs[DraftLocation(folder:currentFolder,path:nil)] = composerID
         }
         guard sessionPath != path else { return }
@@ -984,6 +1025,22 @@ final class Notebook {
         let data = item["data"] as? [String:Any] ?? [:]
         switch type {
         case "response":
+            if let command = item["command"] as? String, command == "fork" || command == "clone" {
+                guard let id = item["id"] as? String, id == branchRequest, createdStateRequest == nil, createdHistoryRequest == nil else { return }
+                guard item["success"] as? Bool == true, data["cancelled"] as? Bool != true else {
+                    endSessionCreation()
+                    if item["success"] as? Bool != true { reportRPC(command,detail:item["error"] as? String) }
+                    send("get_entries")
+                    return
+                }
+                useSessionModel = true
+                sessionStats = [:]
+                let stateID = UUID().uuidString
+                createdStateRequest = stateID
+                rpc.send(["type":"get_state","id":stateID])
+                refreshSessions()
+                return
+            }
             if item["command"] as? String == "new_session" {
                 guard let id = item["id"] as? String, id == createRequest else { return }
                 guard item["success"] as? Bool == true, data["cancelled"] as? Bool != true else {
@@ -995,6 +1052,7 @@ final class Notebook {
                 }
                 useSessionModel = false
                 createRequest = nil
+                claimSessionDraft()
                 sessionPath = nil
                 if let removed = deleteAfterSwitch { deleteAfterSwitch = nil; removeClosedSession(removed) }
                 composerID = composerIDs.removeValue(forKey:DraftLocation(folder:currentFolder,path:nil)) ?? UUID()
@@ -1010,6 +1068,13 @@ final class Notebook {
             }
             if item["command"] as? String == "get_state", creatingSession {
                 guard let id = item["id"] as? String, id == createdStateRequest else { return }
+                if item["success"] as? Bool != true {
+                    endSessionCreation()
+                    reportRPC("get_state",detail:item["error"] as? String)
+                    send("get_state")
+                    send("get_entries")
+                    return
+                }
                 createdStateRequest = nil
                 let historyID = UUID().uuidString
                 createdHistoryRequest = historyID
@@ -1018,7 +1083,7 @@ final class Notebook {
             }
             if item["command"] as? String == "get_entries", creatingSession {
                 guard let id = item["id"] as? String, id == createdHistoryRequest else { return }
-                endSessionCreation()
+                if branchRequest == nil { endSessionCreation() }
             }
             if item["command"] as? String == "switch_session" {
                 guard let target = openingSession, let id = item["id"] as? String, id == switchRequest else { return }
@@ -1047,8 +1112,18 @@ final class Notebook {
             if item["command"] as? String == "get_entries" {
                 let valid = item["success"] as? Bool == true && linesFromRPC != nil
                 let error = valid ? nil : (item["error"] as? String ?? "Pi did not return the chat history.")
+                let finishingBranch = branchRequest != nil && createdHistoryRequest != nil
+                defer { if finishingBranch { endSessionCreation() } }
                 guard history.receive(id:item["id"] as? String,error:error) else { return }
-                if valid, let linesFromRPC { lines = linesFromRPC; userEntryIDs = [:] }
+                if valid, let linesFromRPC {
+                    lines = linesFromRPC; userEntryIDs = [:]
+                    if !lines.isEmpty { claimSessionDraft() }
+                    if finishingBranch {
+                        creatingSession = false
+                        transcriptIdentity = UUID()
+                        completeFork()
+                    }
+                }
                 return
             }
             if item["success"] as? Bool == false {
@@ -1093,11 +1168,6 @@ final class Notebook {
                 return
             }
             switch item["command"] as? String {
-            case "fork","clone":
-                if data["cancelled"] as? Bool != true {
-                    pendingForkPhotos = forkDraft != nil; useSessionModel = true; sessionStats = [:]
-                    send("get_state"); send("get_entries"); refreshSessions()
-                } else { pendingForkPhotos = false; forkDraft = nil; forkOriginal = [] }
             case "get_state":
                 let previousPath = sessionPath
                 #if DEBUG && targetEnvironment(simulator)
@@ -1116,14 +1186,17 @@ final class Notebook {
                 if wasReady, let current = reportedModel?.id, current != previousModel { send("get_available_thinking_levels") }
                 matchModel()
                 agentRunning = data["isStreaming"] as? Bool ?? false
+                if !agentRunning, data["pendingMessageCount"] as? Int == 0 {
+                    pending.removeAll { $0.accepted && $0.error == nil }
+                }
                 busy = agentRunning || pending.contains { $0.error == nil }
                 if !busy { stopping = false }
                 if openingSession == nil {
                     let empty = (data["messageCount"] as? Int) == 0
                     selectComposer(for:data["sessionFile"] as? String,continuing:!resumingEmptyDraft || empty)
-                    if empty { composerIDs[DraftLocation(folder:currentFolder,path:nil)] = composerID }
+                    if empty && lines.isEmpty { composerIDs[DraftLocation(folder:currentFolder,path:nil)] = composerID }
+                    else if !lines.isEmpty || (data["messageCount"] as? Int ?? 0) > 0 { claimSessionDraft() }
                     resumingEmptyDraft = false
-                    if pendingForkPhotos { completeFork() }
                 }
                 // The context ring belongs to the open chat: clear it when the chat changes, then ask for the new one's.
                 if previousPath != sessionPath { sessionStats = [:] }
@@ -1170,7 +1243,7 @@ final class Notebook {
             case "clear_queue":
                 var removed = (data["steering"] as? [String] ?? []) + (data["followUp"] as? [String] ?? [])
                 let drained = pending.filter { prompt in
-                    guard prompt.error == nil, let i = removed.firstIndex(of: prompt.text) else { return false }
+                    guard prompt.error == nil, let i = removed.firstIndex(of: prompt.queuedText ?? prompt.text) else { return false }
                     removed.remove(at: i)
                     return true
                 }
@@ -1181,6 +1254,11 @@ final class Notebook {
                 recovered.attachments = drained.flatMap { $0.draft.attachments } + recovered.attachments
                 drafts[composerID] = recovered
             case "prompt":
+                if let disposition = data["disposition"] as? String, disposition == "started" || disposition == "queued",
+                   let index = pending.firstIndex(where:{ $0.id == item["id"] as? String }) {
+                    pending[index].accepted = true
+                    if disposition == "started" { pending[index].queue = nil }
+                }
                 if data["disposition"] as? String == "handled" {
                     if let command = pending.first(where:{ $0.id == item["id"] as? String }) {
                         lines.append(Line(id:lines.count,kind:.notice,text:command.text,heading:"Command"))
@@ -1192,15 +1270,25 @@ final class Notebook {
         case "agent_settled":
             cancelDialogs()
             refreshSessions(); refreshChanges()
-            agentRunning = false; stopping = false; busy = false; stream.reset(); liveThinking = ""; turnStatus = nil
+            pending.removeAll { $0.accepted && $0.error == nil && $0.queue == nil }
+            agentRunning = false; stopping = false; busy = pending.contains { $0.error == nil }; stream.reset(); liveThinking = ""; turnStatus = nil
             applyClosedSettings()
             if ready { send("get_state"); send("get_session_stats") }
         case "queue_update":
             var steering = item["steering"] as? [String] ?? [], follow = item["followUp"] as? [String] ?? []
+            // Pi may expand templates, skills or image hints before queuing.
+            // First reserve exact matches, then associate transformed entries by queue order.
+            var unmatched:[Int] = []
             for i in pending.indices where pending[i].error == nil {
-                if let n = steering.firstIndex(of:pending[i].text) { steering.remove(at:n); pending[i].queue = "steer" }
-                else if let n = follow.firstIndex(of:pending[i].text) { follow.remove(at:n); pending[i].queue = "followUp" }
-                else { pending[i].queue = nil }
+                let text = pending[i].queuedText ?? pending[i].text
+                if let n = steering.firstIndex(of:text) { steering.remove(at:n); pending[i].queue = "steer" }
+                else if let n = follow.firstIndex(of:text) { follow.remove(at:n); pending[i].queue = "followUp" }
+                else { unmatched.append(i) }
+            }
+            for i in unmatched {
+                if pending[i].queue == "steer", !steering.isEmpty { pending[i].queuedText = steering.removeFirst() }
+                else if pending[i].queue == "followUp", !follow.isEmpty { pending[i].queuedText = follow.removeFirst() }
+                else if pending[i].accepted { pending[i].queue = nil }
             }
         case "tool_execution_start","tool_execution_update","tool_execution_end":
             if type != "tool_execution_update", let id = item["toolCallId"] as? String {
@@ -1253,9 +1341,13 @@ final class Notebook {
                 let user = m["role"] as? String == "user"
                 let caption = user ? Line.userText(m) : ""
                 var deliveryID:String?
-                if user, let index = pending.firstIndex(where:{ $0.error == nil && $0.text == caption && $0.photos.count == (m["content"] as? [[String:Any]] ?? []).filter { $0["type"] as? String == "image" }.count }) {
-                    deliveryID = pending.remove(at:index).id
+                if user {
+                    let count = (m["content"] as? [[String:Any]] ?? []).filter { $0["type"] as? String == "image" }.count
+                    let exact = pending.firstIndex { $0.error == nil && ($0.text == caption || $0.queuedText == caption) && $0.photos.count == count }
+                    let started = pending.firstIndex { $0.accepted && $0.error == nil && $0.queue == nil }
+                    if let index = exact ?? started { deliveryID = pending.remove(at:index).id }
                 }
+                if user { claimSessionDraft() }
                 Line.add(m,to:&lines)
                 if let deliveryID,let i = lines.indices.last { lines[i].deliveryID = deliveryID }
                 if user, var ids = userEntryIDs[caption], !ids.isEmpty, let i = lines.indices.last { lines[i].entryID = ids.removeFirst(); userEntryIDs[caption] = ids }

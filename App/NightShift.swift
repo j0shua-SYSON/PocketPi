@@ -35,6 +35,9 @@ struct NightTask: Codable, Identifiable, Equatable {
     static let shared = NightShift()
     static let taskID = "com.j0shua.PocketPi.nightshift"
     private(set) var tasks: [NightTask] = []
+    private var runner:Task<Void,Never>?
+    private var ownedSubmission:String?
+    private var ownedComposer:UUID?
     private(set) var current: UUID?
     private(set) var status: String?
     var enabled: Bool { didSet { UserDefaults.standard.set(enabled,forKey:"nightShiftEnabled"); schedule() } }
@@ -96,6 +99,9 @@ struct NightTask: Codable, Identifiable, Equatable {
     }
     func requeue(_ id:UUID) {
         guard let index = tasks.firstIndex(where:{ $0.id == id }) else { return }
+        guard id != current else { return }
+        tasks[index].session = nil; tasks[index].branch = nil; tasks[index].baseBranch = nil
+        tasks[index].summary = ""; tasks[index].filesChanged = 0
         tasks[index].state = .queued; tasks[index].problem = nil; tasks[index].started = nil; tasks[index].finished = nil
         // Trying a repeating task again is a one-off; its next copy is already queued.
         tasks[index].repeats = nil; tasks[index].notBefore = nil
@@ -134,7 +140,8 @@ struct NightTask: Codable, Identifiable, Equatable {
     }
 
     private func tick() {
-        guard current == nil, let book, !due.isEmpty else {
+        guard current == nil, runner == nil else { return }
+        guard let book, !due.isEmpty else {
             if due.isEmpty { runNow = false; finishBackground(success:true) }
             return
         }
@@ -144,7 +151,11 @@ struct NightTask: Codable, Identifiable, Equatable {
         let time = runNow || (enabled && charging && inWindow) || (backgroundTask != nil && inWindow)
         guard time, book.workspaceReady, book.ready, book.canStartSession, book.dialog == nil else { return }
         guard let next = due.first else { return }
-        Task { await run(next.id) }
+        runner = Task {
+            await run(next.id)
+            runner = nil
+            if !Task.isCancelled { tick() }
+        }
     }
 
     // MARK: Running a task
@@ -179,24 +190,20 @@ struct NightTask: Codable, Identifiable, Equatable {
             return error.localizedDescription
         }
     }
-    /// After a task fails before Pi changed anything, leaves its empty night branch for the base branch again.
-    private func switchBack(to base:String,in folder:UUID?) async {
-        _ = await git("git switch " + Shell.quote(base),in:folder)
-    }
-
     private func wait(timeout:TimeInterval,until condition:@escaping () -> Bool) async -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             if condition() { return true }
-            try? await Task.sleep(for:.seconds(2))
+            do { try await Task.sleep(for:.seconds(2)) } catch { return false }
         }
         return condition()
     }
 
     private func run(_ id:UUID) async {
-        guard let book, current == nil, let task = tasks.first(where:{ $0.id == id }) else { return }
+        guard !Task.isCancelled, let book, current == nil, book.canStartSession, book.dialog == nil,
+              let task = due.first(where:{ $0.id == id }) else { return }
         current = id
-        defer { current = nil; status = nil; tick() }
+        defer { current = nil; status = nil; ownedSubmission = nil; ownedComposer = nil }
         defer { scheduleRepeat(id) }
         update(id) { $0.state = .running; $0.started = Date(); $0.problem = nil }
         func fail(_ message:String) { update(id) { $0.state = .failed; $0.finished = Date(); $0.problem = message } }
@@ -215,49 +222,65 @@ struct NightTask: Codable, Identifiable, Equatable {
         let stamp = Date().formatted(.iso8601.year().month().day())
         let branch = "night/" + stamp + "-" + (slug.isEmpty ? "task" : slug) + "-" + String(id.uuidString.prefix(4)).lowercased()
         var base: String?
-        let probe:String = "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 3; h=$(git rev-parse --abbrev-ref HEAD) || exit 3; if [ -n \"$(git status --porcelain)\" ]; then echo \"dirty $h\"; else echo \"clean $h\"; fi"
-        if let check = try? await book.rpc.run(probe,in:task.folder,environment:Self.gitEnvironment,timeout:30), check.succeeded {
-            // The answer is the last line; Git warnings on stderr can come before it.
-            let lines:[String] = check.output.split(whereSeparator:\.isNewline).map(String.init)
-            let last:String = (lines.last ?? "").trimmingCharacters(in:.whitespaces)
-            let words:[String] = last.split(separator:" ",maxSplits:1).map(String.init)
-            let head = words.count == 2 ? words[1] : ""
-            // An earlier task's work that couldn't be committed is still on its branch: don't pile this task on top.
-            if words.first == "dirty", head.hasPrefix("night/") {
-                fail(String(localized:"\(task.folderName) still has uncommitted Night Shift work on \(head). Commit or discard it in Source Control, then try again."))
+        let origin = book.composerID
+        func available() -> Bool {
+            !Task.isCancelled && book.currentFolder == task.folder && book.canStartSession && book.dialog == nil
+        }
+        let changed = String(localized:"The active folder or chat changed, or the task was interrupted. Review any work before retrying.")
+        guard available() else { fail(changed); return }
+        let probe = "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 3; h=$(git branch --show-current) || exit 2; changes=$(git status --porcelain) || exit 2; test -z \"$changes\" && test -n \"$h\" || exit 2; echo \"$h\""
+        guard let check = try? await book.rpc.run(probe,in:task.folder,environment:Self.gitEnvironment,timeout:30),
+              available(), origin == book.composerID else { fail(changed); return }
+        if check.status != 3 {
+            guard check.succeeded, let head = check.output.split(whereSeparator:\.isNewline).last.map(String.init) else {
+                fail(String(localized:"Commit pending changes and select a branch before starting Night Shift."))
                 return
             }
-            if words.first == "clean", !head.isEmpty, head != "HEAD",
-               (try? await book.rpc.run("git switch -c " + Shell.quote(branch),in:task.folder,environment:Self.gitEnvironment,timeout:30))?.succeeded == true {
-                base = head
-                update(id) { $0.branch = branch; $0.baseBranch = head }
+            let create = "test \"$(git branch --show-current)\" = " + Shell.quote(head)
+                + " && changes=$(git status --porcelain) && test -z \"$changes\" && git switch -c " + Shell.quote(branch)
+            if let error = await git(create,in:task.folder) {
+                fail(String(localized:"Couldn’t create a separate branch for this task.") + "\n" + error)
+                return
             }
+            base = head
+            update(id) { $0.branch = branch; $0.baseBranch = head }
         }
+        guard available(), book.composerID == origin else { fail(changed); return }
 
         // A new chat, the prompt, and Pi works until it settles.
         status = String(localized:"Starting a new chat…")
-        if !book.currentChatIsEmpty { book.newSession() }
-        guard await wait(timeout:120,until:{ book.currentChatIsEmpty && book.canStartSession }) else {
+        let needsChat = !book.currentChatIsEmpty
+        if needsChat { book.newSession() }
+        guard await wait(timeout:120,until:{ !book.changingSession && !book.selectingModel }),
+              available(), book.currentChatIsEmpty, !needsChat || origin != book.composerID else {
             fail(String(localized:"A new chat couldn’t be started."))
-            if let base { await switchBack(to:base,in:task.folder) }
             return
         }
         status = String(localized:"Pi is working on “\(task.title)”")
         let prompt = task.prompt + "\n\n(This is a Night Shift task: the person is away, so work it through without asking questions, run the tests if there are any, and finish with a short summary of what you changed and anything they should check.)"
         guard book.submit(prompt) else {
             fail(String(localized:"Pi couldn’t take the task."))
-            if let base { await switchBack(to:base,in:task.folder) }
             return
         }
-        _ = await wait(timeout:60,until:{ book.busy })
-        let settled = await wait(timeout:5400,until:{ !book.busy || book.dialog != nil })
-        if book.dialog != nil {
+        let composer = book.composerID
+        let submission = book.submissionID
+        ownedComposer = composer
+        ownedSubmission = submission
+        func ownsTurn() -> Bool {
+            book.composerID == composer && book.currentFolder == task.folder && book.submissionID == submission
+        }
+        let settled = await wait(timeout:5400,until:{ !ownsTurn() || !book.busy || book.dialog != nil })
+        guard ownsTurn(), !Task.isCancelled else { fail(changed); return }
+        if book.dialog != nil || !settled {
             book.stop()
-            fail(String(localized:"Pi stopped to ask for approval. Night Shift needs Full Access in Settings > Permissions."))
-        } else if !settled {
-            book.stop()
-            _ = await wait(timeout:60,until:{ !book.busy })
-            fail(String(localized:"The task ran for more than 90 minutes, so Night Shift stopped it."))
+            fail(settled ? String(localized:"Pi stopped to ask for approval. Review permissions before retrying.")
+                         : String(localized:"The task ran for more than 90 minutes, so Night Shift stopped it."))
+            return
+        }
+        guard available(), !book.interrupted, book.runtimeFailure == nil, book.pending.isEmpty,
+              book.lines.last(where:{ $0.kind == .assistant || $0.kind == .failure })?.kind == .assistant else {
+            fail(String(localized:"Pi didn’t finish successfully. Any work is left in place for review."))
+            return
         }
         let session = book.sessionPath
         let reply = book.lines.last { $0.kind == .assistant }?.text ?? ""
@@ -268,12 +291,15 @@ struct NightTask: Codable, Identifiable, Equatable {
         if let base {
             status = String(localized:"Committing the work to \(branch)…")
             let message:String = Shell.quote("Night Shift: " + String(task.title.prefix(60)))
-            let commit:String = "git add -A && (git diff --cached --quiet || git commit -q -m " + message + ")"
+            let verify = "test \"$(git branch --show-current)\" = " + Shell.quote(branch) + " && "
+            let commit:String = verify + "git add -A && (git diff --cached --quiet || git commit -q -m " + message + ")"
             let committed:String? = await git(commit,in:task.folder)
             if let committed {
                 let problem:String = String(localized:"Pi’s work couldn’t be committed, so it’s left uncommitted on \(branch). Review it in Source Control.")
                 addProblem(id,committed.isEmpty ? problem : problem + "\n" + committed)
-            } else if let switched = await git("git switch " + Shell.quote(base),in:task.folder) {
+            } else if !ownsTurn() || !available() {
+                fail(changed)
+            } else if let switched = await git(verify + "changes=$(git status --porcelain) && test -z \"$changes\" && git switch " + Shell.quote(base),in:task.folder) {
                 let problem:String = String(localized:"Pi’s work was committed to \(branch), but PocketPi couldn’t switch back to \(base).")
                 addProblem(id,switched.isEmpty ? problem : problem + "\n" + switched)
             }
@@ -282,7 +308,7 @@ struct NightTask: Codable, Identifiable, Equatable {
             item.session = session
             item.filesChanged = changes
             item.summary = String(reply.prefix(1200))
-            if item.state == .running { item.state = .done; item.finished = Date() }
+            if item.state == .running { item.state = item.problem == nil ? .done : .failed; item.finished = Date() }
         }
         if due.isEmpty { await announce() }
     }
@@ -321,8 +347,12 @@ struct NightTask: Codable, Identifiable, Equatable {
                 self.backgroundTask = task
                 task.expirationHandler = { [weak self] in
                     Task { @MainActor in
-                        self?.book?.stop()
-                        self?.finishBackground(success:false)
+                    guard let self, self.backgroundTask === task else { return }
+                    self.runner?.cancel()
+                    self.runNow = false
+                    if let book = self.book, let owned = self.ownedSubmission, book.submissionID == owned,
+                       book.composerID == self.ownedComposer { book.stop() }
+                    self.finishBackground(success:false)
                     }
                 }
                 self.tick()
@@ -332,6 +362,7 @@ struct NightTask: Codable, Identifiable, Equatable {
     }
     private func finishBackground(success:Bool) {
         guard let task = backgroundTask else { return }
+        task.expirationHandler = nil
         backgroundTask = nil
         task.expirationHandler = nil
         task.setTaskCompleted(success:success)

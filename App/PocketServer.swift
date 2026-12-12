@@ -24,6 +24,8 @@ import Darwin
 
     @ObservationIgnored private weak var book: Notebook?
     @ObservationIgnored private var listener: NWListener?
+    @ObservationIgnored private var connections:[ObjectIdentifier:NWConnection] = [:]
+    @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var subscribers: [ObjectIdentifier:NWConnection] = [:]
     @ObservationIgnored private var sessions = Set<String>()
     @ObservationIgnored private var failures = 0
@@ -80,11 +82,16 @@ import Darwin
             parameters.allowLocalEndpointReuse = true
             let listener = try NWListener(using:parameters,on:NWEndpoint.Port(rawValue:Self.webPort)!)
             listener.service = NWListener.Service(name:"PocketPi on " + UIDevice.current.name,type:"_http._tcp")
+            let epoch = generation
             listener.newConnectionHandler = { [weak self] connection in
-                MainActor.assumeIsolated { self?.accept(connection) }
+                MainActor.assumeIsolated {
+                    guard let self, self.enabled, self.generation == epoch else { connection.cancel(); return }
+                    self.accept(connection)
+                }
             }
             listener.stateUpdateHandler = { [weak self] state in
                 MainActor.assumeIsolated {
+                    guard self?.generation == epoch else { return }
                     switch state {
                     case .ready: self?.running = true
                     case .failed(let error):
@@ -120,18 +127,38 @@ import Darwin
         addressWatch?.cancel(); addressWatch = nil
         // SSH (and its Bonjour advert) belongs to the server: it stops with it.
         if service != nil || ssh == .starting { stopSSH() }
+        generation = UUID()
         listener?.cancel(); listener = nil
+        for connection in connections.values { connection.cancel() }
+        connections.removeAll()
         for connection in subscribers.values { connection.cancel() }
         subscribers.removeAll(); sessions.removeAll()
         running = false; browsers = 0
     }
 
     private func accept(_ connection:NWConnection) {
+        guard connections.count < 64 else { connection.cancel(); return }
+        let id = ObjectIdentifier(connection)
+        connections[id] = connection
+        connection.stateUpdateHandler = { [weak self] state in
+            MainActor.assumeIsolated {
+                switch state {
+                case .cancelled, .failed:
+                    self?.connections.removeValue(forKey:id)
+                    self?.subscribers.removeValue(forKey:id)
+                    self?.browsers = self?.subscribers.count ?? 0
+                default: break
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now() + 90) { [weak self, weak connection] in
+            if self?.subscribers[id] == nil { connection?.cancel() }
+        }
         connection.start(queue:.main)
         receive(on:connection,buffer:Data())
     }
 
-    private struct Request {
+    struct Request {
         let method: String
         let path: String
         let query: [String:String]
@@ -146,11 +173,17 @@ import Darwin
     private func receive(on connection:NWConnection,buffer:Data) {
         connection.receive(minimumIncompleteLength:1,maximumLength:65536) { [weak self] data,_,complete,error in
             MainActor.assumeIsolated {
-                guard let self else { connection.cancel(); return }
+                guard let self, self.enabled, self.connections[ObjectIdentifier(connection)] != nil else { connection.cancel(); return }
                 var buffer = buffer
                 if let data { buffer.append(data) }
                 guard buffer.count < 1_048_576 else { connection.cancel(); return }
-                if let request = Self.parse(buffer) {
+                let request:Request?
+                do { request = try Self.parse(buffer) }
+                catch {
+                    self.respond(connection,status:"400 Bad Request",type:"text/plain",body:Data())
+                    return
+                }
+                if let request {
                     self.handle(request,on:connection)
                 } else if complete || error != nil {
                     connection.cancel()
@@ -162,19 +195,25 @@ import Darwin
     }
 
     /// A whole HTTP/1.1 request, or nil while more bytes are needed.
-    private static func parse(_ data:Data) -> Request? {
+    static func parse(_ data:Data) throws -> Request? {
+        let invalid = PocketError("Invalid request.")
         guard let end = data.range(of:Data("\r\n\r\n".utf8)) else { return nil }
         let head = String(decoding:data[data.startIndex..<end.lowerBound],as:UTF8.self)
         var lines = head.components(separatedBy:"\r\n")
         guard !lines.isEmpty else { return nil }
         let parts = lines.removeFirst().split(separator:" ")
-        guard parts.count >= 2 else { return nil }
+        guard parts.count == 3 else { throw invalid }
         var headers:[String:String] = [:]
         for line in lines {
-            guard let colon = line.firstIndex(of:":") else { continue }
-            headers[line[..<colon].lowercased()] = line[line.index(after:colon)...].trimmingCharacters(in:.whitespaces)
+            guard let colon = line.firstIndex(of:":") else { throw invalid }
+            let key = line[..<colon].lowercased()
+            guard !key.isEmpty, !key.contains(where:{ $0.isWhitespace }), key != "transfer-encoding",
+                  headers[key] == nil else { throw invalid }
+            headers[key] = line[line.index(after:colon)...].trimmingCharacters(in:.whitespaces)
         }
-        let length = Int(headers["content-length"] ?? "0") ?? 0
+        let raw = headers["content-length"] ?? "0"
+        guard raw.utf8.allSatisfy({ (48...57).contains($0) }), let length = Int(raw),
+              length < 1_048_576 - end.upperBound else { throw invalid }
         let body = data[end.upperBound...]
         guard body.count >= length else { return nil }
         let target = URLComponents(string:String(parts[1]))
@@ -258,9 +297,9 @@ import Darwin
             return
         }
         // Browsers send an Origin; only this iPhone's own address and localhost are accepted (no DNS rebinding).
-        if let origin = request.headers["origin"], let host = URL(string:origin)?.host {
+        if let origin = request.headers["origin"] {
             let allowed: Set<String> = [address ?? "","localhost","127.0.0.1"]
-            guard allowed.contains(host) else { respond(connection,status:"403 Forbidden",type:"text/plain",body:Data("Origin not allowed".utf8)); return }
+            guard let host = URL(string:origin)?.host, allowed.contains(host) else { respond(connection,status:"403 Forbidden",type:"text/plain",body:Data("Origin not allowed".utf8)); return }
         }
         switch request.method {
         case "POST": break
@@ -273,13 +312,15 @@ import Darwin
             return
         }
         let messages:[[String:Any]] = (parsed as? [[String:Any]]) ?? [(parsed as? [String:Any]) ?? [:]]
-        let batch = parsed is [Any]
+        let batch = parsed is [Any], epoch = generation
         Task { [weak self] in
             var replies:[[String:Any]] = []
             for message in messages {
-                if let reply = await mcp.handle(message,book:self?.book,client:nil) { replies.append(reply) }
+                guard let self, self.generation == epoch, self.enabled, mcp.enabled, Self.matches(presented,mcp.token),
+                      self.connections[ObjectIdentifier(connection)] != nil else { connection.cancel(); return }
+                if let reply = await mcp.handle(message,book:self.book,client:nil) { replies.append(reply) }
             }
-            guard let self else { connection.cancel(); return }
+            guard let self, self.generation == epoch, self.enabled, mcp.enabled, Self.matches(presented,mcp.token) else { connection.cancel(); return }
             if replies.isEmpty { self.respond(connection,status:"202 Accepted",type:"text/plain",body:Data()) }
             else if batch { self.respondJSON(connection,replies) }
             else { self.respondJSON(connection,replies[0]) }
@@ -305,16 +346,6 @@ import Darwin
         let id = ObjectIdentifier(connection)
         subscribers[id] = connection
         browsers = subscribers.count
-        connection.stateUpdateHandler = { [weak self] state in
-            MainActor.assumeIsolated {
-                switch state {
-                case .failed, .cancelled:
-                    self?.subscribers.removeValue(forKey:id)
-                    self?.browsers = self?.subscribers.count ?? 0
-                default: break
-                }
-            }
-        }
         if let snapshot = snapshot() { send(snapshot,to:connection) }
     }
     private func send(_ snapshot:String,to connection:NWConnection) {

@@ -21,6 +21,11 @@ struct GitRepository: Equatable {
     struct Change: Identifiable, Equatable {
         let path: String
         let original: String?
+        var unstagePaths:String {
+            var paths = [path]
+            if index == "R", let original { paths.append(original) }
+            return paths.map { Shell.quote($0) }.joined(separator:" ")
+        }
         let index: Character
         let worktree: Character
         var id: String { path }
@@ -113,8 +118,8 @@ struct GitRepository: Equatable {
     /// Git options that sign HTTPS remotes in with the GITHUB_TOKEN (or GH_TOKEN) secret: used to clone, push and pull.
     /// The first `credential.helper=` clears any helper the guest's Git configuration already has.
     static let credentialOptions: String = {
-        let helper:String = #"!f() { t="${GITHUB_TOKEN:-$GH_TOKEN}"; test "$1" = get && test -n "$t" && echo username=x-access-token && echo "password=$t"; }; f"#
-        return "-c credential.helper= -c credential.helper=" + Shell.quote(helper)
+        let helper:String = #"!f() { test "$1" = get || return 0; protocol= host=; while IFS= read -r field && test -n "$field"; do case "$field" in protocol=*) protocol=${field#*=};; host=*) host=${field#*=};; esac; done; test "$protocol" = https && test "$host" = github.com || return 0; t="${GITHUB_TOKEN:-$GH_TOKEN}"; test -n "$t" && printf 'username=x-access-token\npassword=%s\n' "$t"; }; f"#
+        return "-c credential.helper= -c credential.https://github.com.helper=" + Shell.quote(helper)
     }()
 
     /// Turns `git diff` output into rows for DiffRow, with old and new line numbers.
@@ -190,10 +195,10 @@ struct SourceControlView: View {
             }
             .confirmationDialog("Discard the changes to this file?",isPresented:Binding(get:{ discarding != nil },set:{ if !$0 { discarding = nil } }),titleVisibility:.visible,presenting:discarding) { change in
                 Button(change.untracked ? "Delete File" : "Discard Changes",role:.destructive) {
-                    let command = change.untracked ? "git clean -f -- \(Shell.quote(change.path))" : "git restore --staged --worktree -- \(Shell.quote(change.path))"
+                    let command = change.untracked ? "git clean -f -- \(Shell.quote(change.path))" : "git restore --worktree -- \(Shell.quote(change.path))"
                     Task { await run(String(localized:"Discarding changes"),command) }
                 }
-            } message: { change in Text(change.untracked ? "“\(change.name)” isn’t in Git yet, so it will be deleted." : "“\(change.name)” goes back to its last committed version. This can’t be undone.") }
+            } message: { change in Text(change.untracked ? "“\(change.name)” isn’t in Git yet, so it will be deleted." : "“\(change.name)” goes back to its staged version. This can’t be undone.") }
             .haptic(.success,trigger:done)
     }
 
@@ -233,7 +238,7 @@ struct SourceControlView: View {
                 if repository.userName.isEmpty || repository.userEmail.isEmpty { identity = true; return }
                 let text = message
                 Task {
-                    if await run(String(localized:"Committing"),"git commit -F - <<'POCKETPI_COMMIT_MESSAGE'\n\(text)\nPOCKETPI_COMMIT_MESSAGE") { message = "" }
+                    if await run(String(localized:"Committing"),"git commit -m " + Shell.quote(text)) { message = "" }
                 }
             } label: { Label(staged.isEmpty ? "Commit" : "Commit \(staged.count) \(staged.count == 1 ? String(localized:"File") : String(localized:"Files"))",systemImage:"checkmark.circle") }
                 .disabled(staged.isEmpty || message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || working != nil)
@@ -315,14 +320,14 @@ struct SourceControlView: View {
             GitDiffView(book:book,change:change,staged:staged)
         } label: { ChangedFileLabel(change:change,staged:staged) }
         .swipeActions(edge:.leading,allowsFullSwipe:true) {
-            if staged { Button("Unstage",systemImage:"minus") { Task { await run(String(localized:"Unstaging"),"git restore --staged -- \(Shell.quote(change.path))") } }.tint(.orange) }
+            if staged { Button("Unstage",systemImage:"minus") { Task { await run(String(localized:"Unstaging"),"git restore --staged -- \(change.unstagePaths)") } }.tint(.orange) }
             else { Button("Stage",systemImage:"plus") { Task { await run(String(localized:"Staging"),"git add -- \(Shell.quote(change.path))") } }.tint(.green) }
         }
         .swipeActions(edge:.trailing) {
             if !staged { Button("Discard",systemImage:"arrow.uturn.backward") { discarding = change }.tint(.red) }
         }
         .contextMenu {
-            if staged { Button("Unstage",systemImage:"minus.circle") { Task { await run(String(localized:"Unstaging"),"git restore --staged -- \(Shell.quote(change.path))") } } }
+            if staged { Button("Unstage",systemImage:"minus.circle") { Task { await run(String(localized:"Unstaging"),"git restore --staged -- \(change.unstagePaths)") } } }
             else { Button("Stage",systemImage:"plus.circle") { Task { await run(String(localized:"Staging"),"git add -- \(Shell.quote(change.path))") } } }
             Button("Copy Path",systemImage:"doc.on.doc") { UIPasteboard.general.string = change.path }
             if !staged { Button("Discard Changes…",systemImage:"arrow.uturn.backward",role:.destructive) { discarding = change } }
@@ -331,7 +336,7 @@ struct SourceControlView: View {
 
     // MARK: Commands
 
-    private static let gitEnvironment = ["GIT_TERMINAL_PROMPT":"0","GIT_PAGER":"cat","PAGER":"cat","GIT_EDITOR":"true"]
+    private static let gitEnvironment = ["GIT_LITERAL_PATHSPECS":"1","GIT_TERMINAL_PROMPT":"0","GIT_PAGER":"cat","PAGER":"cat","GIT_EDITOR":"true"]
 
     private func load() async {
         if repository == GitRepository() { state = .loading }
@@ -452,7 +457,7 @@ private struct GitDiffView: View {
             let command = change.untracked ? "git diff --no-color --no-ext-diff --no-index -- /dev/null \(path)"
                 : "git diff --no-color --no-ext-diff \(staged ? "--cached " : "")-- \(path)"
             do {
-                let result = try await book.rpc.run(command,in:book.currentFolder,environment:["GIT_PAGER":"cat"],timeout:60)
+                let result = try await book.rpc.run(command,in:book.currentFolder,environment:["GIT_PAGER":"cat","GIT_LITERAL_PATHSPECS":"1"],timeout:60)
                 let parsed = GitRepository.diffRows(result.output)
                 rows = parsed.rows; counts = (parsed.added,parsed.removed)
                 if parsed.binary { note = String(localized:"This is a binary file, so there’s no line-by-line view.") }

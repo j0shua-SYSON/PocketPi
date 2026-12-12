@@ -103,7 +103,7 @@ jobs:
           name: ${{ matrix.family }}-screenshots
           path: work/${{ matrix.family }}-screenshots/
           if-no-files-found: ignore
-      # UI test failures don't fail the step, so collect diagnostics whenever there are any.
+      # Collect diagnostics even when simulator tests fail.
       - if: always() && !cancelled()
         uses: actions/upload-artifact@v4
         with:

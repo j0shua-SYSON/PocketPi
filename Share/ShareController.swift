@@ -43,14 +43,33 @@ final class ShareController:UIViewController {
             }
             if item.hasItemConformingToTypeIdentifier(UTType.plainText.identifier), !item.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
                let text = try await item.loadItem(forTypeIdentifier:UTType.plainText.identifier,options:nil) as? String { texts.append(text); continue }
-            guard let identifier = item.registeredTypeIdentifiers.first(where:{ UTType($0)?.conforms(to:.data) == true && UTType($0)?.conforms(to:.url) != true }) else { throw CocoaError(.fileReadUnsupportedScheme) }
+            let identifier = item.registeredTypeIdentifiers.first(where:{ UTType($0)?.conforms(to:.data) == true && UTType($0)?.conforms(to:.url) != true })
             let directory = stage.appendingPathComponent(String(index),isDirectory:true)
             try fm.createDirectory(at:directory,withIntermediateDirectories:false)
+            if identifier == nil, item.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier),
+               let url = try await item.loadItem(forTypeIdentifier:UTType.fileURL.identifier,options:nil) as? URL, url.isFileURL {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                var error:NSError?, result:Result<String,Error>?
+                NSFileCoordinator().coordinate(readingItemAt:url,options:[],error:&error) { source in
+                    result = Result {
+                        let info = try source.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+                        guard info.isRegularFile == true, info.isSymbolicLink == false else { throw CocoaError(.fileReadUnsupportedScheme) }
+                        try fm.copyItem(at:source,to:directory.appendingPathComponent(source.lastPathComponent))
+                        return String(index) + "/" + source.lastPathComponent
+                    }
+                }
+                if let error { throw error }
+                guard let result else { throw CocoaError(.fileReadUnknown) }
+                files.append(try result.get())
+                continue
+            }
+            guard let identifier else { throw CocoaError(.fileReadUnsupportedScheme) }
             let name:String = try await withCheckedThrowingContinuation { continuation in
                 item.loadFileRepresentation(forTypeIdentifier:identifier) { url,error in
                     continuation.resume(with:Result {
                         if let error { throw error }
-                        guard let url else { throw CocoaError(.fileReadUnknown) }
+                        guard let url, try url.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink == false else { throw CocoaError(.fileReadUnknown) }
                         var name = (item.suggestedName ?? url.lastPathComponent as String) as NSString
                         if name.pathExtension.isEmpty, !url.pathExtension.isEmpty { name = (name as String + "." + url.pathExtension) as NSString }
                         let leaf = name.lastPathComponent

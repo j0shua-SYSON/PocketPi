@@ -47,6 +47,12 @@ class SigningIdentityTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, error):
                 check_identity(self.bundle, self.profile, {**self.signed, key: value})
 
+    def test_missing_signed_team(self):
+        unsigned_team = dict(self.signed)
+        unsigned_team.pop("com.apple.developer.team-identifier", None)
+        with self.assertRaisesRegex(ValueError, "Missing signed Team"):
+            check_identity(self.bundle, self.profile, unsigned_team)
+
     def test_share_group_must_match_profile_and_signature(self):
         key = "com.apple.security.application-groups"
         group = "group.com.j0shua.PocketPi"
@@ -78,14 +84,20 @@ class SigningIdentityTests(unittest.TestCase):
                         archive.writestr(path + "/binary", b"fixture")
                         archive.writestr(path + "/embedded.mobileprovision", identifier.encode())
 
+            separate = False
             def profile(payload, folder):
                 entitlements = {"application-identifier": "LEGACY1234." + payload.decode(),
                                 "com.apple.security.application-groups": ["group.com.j0shua.PocketPi"]}
-                return {**self.profile, "Entitlements": entitlements}
+                team = "OTHER" if separate and payload.endswith(b".Share") else "TEAM"
+                return {**self.profile, "Entitlements": entitlements, "TeamIdentifier":[team]}
 
             with patch("check_signing.decode_profile", side_effect=profile), patch("check_signing.sys.platform", "win32"), contextlib.redirect_stdout(io.StringIO()):
                 write_fixture(self.bundle + ".Share")
                 self.assertEqual(inspect(ipa), 2)
+                separate = True
+                with self.assertRaisesRegex(ValueError, "different Team IDs"):
+                    inspect(ipa)
+                separate = False
                 write_fixture(self.bundle + ".Wrong")
                 with self.assertRaisesRegex(ValueError, "extension bundle ID"):
                     inspect(ipa)

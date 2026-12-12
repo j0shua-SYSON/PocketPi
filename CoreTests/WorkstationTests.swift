@@ -50,7 +50,9 @@ final class WorkstationTests: XCTestCase {
             let installedFile = target.workspace.support.appendingPathComponent(linux + "/data/root/custom-package.txt")
             XCTAssertEqual(fm.fileExists(atPath:installedFile.path),expectsLinux)
             if expectsLinux { XCTAssertEqual(try String(contentsOf:installedFile,encoding:.utf8),"installed by user") }
-            try Data().write(to:target.undoRequest)
+            try target.requestUndo()
+            let marker = try Data(contentsOf:target.undoRequest)
+            XCTAssertFalse(marker.isEmpty)
             try target.performPending()
             XCTAssertEqual(try String(contentsOf:previous,encoding:.utf8),"keep for undo")
             XCTAssertEqual(target.defaults.string(forKey:"model"),"original")

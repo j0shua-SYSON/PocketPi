@@ -7,7 +7,7 @@ final class ProviderAccessibilityTests: XCTestCase {
         let models = app.buttons["Choose model"].firstMatch
         XCTAssertTrue(models.waitForExistence(timeout:30))
         models.tap()
-        app.buttons["manage-providers"].firstMatch.tap()
+        waitForTap(app.buttons["manage-providers"].firstMatch)
         return app
     }
 
@@ -38,9 +38,9 @@ final class ProviderAccessibilityTests: XCTestCase {
         add.tap()
         // The Models sheet underneath has its own search field, so ask for this screen's by name.
         let field = app.searchFields["Search providers"].firstMatch
-        if !field.isHittable {
+        if !field.waitForExistence(timeout:4) || !field.isHittable {
             let search = app.buttons["Search"].firstMatch
-            if search.isHittable { search.tap() }
+            if search.exists && search.isHittable { search.tap() }
         }
         XCTAssertTrue(field.waitForExistence(timeout:8))
         field.tap()

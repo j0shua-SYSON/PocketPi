@@ -19,6 +19,7 @@ import SwiftUI
         var added = 0
         var removed = 0
         var problem: String?
+        var revision: String?
         var branch: String { "attempt/" + id }
         var path: String { ".pocketpi/attempts/" + id }
     }
@@ -62,7 +63,7 @@ import SwiftUI
         let checks:String = "command -v git >/dev/null 2>&1 || { echo NOGIT; exit 3; }; "
             + "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo NOREPO; exit 3; }; "
             + "git rev-parse --verify -q HEAD >/dev/null || { echo NOCOMMIT; exit 3; }; "
-        let prepare:String = "mkdir -p .pocketpi/attempts /state/sessions/parallel && (grep -qx '.pocketpi/attempts/' \"$(git rev-parse --git-path info/exclude)\" 2>/dev/null || echo '.pocketpi/attempts/' >> \"$(git rev-parse --git-path info/exclude)\"); "
+        let prepare:String = "mkdir -p .pocketpi/attempts /state/sessions/parallel && (grep -qx '.pocketpi/attempts/' \"$(git rev-parse --git-path info/exclude)\" 2>/dev/null || echo '.pocketpi/attempts/' >> \"$(git rev-parse --git-path info/exclude)\") && "
             + "git rev-parse HEAD"
         guard let result = try? await book.rpc.run(checks + prepare,in:folder,environment:Self.git,timeout:60) else {
             problem = String(localized:"The workstation isn’t ready."); return
@@ -113,8 +114,19 @@ import SwiftUI
             return
         }
         // Commit whatever the attempt changed, so it can be compared and merged.
-        let commit = ["cd",path,"&& git add -A && (git diff --cached --quiet || git commit -q -m",Shell.quote("Attempt by " + attempt.model.name) + ")"].joined(separator:" ")
-        _ = try? await book.rpc.run(commit,in:folder,environment:Self.git,timeout:120)
+        let commit = ["cd",path,"&& test \"$(git branch --show-current)\" =",Shell.quote(attempt.branch),
+                      "&& git add -A && (git diff --cached --quiet || git commit -q -m",Shell.quote("Attempt by " + attempt.model.name) + ")",
+                      "&& git rev-parse HEAD"].joined(separator:" ")
+        guard let saved = try? await book.rpc.run(commit,in:folder,environment:Self.git,timeout:120),
+              saved.succeeded, let revision = saved.output.split(whereSeparator:\.isNewline).last,
+              [40,64].contains(revision.count), revision.allSatisfy({ $0.isHexDigit }) else {
+            update(id) {
+                $0.finished = Date(); $0.state = .failed
+                $0.problem = String(localized:"Couldn’t commit this attempt. Review the working copy at \(attempt.path).")
+            }
+            return
+        }
+        update(id) { $0.revision = String(revision) }
         let range = Shell.quote(base) + " " + Shell.quote(attempt.branch)
         let summary = ["git diff --numstat",range,"&& echo '\u{1C}' && git diff --name-status",range].joined(separator:" ")
         let stats = try? await book.rpc.run(summary,in:folder,environment:Self.git,timeout:60)
@@ -134,7 +146,10 @@ import SwiftUI
             item.finished = Date()
             item.output = String((outcome?.output ?? "").suffix(6000)).trimmingCharacters(in:.whitespacesAndNewlines)
             item.added = added; item.removed = removed; item.files = files
-            if outcome?.succeeded == true { item.state = .done }
+            if stopped || stats?.succeeded != true {
+                item.state = .failed
+                item.problem = String(localized:"Couldn’t finish comparing this attempt. Its branch is available in Source Control.")
+            } else if outcome?.succeeded == true { item.state = .done }
             else {
                 item.state = .failed
                 item.problem = outcome == nil ? String(localized:"The attempt couldn’t start.") : String(localized:"Pi stopped with status \(outcome?.status ?? -1).")
@@ -145,7 +160,7 @@ import SwiftUI
     /// Stops every attempt: nothing more starts or is committed, their Pi processes end, then their worktrees and
     /// branches are removed.
     func stop(_ book:Notebook) async {
-        guard !stopped else { return }
+        guard !stopped, !cleaning, running else { return }
         stopped = true
         cleaning = true
         await book.rpc.stopParallelAttempts()
@@ -153,19 +168,28 @@ import SwiftUI
         // command has returned (at most 30 seconds).
         let end = Date().addingTimeInterval(30)
         while attempts.contains(where:{ $0.state == .running }) && Date() < end {
-            try? await Task.sleep(for:.seconds(1))
+            do { try await Task.sleep(for:.seconds(1)) } catch { break }
             await book.rpc.stopParallelAttempts()
         }
         for attempt in attempts where attempt.state == .waiting {
             update(attempt.id) { $0.state = .failed; $0.problem = String(localized:"Stopped before it started.") }
         }
-        await cleanUp(book)
+        cleaning = false
+        await cleanUp(book,keepBranches:true)
     }
 
     /// Squash-merges one attempt into the working tree (staged, not committed) and removes every attempt.
     func use(_ id:String,book:Notebook) async {
-        guard let attempt = attempts.first(where:{ $0.id == id }) else { return }
-        let result = try? await book.rpc.run("git merge --squash " + Shell.quote(attempt.branch),in:folder,environment:Self.git,timeout:120)
+        guard !cleaning, !running, !cleaned, !stopped, merged == nil, book.currentFolder == folder, !book.busy,
+              let attempt = attempts.first(where:{ $0.id == id && $0.state == .done }), let revision = attempt.revision else { return }
+        cleaning = true
+        problem = nil
+        let checks = "test \"$(git rev-parse HEAD)\" = " + Shell.quote(base)
+            + " && changes=$(git status --porcelain) && test -z \"$changes\""
+            + " && test \"$(git rev-parse " + Shell.quote(attempt.branch) + ")\" = " + Shell.quote(revision)
+        let command = checks + " || { echo 'The working tree or branch changed. Review it in Source Control.'; exit 2; }; git merge --squash " + Shell.quote(revision)
+        let result = try? await book.rpc.run(command,in:folder,environment:Self.git,timeout:120)
+        cleaning = false
         guard result?.succeeded == true else {
             problem = String(localized:"The attempt couldn’t be merged: ") + (result?.output.trimmingCharacters(in:.whitespacesAndNewlines) ?? "")
             return
@@ -176,17 +200,26 @@ import SwiftUI
 
     /// Removes the attempts' worktrees and, unless `keepBranches`, their attempt/ branches.
     func cleanUp(_ book:Notebook,keepBranches:Bool = false) async {
+        guard !cleaning, !cleaned, !base.isEmpty else { return }
+        guard !attempts.contains(where:{ $0.state == .running || $0.state == .waiting }) else {
+            problem = String(localized:"Some attempts are still stopping. Wait for them to finish, then try again.")
+            return
+        }
         cleaning = true
         defer { cleaning = false }
         var script = ""
         for attempt in attempts {
-            let path:String = Shell.quote(attempt.path)
-            // A worktree Git doesn't know (stopped while it was being added) is deleted directly.
-            script += "git worktree remove --force " + path + " 2>/dev/null || rm -rf " + path + "; "
-            if !keepBranches { script += "git branch -D " + Shell.quote(attempt.branch) + " 2>/dev/null; " }
+            let path = Shell.quote(attempt.path), branch = Shell.quote(attempt.branch)
+            script += "if test -e \(path); then test \"$(git -C \(path) branch --show-current)\" = \(branch) && git worktree remove \(path) || exit 1; fi; "
+            if !keepBranches, let revision = attempt.revision {
+                script += "if git show-ref --verify --quiet refs/heads/\(branch); then git update-ref -d refs/heads/\(branch) \(Shell.quote(revision)) || exit 1; fi; "
+            }
         }
-        script += "git worktree prune; rmdir .pocketpi/attempts 2>/dev/null; true"
-        _ = try? await book.rpc.run(script,in:folder,environment:Self.git,timeout:120)
+        guard let result = try? await book.rpc.run(script,in:folder,environment:Self.git,timeout:120), result.succeeded else {
+            problem = String(localized:"Some working copies changed or couldn’t be removed. Review .pocketpi/attempts in Terminal before closing.")
+            return
+        }
+        problem = nil
         cleaned = true
     }
 }
@@ -234,6 +267,7 @@ struct ParallelView: View {
             .confirmationDialog("Discard these attempts?",isPresented:$confirmClose,titleVisibility:.visible) {
                 Button("Discard Attempts",role:.destructive) { close(keepBranches:false) }
                 Button("Keep Branches") { close(keepBranches:true) }
+                if let run, run.problem != nil, !run.attempts.contains(where:{ $0.state == .running }) { Button("Leave Working Copies in Place") { dismiss() } }
             } message: {
                 Text("Their working copies are removed either way. Keep the branches to review them later in Source Control.")
             }
@@ -311,12 +345,12 @@ struct ParallelView: View {
         task = Task { await next.start(book) }
     }
 
-    /// Ends the attempts, removes their worktrees and branches (nothing is committed), then closes.
+    /// Ends the attempts and leaves any unsaved work in place for review.
     private func stop(_ run:ParallelRun) {
         task?.cancel()
         Task {
             await run.stop(book)
-            dismiss()
+            if !run.needsCleanUp { dismiss() }
         }
     }
 
@@ -324,7 +358,7 @@ struct ParallelView: View {
         guard let run else { dismiss(); return }
         Task {
             await run.cleanUp(book,keepBranches:keepBranches)
-            dismiss()
+            if run.cleaned { dismiss() }
         }
     }
 
@@ -356,7 +390,7 @@ struct ParallelView: View {
                             ChangedFileLabel(change:GitRepository.Change(path:file.path,original:nil,index:file.status.first ?? "M",worktree:" "),staged:true)
                         }
                     }
-                    if attempt.state == .done && run.merged == nil && !run.running && !run.cleaned {
+                    if attempt.state == .done && run.merged == nil && !run.running && !run.cleaned && !run.stopped {
                         Button("Use This Attempt",systemImage:"checkmark") { Task { await run.use(attempt.id,book:book) } }
                             .disabled(run.cleaning)
                     }
@@ -364,7 +398,7 @@ struct ParallelView: View {
             }
             if !run.running && run.merged == nil && run.needsCleanUp {
                 Section {
-                    Button("Discard All Attempts",systemImage:"trash",role:.destructive) { Task { await run.cleanUp(book); dismiss() } }
+                    Button("Discard All Attempts",systemImage:"trash",role:.destructive) { Task { await run.cleanUp(book); if run.cleaned { dismiss() } } }
                         .disabled(run.cleaning)
                 }
             }

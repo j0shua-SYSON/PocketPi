@@ -7,6 +7,53 @@ enum ProviderRoute: Hashable {
     case models(String), more(String)
 }
 
+struct ModelResults {
+    let groups:[String:[ModelChoice]]
+    let providers:[String]
+    let matches:[ModelChoice]
+
+    init(models:[ModelChoice],configured:Set<String>,query:String,photosOnly:Bool,name:(String) -> String) {
+        let choices = models.filter { model in
+            (!photosOnly || model.acceptsImages) && (query.isEmpty || model.id.localizedStandardContains(query)
+                || model.name.localizedStandardContains(query) || name(model.provider).localizedStandardContains(query))
+        }
+        let grouped = Dictionary(grouping:choices,by:\.provider)
+        let keys = query.isEmpty && !photosOnly ? Set(grouped.keys).union(configured) : Set(grouped.keys)
+        let sorted = keys.sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
+        groups = grouped
+        providers = sorted
+        matches = query.isEmpty ? [] : sorted.flatMap { grouped[$0] ?? [] }
+    }
+}
+
+private struct ModelKeyboardNavigation:ViewModifier {
+    let query:String
+    let rows:[ModelChoice]
+    @Binding var selection:Int
+    let choose:(ModelChoice) -> Void
+
+    func body(content:Content) -> some View {
+        ScrollViewReader { proxy in
+            content
+                .onChange(of:query) { selection = 0 }
+                .onChange(of:rows.map(\.id)) { selection = 0 }
+                .onChange(of:selection) {
+                    if !query.isEmpty, rows.indices.contains(selection) { proxy.scrollTo(rows[selection].id) }
+                }
+                .onKeyPress(.downArrow) { move(1) }
+                .onKeyPress(.upArrow) { move(-1) }
+                .onSubmit(of:.search) {
+                    if !query.isEmpty, rows.indices.contains(selection) { choose(rows[selection]) }
+                }
+        }
+    }
+    private func move(_ delta:Int) -> KeyPress.Result {
+        guard !query.isEmpty, !rows.isEmpty else { return .ignored }
+        selection = max(0,min(rows.count - 1,selection + delta))
+        return .handled
+    }
+}
+
 struct ModelsView: View {
     @Bindable var book:Notebook
     var photosOnly = false
@@ -19,6 +66,10 @@ struct ModelsView: View {
 
     var body: some View {
         NavigationStack(path:$path) {
+            let results = ModelResults(models:book.models,configured:Set(book.configuredProviders),query:query,
+                                       photosOnly:photosOnly,name:{ book.providers.name($0) })
+            let groups = results.groups
+            let highlighted = results.matches.indices.contains(searchSelection) ? results.matches[searchSelection].id : nil
             List {
                 if query.isEmpty { Button { manage = true } label: {
                     Label(book.configuredProviders.isEmpty ? "Connect a Provider" : "Manage Providers",systemImage:"key")
@@ -44,18 +95,14 @@ struct ModelsView: View {
                         }.disabled(book.busy || !book.ready)
                     } footer: { Text("Applies to this chat, and new chats start with it.") }
                 }
-                let filtered = book.models.filter { model in
-                    (!photosOnly || model.acceptsImages) && (query.isEmpty || [model.id,model.name,book.providers.name(model.provider)].contains { $0.localizedStandardContains(query) })
-                }
-                let groups = Dictionary(grouping:filtered,by:\.provider)
                 if book.busy { Text("Model changes are available when the current task finishes.").font(.footnote).foregroundStyle(.secondary) }
-                if query.isEmpty && (!groups.isEmpty || !book.configuredProviders.isEmpty) {
+                if query.isEmpty && !results.providers.isEmpty {
                     Section("Providers") {
-                        ForEach(Set(groups.keys).union(book.configuredProviders).sorted { book.providers.name($0).localizedStandardCompare(book.providers.name($1)) == .orderedAscending },id:\.self) { provider in
+                        ForEach(results.providers,id:\.self) { provider in
                             NavigationLink(value:ProviderRoute.models(provider)) {
                                 HStack(spacing:PocketSpacing.control) {
 
-                                    PocketRow(title:book.providers.name(provider),detail:book.model?.provider == provider ? book.model?.name ?? "" : "")
+                                    PocketRow(title:book.providers.name(provider),detail:book.model?.provider == provider && (!photosOnly || book.model?.acceptsImages == true) ? book.model?.name ?? "" : "")
                                     Spacer()
                                      // Counts come from the last known list while Pi starts, so they show right away.
                                      if (!book.loadingProviders || groups[provider] != nil) && book.modelCatalogError == nil && book.runtimeFailure == nil {
@@ -66,21 +113,22 @@ struct ModelsView: View {
                         }
                     }
                 } else if !query.isEmpty {
-                    ForEach(groups.keys.sorted { book.providers.name($0).localizedStandardCompare(book.providers.name($1)) == .orderedAscending },id:\.self) { provider in
-                        Section { ForEach(groups[provider] ?? []) { choice in modelRow(choice) } } header: { Text(book.providers.name(provider)).textCase(nil) }
+                    ForEach(results.providers,id:\.self) { provider in
+                        Section { ForEach(groups[provider] ?? []) { choice in modelRow(choice,highlighted:highlighted == choice.id).id(choice.id) } } header: { Text(book.providers.name(provider)).textCase(nil) }
                     }
                 }
                 if book.loadingProviders || book.modelCatalogError != nil || book.runtimeFailure != nil {
                     ModelCatalogStatus(book:book)
-                } else if filtered.isEmpty && !query.isEmpty {
+                } else if groups.isEmpty && photosOnly && query.isEmpty {
+                    Text("None of your available models accept photos. Connect a provider with image support.")
+                } else if groups.isEmpty && !query.isEmpty {
                     ContentUnavailableView.search(text:query)
                 }
             }.listSectionSpacing(.compact).navigationTitle("Models").navigationBarTitleDisplayMode(.inline)
              .pickerSearch("Search models",text:$query)
-             .onSubmit(of:.search) { if let match = searchMatches.indices.contains(searchSelection) ? searchMatches[searchSelection] : searchMatches.first, book.ready && !book.busy { book.select(match); dismiss() } }
-             .onChange(of:query) { _,_ in searchSelection = 0 }
-             .onKeyPress(.downArrow) { moveResult(1) }
-             .onKeyPress(.upArrow) { moveResult(-1) }
+             .modifier(ModelKeyboardNavigation(query:query,rows:results.matches,selection:$searchSelection) { model in
+                 if book.ready && !book.busy { book.select(model); dismiss() }
+             })
              .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
              .navigationDestination(for:ProviderRoute.self) { route in
                  switch route {
@@ -110,24 +158,13 @@ struct ModelsView: View {
         }
         return String(localized:"Your selected model, \(missing), is unavailable. Choose a model to continue.")
     }
-    private var searchMatches:[ModelChoice] {
-        guard !query.isEmpty else { return [] }
-        return book.models.filter { model in
-            (!photosOnly || model.acceptsImages) && [model.id,model.name,book.providers.name(model.provider)].contains { $0.localizedStandardContains(query) }
-        }.sorted { book.providers.name($0.provider).localizedStandardCompare(book.providers.name($1.provider)) == .orderedAscending }
-    }
-    private func moveResult(_ delta:Int) -> KeyPress.Result {
-        guard !searchMatches.isEmpty else { return .ignored }
-        searchSelection = max(0,min(searchMatches.count-1,searchSelection+delta))
-        return .handled
-    }
-    private func modelRow(_ model:ModelChoice) -> some View {
+    private func modelRow(_ model:ModelChoice,highlighted:Bool = false) -> some View {
         Button {
             book.select(model)
             dismiss()
         } label: {
             ModelRowLabel(model:model,detail:model.name != model.model ? model.model : nil,selected:book.model?.id == model.id,
-                          highlighted:!query.isEmpty && searchMatches.indices.contains(searchSelection) && searchMatches[searchSelection].id == model.id)
+                          highlighted:highlighted)
         }.buttonStyle(.plain).disabled(book.busy || !book.ready).accessibilityAddTraits(book.model?.id == model.id ? .isSelected : [])
          .accessibilityIdentifier("model-" + model.id)
     }
@@ -187,7 +224,7 @@ private struct ProviderModelsView:View {
     var body:some View {
         let items = book.models.filter { $0.provider == provider && (!photosOnly || $0.acceptsImages) }
         let byID = Dictionary(items.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
-        let active = book.model.flatMap { $0.provider == provider ? $0 : nil }
+        let active = book.model.flatMap { byID[$0.id] }
         let featured = (book.featuredModels[provider] ?? []).map { provider + "/" + $0 }
         let first = featured.compactMap { byID[$0] }
         let dates = ProviderLibrary.releases[provider] ?? []
@@ -211,6 +248,7 @@ private struct ProviderModelsView:View {
             } else {
                 ForEach(rows) { item in
                     row(item,date:dates.first(where:{ $0.id == item.model })?.date)
+                        .id(item.id)
                         .listRowBackground(!query.isEmpty && rows.indices.contains(selectionIndex) && item.id == rows[selectionIndex].id ? PocketFill.inset : nil)
                 }
             }
@@ -239,14 +277,14 @@ private struct ProviderModelsView:View {
             }
             if let failure { IssueLabel(failure) }
             if book.loadingProviders || book.modelCatalogError != nil || book.runtimeFailure != nil { ModelCatalogStatus(book:book) }
+            else if items.isEmpty && photosOnly { Text("No available models here accept photos.").foregroundStyle(.secondary) }
             else if items.isEmpty { Text("Pi has no available models for this provider. Check its credentials and configuration.").foregroundStyle(.secondary) }
             else if !query.isEmpty && rows.isEmpty { ContentUnavailableView.search(text:query) }
         }.navigationTitle(showMore ? String(localized:"More Models") : book.providers.name(provider)).navigationBarTitleDisplayMode(.inline)
          .pickerSearch("Search models",text:$query)
-         .onChange(of:query) { selectionIndex = 0 }
-         .onKeyPress(.downArrow) { guard !rows.isEmpty else { return .ignored }; selectionIndex = min(rows.count-1,selectionIndex+1); return .handled }
-         .onKeyPress(.upArrow) { guard !rows.isEmpty else { return .ignored }; selectionIndex = max(0,selectionIndex-1); return .handled }
-         .onSubmit(of:.search) { if book.ready && !book.busy && rows.indices.contains(selectionIndex) { choose(rows[selectionIndex]) } }
+         .modifier(ModelKeyboardNavigation(query:query,rows:rows,selection:$selectionIndex) { model in
+             if book.ready && !book.busy { choose(model) }
+         })
          .alert("Add Model ID",isPresented:$addingModel) {
              TextField("Model ID",text:$newModel).textInputAutocapitalization(.never).autocorrectionDisabled()
              Button("Add") { do { try book.changeProviders { try $0.addModel(newModel,provider:provider) }; book.applyProviderChanges() } catch { failure = error.localizedDescription } }
@@ -307,7 +345,7 @@ private struct ModelRowLabel:View {
         HStack(spacing:PocketSpacing.small) {
             VStack(alignment:.leading,spacing:2) {
                 Text(verbatim:model.name).foregroundStyle(Color.primary)
-                if let detail { Text(verbatim:detail).font(.caption).foregroundStyle(Color.secondary).lineLimit(1).truncationMode(.middle) }
+                if let detail { Text(verbatim:detail).font(.caption).foregroundStyle(Color.primary.opacity(0.74)).lineLimit(1).truncationMode(.middle) }
             }
             Spacer(minLength:PocketSpacing.small)
             HStack(spacing:6) {
@@ -714,7 +752,7 @@ private struct ProviderEditor: View {
                         Button("Remove /v1") { draft.baseURL = trimmed }
                     }
                     LabeledContent("API Key") {
-                        if reveal { TextField("New API key",text:binding("key")) } else { SecureField("New API key",text:binding("key")).focused($focused,equals:"endpoint-key").submitLabel(.done).onSubmit { focused = nil }.accessibilityIdentifier("endpoint-key") }
+                        if reveal { TextField("New API key",text:binding("key")).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("endpoint-key") } else { SecureField("New API key",text:binding("key")).focused($focused,equals:"endpoint-key").submitLabel(.done).onSubmit { focused = nil }.accessibilityIdentifier("endpoint-key") }
                     }
                     HStack { Toggle("Show API Key",isOn:$reveal); PasteButton(payloadType:String.self) { if let key = $0.first { values["key"] = key } }.labelStyle(.iconOnly).accessibilityLabel("Paste API Key") }
                 } header: { Text("Endpoint") } footer: { Text(draft.id == "ollama" ? "Use your server’s address, for example http://192.168.1.10:11434/v1." : draft.id == "lm-studio" ? "Use your server’s address, for example http://192.168.1.10:1234/v1." : draft.id == "cliproxyapi" ? "Use your server’s address, for example http://192.168.1.10:8317/v1, and one of the api-keys from its config.yaml." : "Enter the base URL used by your model server.") }

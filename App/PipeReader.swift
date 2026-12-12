@@ -3,7 +3,8 @@ import Foundation
 
 enum PipeReader {
     /// One owner reads this descriptor. GCD schedules work only when bytes or EOF are ready.
-    static func drain(_ file:FileHandle,on queue:DispatchQueue,receive:@escaping (Data)->Void,finished:@escaping ()->Void) {
+    @discardableResult
+    static func drain(_ file:FileHandle,on queue:DispatchQueue,receive:@escaping (Data)->Void,finished:@escaping ()->Void) -> DispatchSourceRead {
         let source = DispatchSource.makeReadSource(fileDescriptor:file.fileDescriptor,queue:queue)
         var buffer = [UInt8](repeating:0,count:32*1024)
         source.setEventHandler {
@@ -16,5 +17,14 @@ enum PipeReader {
             finished()
         }
         source.resume()
+        return source
+    }
+
+    // A descendant may retain a writer after its parent has exited. Give buffered
+    // output time to drain, then close through the normal serialized cancel handler.
+    static func finishAfterExit(_ readers: DispatchSourceRead...) {
+        DispatchQueue.global(qos:.utility).asyncAfter(deadline:.now() + 2) {
+            for reader in readers { reader.cancel() }
+        }
     }
 }

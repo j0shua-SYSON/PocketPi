@@ -17,7 +17,7 @@ struct ChatExport: Transferable {
         let source = file, heading = title
         return try await Task.detached(priority:.userInitiated) {
             let markdown = Self.markdown(title:heading,lines:try SavedTranscript.lines(source))
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Chat Export",isDirectory:true)
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Chat Export",isDirectory:true).appendingPathComponent(UUID().uuidString,isDirectory:true)
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
             let target = folder.appendingPathComponent(Self.filename(heading) + ".md")
             try Data(markdown.utf8).write(to:target,options:.atomic)
@@ -28,7 +28,7 @@ struct ChatExport: Transferable {
     static func filename(_ title:String) -> String {
         let cleaned = title.components(separatedBy:CharacterSet(charactersIn:"/\\:?%*|\"<>\n\r\t")).joined(separator:" ")
             .trimmingCharacters(in:.whitespacesAndNewlines)
-        return cleaned.isEmpty ? "Chat" : String(cleaned.prefix(80))
+        return ["",".","..","chat.jsonl","readme.md"].contains(cleaned.lowercased()) ? "Chat" : String(cleaned.prefix(80))
     }
 
     static func markdown(title:String,lines:[Line]) -> String {

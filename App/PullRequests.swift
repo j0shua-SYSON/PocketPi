@@ -16,15 +16,19 @@ struct GitHubRepository: Hashable {
     }
     private static func fromPath(_ path:String) -> GitHubRepository? {
         var parts = path.split(separator:"/").map(String.init)
-        guard parts.count >= 2 else { return nil }
+        guard parts.count == 2 else { return nil }
         if parts[1].hasSuffix(".git") { parts[1] = String(parts[1].dropLast(4)) }
-        guard !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
+        guard parts.allSatisfy({ name in
+            !name.isEmpty && name != "." && name != ".." && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }
+        }) else { return nil }
         return GitHubRepository(owner:parts[0],name:parts[1])
     }
 }
 
 struct PullRequest: Decodable, Identifiable, Hashable {
     struct Ref: Decodable, Hashable {
+        let repo: Repository?
+        struct Repository:Decodable,Hashable { let fullName:String }
         let ref: String
         let sha: String
     }
@@ -110,8 +114,12 @@ struct GitHubClient {
     func create(title:String,body:String,head:String,base:String,draft:Bool) async throws -> PullRequest {
         try decode(PullRequest.self,try await send("POST","/pulls",body:["title":title,"body":body,"head":head,"base":base,"draft":draft]))
     }
-    func merge(_ number:Int,method:String) async throws {
-        _ = try await send("PUT","/pulls/" + String(number) + "/merge",body:["merge_method":method])
+    func merge(_ number:Int,method:String,sha:String) async throws {
+        let data = try await send("PUT","/pulls/" + String(number) + "/merge",body:["merge_method":method,"sha":sha])
+        let response = try JSONSerialization.jsonObject(with:data) as? [String:Any]
+        guard response?["merged"] as? Bool == true else {
+            throw PocketError(response?["message"] as? String ?? "GitHub didn’t merge this pull request.")
+        }
     }
     func checks(_ sha:String) async throws -> CheckSummary {
         let data = try await send("GET","/commits/" + sha + "/check-runs?per_page=100")
@@ -156,7 +164,12 @@ struct PullRequestsView: View {
     @State private var problem: String?
     @State private var creating = false
 
-    private var mine: PullRequest? { pulls.first { $0.head.ref == branch } }
+    @State private var loadID = UUID()
+    private var mine: PullRequest? {
+        guard let repository else { return nil }
+        let origin = (repository.owner + "/" + repository.name).lowercased()
+        return pulls.first { $0.head.ref == branch && $0.head.repo?.fullName.lowercased() == origin }
+    }
 
     var body: some View {
         List {
@@ -164,10 +177,10 @@ struct PullRequestsView: View {
                 LoadingRow("Loading pull requests…")
             } else if let problem {
                 Section { IssueLabel(problem); Button("Try Again") { Task { await load() } } }
-            } else if client != nil {
+            } else if let client {
                 Section {
                     if let mine {
-                        NavigationLink { PullRequestDetail(book:book,pull:mine,client:client!,changed:{ Task { await load() } }) } label: { row(mine) }
+                        NavigationLink { PullRequestDetail(book:book,pull:mine,client:client,changed:{ Task { await load() } }) } label: { row(mine) }
                     } else if branch == defaultBranch {
                         Text("You’re on \(defaultBranch). Switch to or create another branch to open a pull request from it.").foregroundStyle(.secondary)
                     } else {
@@ -177,7 +190,7 @@ struct PullRequestsView: View {
                 Section("Open Pull Requests") {
                     if pulls.isEmpty { PlaceholderRow("No open pull requests.") }
                     ForEach(pulls) { pull in
-                        NavigationLink { PullRequestDetail(book:book,pull:pull,client:client!,changed:{ Task { await load() } }) } label: { row(pull) }
+                        NavigationLink { PullRequestDetail(book:book,pull:pull,client:client,changed:{ Task { await load() } }) } label: { row(pull) }
                     }
                 }
             }
@@ -208,12 +221,16 @@ struct PullRequestsView: View {
     }
 
     private func load() async {
+        let id = UUID()
+        loadID = id
         loading = pulls.isEmpty; problem = nil
-        defer { loading = false }
+        defer { if loadID == id { loading = false } }
         let remote = try? await book.rpc.run("git remote get-url origin",in:folder,environment:["GIT_PAGER":"cat"],timeout:30)
-        guard let url = remote?.output.trimmingCharacters(in:.whitespacesAndNewlines), let found = GitHubRepository.parse(url) else {
+        guard loadID == id, !Task.isCancelled else { return }
+        guard remote?.succeeded == true, let url = remote?.output.trimmingCharacters(in:.whitespacesAndNewlines), let found = GitHubRepository.parse(url) else {
             problem = String(localized:"This repository’s origin isn’t on GitHub."); return
         }
+        if repository != found { pulls = []; client = nil; loading = true }
         repository = found
         guard let token = GitHubClient.token(for:folder) else {
             problem = String(localized:"Add a GITHUB_TOKEN secret (in Folders → Secrets) with access to this repository’s pull requests."); return
@@ -223,9 +240,12 @@ struct PullRequestsView: View {
         do {
             async let list = next.openPullRequests()
             async let main = next.defaultBranch()
-            pulls = try await list
-            defaultBranch = (try? await main) ?? "main"
-        } catch { problem = error.localizedDescription }
+            let rows = try await list
+            let target = (try? await main) ?? "main"
+            guard id == loadID, !Task.isCancelled else { return }
+            pulls = rows
+            defaultBranch = target
+        } catch { if id == loadID { problem = error.localizedDescription } }
     }
 }
 
@@ -351,7 +371,7 @@ private struct PullRequestDetail: View {
                         Text("Merge Commit").tag("merge")
                         Text("Rebase and Merge").tag("rebase")
                     }
-                    Button("Merge Pull Request",systemImage:"arrow.triangle.merge") { confirmMerge = true }
+                    Button("Merge Pull Request",systemImage:"arrow.triangle.merge") { reviewedSHA = pull.head.sha; confirmMerge = true }
                         .disabled(merging || pull.draft == true || pull.mergeable == false)
                     if pull.mergeable == false { Text("GitHub says this branch has conflicts with \(pull.base.ref).").font(.footnote).foregroundStyle(.secondary) }
                 }
@@ -367,24 +387,34 @@ private struct PullRequestDetail: View {
         .haptic(.success,trigger:merged)
     }
 
+    @State private var refreshID = UUID()
+    @State private var reviewedSHA = ""
     private func refresh() async {
+        let id = UUID()
+        refreshID = id
         problem = nil
         let client = client
         do {
-            pull = try await client.pullRequest(pull.number)
+            let fresh = try await client.pullRequest(pull.number)
+            guard refreshID == id, !Task.isCancelled else { return }
+            pull = fresh
             let sha = pull.head.sha, number = pull.number
             async let summary = client.checks(sha)
             async let latest = client.reviews(number)
-            checks = try await summary
-            reviews = (try? await latest) ?? [:]
-        } catch { problem = error.localizedDescription }
+            let results = try await summary
+            let feedback = (try? await latest) ?? [:]
+            guard refreshID == id, !Task.isCancelled else { return }
+            checks = results
+            reviews = feedback
+        } catch { if refreshID == id { problem = error.localizedDescription } }
     }
 
     private func merge() async {
+        guard !merging, reviewedSHA == pull.head.sha else { problem = "Check the updated pull request before merging."; return }
         merging = true; problem = nil
         defer { merging = false }
         do {
-            try await client.merge(pull.number,method:method)
+            try await client.merge(pull.number,method:method,sha:reviewedSHA)
             merged += 1
             await refresh()
             changed()

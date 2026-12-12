@@ -40,10 +40,17 @@ export default function(pi) {
   // What the approval card in PocketPi shows: the command, or the file with what would change.
   function approval(kind,target,extra = {}) { return "pocketpi.approval.v2\n"+JSON.stringify({kind,target:String(target ?? ""),...extra}); }
   function preferences() {
-    try { return JSON.parse(readFileSync(state+"/pocketpi-controls.json","utf8")); }
-    catch { return {}; }
-  }
-  // ios_device saves into PocketPi's own files or a connected folder, which Pi sees at /workspace and /mnt/<folder id>.
+    const denied = {commands:"deny",fileChanges:"deny",browserChanges:"deny",phone:"deny"};
+    try {
+        const opts = JSON.parse(readFileSync(state+"/pocketpi-controls.json","utf8"));
+        if (!opts || typeof opts !== "object" || Array.isArray(opts) || ![1,2].includes(opts.version ?? 1)) return denied;
+        const policies = [opts.commands,opts.fileChanges,opts.browserChanges,opts.phone,...Object.values(opts.browserSites ?? {})];
+        if (policies.some(p => p !== undefined && !["ask","deny","allow"].includes(p))) return denied;
+        if (opts.allowedCommands !== undefined && (!Array.isArray(opts.allowedCommands) || opts.allowedCommands.some(v => typeof v !== "string"))) return denied;
+        return opts;
+    } catch (error) { return error.code === "ENOENT" ? {} : denied; }
+}
+// ios_device saves into PocketPi's own files or a connected folder, which Pi sees at /workspace and /mnt/<folder id>.
   // Returns that path, or "" for a folder ID PocketPi wouldn't recognize (the app refuses those itself).
   function devicePath(input) {
     const root = String(input?.root ?? "workspace"), path = String(input?.path ?? "");

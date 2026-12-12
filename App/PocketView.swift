@@ -106,7 +106,8 @@ private struct ConversationView: View {
     @Environment(\.verticalSizeClass) private var heightClass
     @SceneStorage("destination") private var destination = Destination.chat
     @SceneStorage("canvasPanel") private var showCanvasPanel = false
-    @State private var chatWidth = CGFloat.infinity
+    @State private var chatWidth:CGFloat = 0
+    @State private var canvasMounted = false
     @State private var returnAfterFolderChange = false
     @ScaledMetric(relativeTo:.body) private var readingWidth: CGFloat = 680
     private let drafts:DraftStore
@@ -123,6 +124,8 @@ private struct ConversationView: View {
     @State private var finding = false
     @State private var transcriptQuery = ""
     @State private var matchIndex = 0
+    @State private var matches:[TranscriptMatch] = []
+    @State private var searchDisclosures = DisclosureMemory()
     @State private var windowCount = 120
     @State private var previewFile:URL?
     @SceneStorage("chatReadingPositions") private var storedPositions = Data()
@@ -184,11 +187,12 @@ private struct ConversationView: View {
     @State private var showFile = false
     @State private var fileDestination:UUID?
     @State private var imports = AttachmentImports()
-    @State private var encoding: UUID?
+    @State private var encoding: Set<UUID> = []
     @State private var reviewingChanges: FileChangeSet?
     @State private var attachmentIssue: [UUID: String] = [:]
     @ScaledMetric(relativeTo: .body) private var controlSize: CGFloat = 36
     @State private var writing = false
+    @State private var draggingComposer = false
     @State private var focusNextComposer = false
     @State private var showPalette = false
     @State private var showParallel = false
@@ -204,12 +208,15 @@ private struct ConversationView: View {
     @State private var paletteAction:(() -> Void)?
     @State private var dictation = Dictation()
     @State private var dictationBase = ""
+    @State private var lastDictatedDraft = ""
+    @State private var dictationOwner:UUID?
+    @State private var showExtensionDetails = false
     @State private var completion = ComposerCompletion()
     @State private var composerFocus = ComposerFocus()
     @State private var retryReplacement:PendingPrompt?
     /// The chat whose sketch is being attached for Attach and Build in Canvas.
     @State private var sketchToBuild:UUID?
-    private var preparingPhoto:Bool { imports.items.contains { $0.composer == book.composerID && $0.error == nil } || encoding == book.composerID }
+    private var preparingPhoto:Bool { imports.items.contains { $0.composer == book.composerID && $0.error == nil } || encoding.contains(book.composerID) }
     private var draft:String {
         get { drafts[book.composerID].text }
         nonmutating set { drafts[book.composerID].text = newValue }
@@ -218,11 +225,7 @@ private struct ConversationView: View {
     private var draftBinding: Binding<String> { Binding(get: { draft }, set: { draft = $0 }) }
     private func previewURL(_ item: DraftAttachment) -> URL? {
         guard let path = item.path else { return item.photoURL }
-        if path.hasPrefix("/workspace/") { return book.rpc.workspace.documents.appendingPathComponent(String(path.dropFirst(11))) }
-        for folder in book.folders where path.hasPrefix(folder.point + "/") {
-            return folder.resolvedURL?.appendingPathComponent(String(path.dropFirst(folder.point.count + 1)))
-        }
-        return nil
+        return WorkspacePath.url(path,folders:book.folders)
     }
     private var usesSplitNavigation:Bool { UIDevice.current.userInterfaceIdiom == .pad && widthClass == .regular }
     private var activeFolder: String { book.folders.first(where: { $0.id == book.currentFolder })?.name ?? "PocketPi" }
@@ -230,7 +233,7 @@ private struct ConversationView: View {
     private var pickerStyle:ComposerPresentation { usePopover ? .popover : .sheet }
     private var pickerWidth: CGFloat { 392 }
     private var blockingReason: String? {
-        if book.changingSession { return "Opening chat…" }
+        if book.changingSession || book.history.awaitingStartup { return "Opening chat…" }
         if book.history.error != nil { return "Load the chat to send a message" }
         if preparingPhoto { return "Preparing attachments…" }
         if book.configuredProviders.isEmpty && book.runtimeFailure == nil { return String(localized:"Connect a provider to start") }
@@ -246,7 +249,7 @@ private struct ConversationView: View {
     private var canSend: Bool { blockingReason == nil && destination == .chat && hasContent }
     private func sendDraft(mode: String? = nil) {
         guard canSend, let model = book.model else { return }
-        if dictation.isActive { dictation.stop() }
+        if dictation.isActive { endDictation() }
         let origin = book.composerID
         let original = drafts[origin]
         var message = original
@@ -268,13 +271,14 @@ private struct ConversationView: View {
             if book.submit(snapshot, photos: [], mode: mode) { finish() }
             return
         }
-        encoding = origin
+        guard encoding.insert(origin).inserted else { return }
         Task {
-            defer { if encoding == origin { encoding = nil } }
+            defer { encoding.remove(origin) }
             do {
                 let photos = try await Task.detached(priority: .userInitiated) {
                     try ComposerInputs.images(for: snapshot.attachments, model: model)
                 }.value
+                guard snapshot.attachments.allSatisfy({ drafts[origin].attachments.contains($0) }) else { return }
                 guard book.composerID == origin, book.model?.id == model.id else {
                     attachmentIssue[origin] = String(localized:"The chat or model changed while the photos were being prepared. Send again.")
                     return
@@ -306,7 +310,7 @@ private struct ConversationView: View {
     private var sheets: some View {
         navigationWithState
         .sheet(item:$reviewingChanges) { report in NavigationStack { TurnChangesView(report:report,folders:book.folders).toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { reviewingChanges = nil } } } } }
-        .sheet(isPresented:$showModelSheet,onDismiss:{ photoModels = false; restoreFocus() }) { ModelsView(book:book,photosOnly:photoModels).presentationDetents([.large]) }
+        .sheet(isPresented:$showModelSheet,onDismiss:{ photoModels = false; restoreFocus() }) { ModelsView(book:book,photosOnly:photoModels || attachments.contains(where:\.isPhoto)).presentationDetents([.large]) }
         .sheet(isPresented:$showChatInfo) { ConversationInfo(book:book) }
         // First run goes straight to provider setup instead of through an empty Models sheet.
         .sheet(isPresented:$showProviders,onDismiss:{ book.applyProviderChanges(); restoreFocus() }) {
@@ -400,28 +404,35 @@ private struct ConversationView: View {
                 let dirs = try FileManager.default.contentsOfDirectory(at:inbox,includingPropertiesForKeys:[.creationDateKey],options:.skipsHiddenFiles).sorted {
                     ((try? $0.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast) < ((try? $1.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast)
                 }
+                var failures = [String]()
                 for dir in dirs where UUID(uuidString:dir.lastPathComponent) != nil {
-                    let (text,items) = try await Task.detached(priority:.userInitiated) {
-                        let manifest = try JSONDecoder().decode(ShareInbox.self,from:Data(contentsOf:dir.appendingPathComponent("manifest.json")))
-                        var added = [DraftAttachment]()
-                        do {
-                            for path in manifest.files {
-                                let file = dir.appendingPathComponent(path)
-                                guard Folders.workspacePath(file,root:dir) == path else { throw CocoaError(.fileReadInvalidFileName) }
-                                added.append(try ComposerInputs.prepare(PickedDocument(file),folders:folders,id:UUID()))
-                            }
-                        } catch { added.forEach { $0.discard() }; throw error }
-                        return (manifest.text.joined(separator:"\n"),added)
-                    }.value
-                    var draft = drafts[composer]
-                    if !draft.receivedShares.contains(dir.lastPathComponent) {
-                        if !text.isEmpty { draft.text += (draft.text.isEmpty ? "" : "\n") + text }
-                        draft.attachments += items; draft.receivedShares.insert(dir.lastPathComponent)
-                        drafts[composer] = draft
-                    } else { items.forEach { $0.discard() } }
-                    try drafts.persist(composer)
-                    try FileManager.default.removeItem(at:dir)
-                    destination = .chat; compactChatOpen = true; column = .detail
+                    do {
+                        let (text,items) = try await Task.detached(priority:.userInitiated) {
+                            let manifest = try JSONDecoder().decode(ShareInbox.self,from:Data(contentsOf:dir.appendingPathComponent("manifest.json")))
+                            var added = [DraftAttachment]()
+                            do {
+                                for path in manifest.files {
+                                    let file = dir.appendingPathComponent(path)
+                                    guard Folders.workspacePath(file,root:dir) == path else { throw CocoaError(.fileReadInvalidFileName) }
+                                    added.append(try ComposerInputs.prepare(PickedDocument(file),folders:folders,id:UUID()))
+                                }
+                            } catch { added.forEach { $0.discard() }; throw error }
+                            return (manifest.text.joined(separator:"\n"),added)
+                        }.value
+                        var draft = drafts[composer]
+                        if !draft.receivedShares.contains(dir.lastPathComponent) {
+                            if !text.isEmpty { draft.text += (draft.text.isEmpty ? "" : "\n") + text }
+                            draft.attachments += items; draft.receivedShares.insert(dir.lastPathComponent)
+                            drafts[composer] = draft
+                        } else { items.forEach { $0.discard() } }
+                        try drafts.persist(composer)
+                        try FileManager.default.removeItem(at:dir)
+                        destination = .chat; compactChatOpen = true; column = .detail
+                    } catch { failures.append(error.localizedDescription) }
+                }
+                if let first = failures.first {
+                    book.noticeIsError = true
+                    book.noticeText = String(localized:"Couldn’t import \(failures.count) shared items. \(first)")
                 }
             } catch { book.noticeText = "Couldn’t finish importing the shared items. " + error.localizedDescription }
         }
@@ -538,6 +549,11 @@ private struct ConversationView: View {
     // MARK: Command palette
 
     private func openChat(_ session:SavedSession) {
+        let cwd = book.folders.first { $0.id == book.currentFolder }?.point ?? "/workspace"
+        if !session.id.isEmpty, session.id != book.sessionPath, !book.canStartSession || session.cwd != cwd {
+            externalReader = session
+            return
+        }
         destination = .chat
         column = .detail
         compactChatOpen = true
@@ -575,9 +591,14 @@ private struct ConversationView: View {
             items.append(PaletteEntry(id:"review",kind:.action,title:String(localized:"Review Files Changed"),symbol:"doc.badge.clock",keywords:"diff revert undo") { reviewingChanges = report })
         }
         if usesSplitNavigation {
-            items.append(PaletteEntry(id:"canvas-panel",kind:.action,title:showsCanvasPanel ? String(localized:"Hide Canvas Beside Chat") : String(localized:"Show Canvas Beside Chat"),
+            items.append(PaletteEntry(id:"canvas-panel",kind:.action,title:showsCanvasPanel && destination == .chat ? String(localized:"Hide Canvas Beside Chat") : String(localized:"Show Canvas Beside Chat"),
                                       symbol:"sidebar.right",keywords:"panel split") {
-                if canvasPanelFits { withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel.toggle() } } else { destination = .canvas; column = .detail }
+                let hide = destination == .chat && showsCanvasPanel
+                column = .detail
+                if canvasPanelFits {
+                    destination = .chat
+                    withAnimation(reduceMotion ? nil : .pocketLayout(false)) { showCanvasPanel = !hide }
+                } else { destination = .canvas }
             })
         }
         items.append(PaletteEntry(id:"models",kind:.action,title:String(localized:"Choose Model"),symbol:"cpu",keywords:"provider") { showModelSheet = true })
@@ -712,9 +733,9 @@ private struct ConversationView: View {
             book.searchServiceChanged()
         }
         .onChange(of:destination) {
-            if destination != .chat { writing = false } else { unreadReply = false }
+            if destination != .chat { writing = false; endDictation() } else { unreadReply = false }
             // Leaving Folders without choosing one cancels "return to Chat after changing folder".
-            if destination != .folders && destination != .chat { returnAfterFolderChange = false }
+            if destination != .folders { returnAfterFolderChange = false }
         }
     }
     private var chatFocusNavigation:some View {
@@ -750,7 +771,7 @@ private struct ConversationView: View {
     private var navigationWithState:some View {
         let folderIDs:[UUID] = book.folders.map(\.id)
         return chatFocusNavigation
-            .onChange(of:book.transcriptIdentity) { matchIndex = 0; expandedActivities.removeAll(); disclosures.reset() }
+            .onChange(of:book.transcriptIdentity) { finding = false; transcriptQuery = ""; matches = []; matchIndex = 0; expandedActivities.removeAll(); disclosures.reset(); searchDisclosures.reset() }
             .onChange(of:folderIDs) { terminals.keepFolders(Set(folderIDs)) }
             .onChange(of:book.currentFolder) {
                 if returnAfterFolderChange { returnAfterFolderChange = false; destination = .chat; compactChatOpen = true; column = .detail }
@@ -764,11 +785,9 @@ private struct ConversationView: View {
                 } detail: {
                     ZStack {
                         // Chat stays mounted so returning to it keeps its scroll position and open disclosures.
-                        chatWithCanvas.opacity(destination == .chat ? 1 : 0).allowsHitTesting(destination == .chat)
-                            .accessibilityHidden(destination != .chat).disabled(destination != .chat)
+                        chatWithCanvas
                         if destination == .browser { browserScreen }
                         if destination == .terminal { terminal }
-                        if destination == .canvas { canvas }
                         if destination == .folders { FolderView(book:book,terminals:terminals) }
                     }.navigationTitle(destination == .chat ? chatTitle : String(localized:destination.title))
                      .navigationBarTitleDisplayMode(.inline)
@@ -808,12 +827,12 @@ private struct ConversationView: View {
                         .tabItem { Label("Terminal",systemImage:Destination.terminal.symbol) }.tag(Destination.terminal)
                     NavigationStack { FolderView(book:book,terminals:terminals) }
                         .tabItem { Label("Folders",systemImage:Destination.folders.symbol) }.tag(Destination.folders)
-                    NavigationStack { canvas }
+                    NavigationStack { canvas.navigationTitle("Canvas").navigationBarTitleDisplayMode(.inline) }
                         .tabItem { Label("Canvas",systemImage:Destination.canvas.symbol) }.tag(Destination.canvas)
                 }
                 // Leaving the chat (a tab, Manage Folders) closes the drawer; opening it puts the keyboard away.
                 .onChange(of:destination) { if destination != .chat && !compactChatOpen { compactChatOpen = true } }
-                .onChange(of:compactChatOpen) { if !compactChatOpen { writing = false } }
+                .onChange(of:compactChatOpen) { if !compactChatOpen { writing = false; endDictation() } }
     }
     private func askFromCanvas(_ request:String) {
         // A starter from the empty canvas lands in the composer, ready to send or edit.
@@ -828,26 +847,42 @@ private struct ConversationView: View {
     }
     /// The panel needs 320 points and the chat beside it at least 360.
     private var canvasPanelFits:Bool { chatWidth >= 680 }
-    /// Stays mounted while another tab is open, so the page keeps its state; it only pauses off screen.
+    /// Keep the split width while other sections cover the chat.
     private var showsCanvasPanel:Bool { usesSplitNavigation && showCanvasPanel && canvasPanelFits }
     /// On iPad the canvas can sit beside the chat, so the page updates in view while Pi works on it.
     private var chatWithCanvas: some View {
-        HStack(spacing:0) {
+        let standalone = destination == .canvas
+        let visible = standalone || (destination == .chat && showsCanvasPanel)
+        let panelWidth = showsCanvasPanel ? min(max(320,chatWidth * 0.42),chatWidth - 360) : 0
+        // The panel and full-width page share one view identity, including its
+        // live DOM, navigation delegate, pending prompts and scroll position.
+        return ZStack(alignment:.trailing) {
             conversation
-            if showsCanvasPanel {
-                Divider().ignoresSafeArea()
-                LiveCanvas(book:book,visible:destination == .chat,chat:{},ask:askFromCanvas,embedded:true,
-                           close:{ withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel = false } },
+                .padding(.trailing,panelWidth)
+                .opacity(destination == .chat ? 1 : 0)
+                .allowsHitTesting(destination == .chat)
+                .accessibilityHidden(destination != .chat).disabled(destination != .chat)
+            if canvasMounted || visible {
+                LiveCanvas(book:book,visible:visible,chat:{ destination = .chat; column = .detail },
+                           ask:askFromCanvas,embedded:!standalone,
+                           close:{ withAnimation(reduceMotion ? nil : .pocketLayout(false)) { showCanvasPanel = false } },
                            expand:{ destination = .canvas; column = .detail })
-                    .containerRelativeFrame(.horizontal) { length,_ in min(max(320,length * 0.42),max(320,length - 360)) }
-                    .transition(.move(edge:.trailing))
+                    .frame(width:standalone || panelWidth == 0 ? nil : panelWidth)
+                    .overlay(alignment:.leading) {
+                        if !standalone {
+                            Rectangle().fill(Color(uiColor:.separator)).frame(width:1).ignoresSafeArea().allowsHitTesting(false)
+                        }
+                    }
+                    .opacity(visible ? 1 : 0).allowsHitTesting(visible).accessibilityHidden(!visible)
+                    .onAppear { canvasMounted = true }
+                    .transition(.opacity)
             }
         }
         .onGeometryChange(for:CGFloat.self) { proxy in proxy.size.width } action: { width in chatWidth = width }
     }
     /// From a tool step that edited the canvas: beside the chat when there's room, otherwise the Canvas tab.
     private func openCanvas() {
-        if usesSplitNavigation && canvasPanelFits { withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel = true } }
+        if usesSplitNavigation && canvasPanelFits { withAnimation(reduceMotion ? nil : .pocketLayout(false)) { showCanvasPanel = true } }
         else { destination = .canvas; column = .detail }
     }
     private var browserScreen: some View {
@@ -928,7 +963,7 @@ private struct ConversationView: View {
         }.multilineTextAlignment(.center).padding(.horizontal,24).padding(.vertical,32).frame(maxWidth:440)
          .frame(maxWidth:.infinity,minHeight:geometry.size.height,alignment:.center)
          .contentShape(Rectangle()).onTapGesture { writing = false }
-        }.scrollBounceBehavior(.always).scrollDismissesKeyboard(.immediately).dismissesKeyboardOnDrag { writing = false } }
+        }.scrollBounceBehavior(.always).scrollDismissesKeyboard(.interactively) }
     }
     private var chatTranscript:some View {
         GeometryReader { viewport in
@@ -954,43 +989,54 @@ private struct ConversationView: View {
          .onAppear { restoreReadingPosition(proxy) }
          .onChange(of:chatKey) { restoreReadingPosition(proxy) }
          .onDisappear { saveReadingPosition() }
-         .simultaneousGesture(TapGesture().onEnded { writing = false }).accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail,distant:$distantTail) { writing = false }.scrollDismissesKeyboard(.immediately)
+         .simultaneousGesture(TapGesture().onEnded { writing = false }).accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail,distant:$distantTail).scrollBounceBehavior(.always).scrollDismissesKeyboard(.interactively)
     }
     private func searchableTimeline(_ viewport:GeometryProxy,_ proxy:ScrollViewProxy) -> some View {
         messageList(viewport,proxy)
         .safeAreaInset(edge:.top) {
             if finding {
-                let found:[Int] = matches
-                FindInChatBar(query:$transcriptQuery,status:findStatus(found),canStep:found.count >= 2,step:{ (delta:Int) in moveMatch(delta) }) {
-                    finding = false; transcriptQuery = ""
+                VStack(spacing:0) {
+                    FindInChatBar(query:$transcriptQuery,status:findStatus,canStep:matches.count >= 2,step:moveMatch) {
+                        finding = false; transcriptQuery = ""; matches = []; searchDisclosures.reset()
+                    }
+                    if matches.indices.contains(matchIndex) {
+                        Text(matches[matchIndex].excerpt).lineLimit(2).font(.footnote)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                            .padding(.horizontal,16).padding(.bottom,6).background(.bar)
+                    }
                 }
             }
         }
-        .onChange(of:transcriptQuery) { _,_ in matchIndex = 0; revealMatch(proxy) }
+        .onChange(of:transcriptQuery) { matches = []; matchIndex = 0; searchDisclosures.reset() }
+        .task(id:searchRequest) { await refreshMatches(proxy) }
         .onChange(of:matchIndex) { _,_ in revealMatch(proxy) }
+    }
+    private var canFollowTail:Bool {
+        destination == .chat && followsTail && !draggingComposer && !composerFocus.dragging
     }
     private func scrollTimeline(_ viewport:GeometryProxy,_ proxy:ScrollViewProxy) -> some View {
         searchableTimeline(viewport,proxy)
         .onChange(of:book.lines.last?.steps.count) {
-            if #unavailable(iOS 18.0), destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) }
+            if #unavailable(iOS 18.0), canFollowTail { proxy.scrollTo("bottom",anchor:.bottom) }
         }
         .onChange(of:book.stream.hasText) { _,streaming in
-            if streaming && destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) }
+            if streaming && canFollowTail { proxy.scrollTo("bottom",anchor:.bottom) }
         }
         .onChange(of:book.lines.count + book.pending.count) {
-            guard destination == .chat, followsTail else { return }
+            guard canFollowTail else { return }
             withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
         }
-        .onChange(of:destination) { if destination == .chat && followsTail { proxy.scrollTo("bottom",anchor:.bottom) } }
+        .onChange(of:destination) { if canFollowTail { proxy.scrollTo("bottom",anchor:.bottom) } }
         // Only when the keyboard rises; dismissing it by dragging must not yank the transcript back under the finger.
-        .onChange(of:writing) { _,now in if now && followsTail { proxy.scrollTo("bottom",anchor:.bottom) } }
+        .onChange(of:writing) { _,now in if now && canFollowTail { proxy.scrollTo("bottom",anchor:.bottom) } }
         // Focus moves before the keyboard and the composer finish rising, so following the latest message means
         // scrolling again once they have; otherwise the newest lines end up behind the composer.
-        .modifier(FollowsInsetGrowth(follows:followsTail && destination == .chat) {
+        .modifier(FollowsInsetGrowth(follows:canFollowTail) {
+            guard canFollowTail else { return }
             withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
         })
         .onChange(of:book.busy) { wasBusy,busy in
-            if wasBusy && !busy && followsTail && destination == .chat {
+            if wasBusy && !busy && canFollowTail {
                 proxy.scrollTo("bottom",anchor:.bottom)
             }
         }
@@ -1088,16 +1134,16 @@ private struct ConversationView: View {
         let lines = book.lines
         let streaming = book.stream.hasText
         let active = book.busy ? Line.activityIndex(in:lines,after:book.workStart) : nil
-        // One full-text scan per render, not one per row.
-        let found = matches
-        let highlighted = finding && !transcriptQuery.isEmpty && found.indices.contains(matchIndex) ? found[matchIndex] : nil
+        let highlighted = finding && matches.indices.contains(matchIndex) ? matches[matchIndex].row : nil
         ForEach(visibleRows(lines)) { row in
             switch row.content {
             case .pending(let prompt):
                 pendingRow(prompt).padding(.vertical,5)
             case .message(let index):
             let line = lines[index]
-            TranscriptLine(line:line,working:index == active,expanded:activityExpansion(line.id),onSelection:{ followsTail = false },
+            TranscriptLine(line:line,conversationID:book.sessionPath ?? book.composerID.uuidString,
+                               searchTerm:highlighted == index ? transcriptQuery : "",working:index == active,
+                               expanded:highlighted == index ? searchDisclosures.binding("activity",initial:true) : activityExpansion(line.id),onSelection:{ followsTail = false },
                            continueReply:index == lines.count - 1 && canContinue ? { continueResponse() } : nil,
                            branch:line.kind == .user && book.canStartSession && line.entryID != nil ? { book.branch(from:line) } : nil,
                            rewind:line.kind == .user && book.canStartSession && line.entryID != nil ? { requestRewind(line) } : nil,
@@ -1105,7 +1151,7 @@ private struct ConversationView: View {
                                let cwd = book.folders.first { $0.id == book.currentFolder }?.point ?? "/workspace"
                                if let url = WorkspacePath.url(path,folders:book.folders,cwd:cwd) { previewFile = url }
                                else { book.noticeText = "Reconnect the file’s folder to preview it." }
-                           },memory:disclosures,authorName:line.authorModel.flatMap { id in book.models.first { $0.model == id || $0.id == id }?.name },
+                           },memory:highlighted == index ? searchDisclosures : disclosures,authorName:line.authorModel.flatMap { id in book.models.first { $0.model == id || $0.id == id }?.name },
                            openCanvas:line.touchesCanvas ? { openCanvas() } : nil) { url in
                 do { try book.openSource(url); destination = .browser }
                 catch { book.problem = error.localizedDescription }
@@ -1174,16 +1220,34 @@ private struct ConversationView: View {
         }
         return rows
     }
-    private var matches:[Int] {
-        guard finding && !transcriptQuery.isEmpty else { return [] }
-        return book.lines.indices.filter { i in
-            let row = book.lines[i]
-            return row.text.localizedStandardContains(transcriptQuery) || row.steps.contains { $0.summary.localizedStandardContains(transcriptQuery) || $0.result?.localizedStandardContains(transcriptQuery) == true }
-        }
+    private struct SearchRequest:Equatable {
+        let query:String
+        let transcript:UUID
+        let count:Int
+        let steps:Int
+        let result:String?
+        let busy:Bool
     }
-    private func findStatus(_ found:[Int]) -> String? {
+    private var searchRequest:SearchRequest {
+        SearchRequest(query:finding ? transcriptQuery : "",transcript:book.transcriptIdentity,
+                      count:book.lines.count,steps:book.lines.last?.steps.count ?? 0,
+                      result:finding ? book.lines.last?.steps.last?.result : nil,busy:book.busy)
+    }
+    @MainActor private func refreshMatches(_ proxy:ScrollViewProxy) async {
+        let request = searchRequest
+        guard !request.query.isEmpty else { matches = []; matchIndex = 0; searchDisclosures.reset(); return }
+        do { try await Task.sleep(for:.milliseconds(120)) } catch { return }
+        let lines = book.lines
+        let work = Task.detached(priority:.userInitiated) { TranscriptMatch.find(request.query,in:lines) }
+        let results = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        guard !Task.isCancelled, request == searchRequest else { return }
+        matches = results
+        matchIndex = min(matchIndex,max(0,results.count-1))
+        revealMatch(proxy)
+    }
+    private var findStatus:String? {
         guard !transcriptQuery.isEmpty else { return nil }
-        return found.isEmpty ? String(localized:"No matches") : String(localized:"\(matchIndex+1) of \(found.count)")
+        return matches.isEmpty ? String(localized:"No matches") : String(localized:"\(matchIndex+1) of \(matches.count)")
     }
     private func moveMatch(_ delta:Int) {
         guard !matches.isEmpty else { return }
@@ -1191,10 +1255,28 @@ private struct ConversationView: View {
     }
     private func revealMatch(_ proxy:ScrollViewProxy) {
         guard matches.indices.contains(matchIndex) else { return }
-        let match = matches[matchIndex]; windowCount = max(windowCount,book.lines.count-match)
+        let match = matches[matchIndex]
+        guard book.lines.indices.contains(match.row) else { return }
+        let line = book.lines[match.row]
+        searchDisclosures.reset()
+        if let step = match.step, line.steps.indices.contains(step) {
+            searchDisclosures.binding("step." + (line.steps[step].id ?? String(step))).wrappedValue = true
+        }
+        if line.kind == .summary { searchDisclosures.binding("summary.\(line.id)").wrappedValue = true }
+        windowCount = max(windowCount,book.lines.count - match.row)
         followsTail = false
-        DispatchQueue.main.async { proxy.scrollTo("message." + String(match),anchor:.center) }
+        DispatchQueue.main.async {
+            guard finding else { return }
+            proxy.scrollTo("message." + String(match.row),anchor:.top)
+            if let step = match.step {
+                DispatchQueue.main.async {
+                    guard finding, matches.indices.contains(matchIndex), matches[matchIndex].row == match.row, matches[matchIndex].step == step else { return }
+                    proxy.scrollTo("found-step." + String(step),anchor:.top)
+                }
+            }
+        }
     }
+
     /// Continue and Continue Response appear only when Pi can take the message straight away.
     private var canContinue:Bool {
         guard book.ready, book.model != nil, book.history.error == nil else { return false }
@@ -1241,7 +1323,7 @@ private struct ConversationView: View {
                 Button(showsCanvasPanel ? "Hide Canvas" : "Show Canvas",systemImage:"sidebar.right") {
                     // Too narrow for a panel (Split View, Slide Over): open the full canvas instead.
                     guard canvasPanelFits else { destination = .canvas; column = .detail; return }
-                    withAnimation(.pocketLayout(reduceMotion)) { showCanvasPanel.toggle() }
+                    withAnimation(reduceMotion ? nil : .pocketLayout(false)) { showCanvasPanel.toggle() }
                 }.accessibilityIdentifier("toggle-canvas-panel")
             }
         }
@@ -1261,7 +1343,7 @@ private struct ConversationView: View {
                     let pinned = book.pinnedSessions.contains(session.id)
                     Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
                     Button("Rename…",systemImage:"pencil") { proposedTitle = session.name; renameChat = true }
-                    Button("Duplicate",systemImage:"plus.square.on.square") { book.send("clone") }.disabled(!book.canStartSession)
+                    Button("Duplicate",systemImage:"plus.square.on.square") { book.duplicateSession() }.disabled(!book.canStartSession)
                     if let url = book.sessionFile(session.id) {
                         ShareLink(item:ChatExport(title:session.name,file:url),preview:SharePreview(session.name)) { Label("Export as Markdown…",systemImage:"doc.richtext") }
                         ShareLink(item:url) { Label("Export Session File…",systemImage:"square.and.arrow.up") }
@@ -1416,10 +1498,6 @@ private struct ConversationView: View {
         .buttonStyle(.plain).accessibilityIdentifier("Choose model").accessibilityLabel("Model")
         .accessibilityInputLabels([Text(book.displayedModel?.name ?? book.modelName),Text("Choose model")])
         .accessibilityValue(modelDescription)
-        .composerPicker(presentation:$modelPresentation,preferred:pickerStyle,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
-                        height:460,detent:$modelDetent, onDismiss:{ modelDetent = initialModelDetent; restoreFocus() }) {
-                ModelsView(book:book)
-            }
     }
     /// While the draft is empty, the reason Send is unavailable reads as the placeholder instead of a caption.
     private var composerPrompt:String {
@@ -1431,7 +1509,8 @@ private struct ConversationView: View {
     /// At rest the composer is one row, as in Messages: Add, the field, and the mic (Stop while Pi works). It opens to
     /// two rows, with the model, while you write, once there's something to send, or when the model needs attention.
     private var compactComposer:Bool {
-        if writing || hasContent || dictation.isActive || typeSize.isAccessibilitySize { return false }
+        if writing || modelPresentation != nil || (commandPresentation != nil && focusAfterPicker != nil) { return false }
+        if hasContent || dictation.isActive || typeSize.isAccessibilitySize { return false }
         if book.model == nil || book.unavailableModel != nil { return false }
         return !book.configuredProviders.isEmpty
     }
@@ -1464,20 +1543,6 @@ private struct ConversationView: View {
         // A Menu label is drawn in the tint colour unless the tint itself is neutral.
         .tint(Color.primary).menuIndicator(.hidden)
         .accessibilityLabel("Add to Message").accessibilityInputLabels(["Add","Attach","Add to Message"])
-        .composerPicker(presentation:$commandPresentation,preferred:pickerStyle,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
-                        height:searchPanel ? 490 : (book.commands.isEmpty ? 300 : 420),
-                        onDismiss:restoreFocus) {
-            if searchPanel {
-                WebSearchPanel(open:{ link in
-                    do { try book.openSource(link); commandPresentation = nil; destination = .browser }
-                    catch { book.problem = error.localizedDescription }
-                },insert:{ link in composerFocus.insertLink(link,fallback:draftBinding) },popover:usePopover)
-            } else {
-                CommandsView(commands:book.commands, loaded:book.commandsLoaded, popover:usePopover) { command in
-                    composerFocus.insert("/" + command.name + " ", fallback: draftBinding, prefix: true); commandPresentation = nil
-                }
-            }
-        }
     }
     @ViewBuilder private var sendButton:some View {
         if book.busy {
@@ -1501,14 +1566,20 @@ private struct ConversationView: View {
                 .keyboardShortcut(.return,modifiers:.command).disabled(!canSend)
         }
     }
+    private func endDictation() {
+        dictationOwner = nil
+        if dictation.isActive { dictation.stop() }
+    }
     /// Dictation: the words stream into the draft after whatever was already typed.
     private var micButton:some View {
         Button {
-            if dictation.isActive { dictation.stop() }
+            if dictation.isActive { endDictation() }
             else {
                 // A previous dictation error shouldn't linger once the person tries again.
                 if let old = dictation.problem, attachmentIssue[book.composerID] == old { attachmentIssue[book.composerID] = nil }
-                dictationBase = draft; dictation.toggle()
+                dictationBase = draft; lastDictatedDraft = draft
+                dictationOwner = book.composerID
+                dictation.toggle()
             }
         } label: {
             Image(systemName:dictation.isActive ? "waveform" : "mic")
@@ -1549,15 +1620,34 @@ private struct ConversationView: View {
         }.scrollIndicators(.hidden)
     }
     private var composer: some View {
+        KeyboardDragSurface(enabled:writing,tracking:$draggingComposer) { composerContents }
+            .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,PocketSpacing.section).padding(.bottom,PocketSpacing.small)
+    }
+    private var extensionDetails: some View {
+        NavigationStack {
+            List {
+                ForEach(book.extensionStatus.keys.sorted(),id:\.self) { key in
+                    Section(key) { Text(verbatim:book.extensionStatus[key] ?? "").textSelection(.enabled) }
+                }
+                ForEach(book.extensionWidgets.keys.sorted(),id:\.self) { key in
+                    Section(key) { Text(verbatim:(book.extensionWidgets[key] ?? []).joined(separator:"\n")).textSelection(.enabled) }
+                }
+            }
+            .navigationTitle("Extension Details")
+            .toolbar { ToolbarItem(placement:.confirmationAction) { SheetClose { showExtensionDetails = false } } }
+        }.presentationDetents([.medium,.large])
+    }
+    private var composerContents: some View {
         VStack(alignment:.leading,spacing:PocketSpacing.small) {
             // A Group, not a stack: absent rows must not leave stack spacing above the text field.
             Group {
                 if !suggestions.isEmpty { suggestionRow.transition(.opacity) }
-                ForEach(book.extensionStatus.keys.sorted(),id:\.self) { key in
-                    if let text = book.extensionStatus[key] { Text(verbatim:text).font(.caption).foregroundStyle(.secondary) }
-                }
-                ForEach(book.extensionWidgets.keys.sorted(),id:\.self) { key in
-                    DisclosureGroup(key) { Text(verbatim:(book.extensionWidgets[key] ?? []).joined(separator:"\n")).textSelection(.enabled) }
+                if !book.extensionStatus.isEmpty || !book.extensionWidgets.isEmpty {
+                    Button { showExtensionDetails = true } label: {
+                        Label(book.extensionStatus.sorted { $0.key < $1.key }.first?.value ?? String(localized:"Extension Details"),
+                              systemImage:"puzzlepiece.extension")
+                        .font(.footnote).lineLimit(1).frame(minHeight:44)
+                    }.accessibilityHint("Show extension details")
                 }
                 attachmentStrip
                 if let issue = attachmentIssue[book.composerID] { IssueLabel(issue).font(.caption) }
@@ -1575,7 +1665,7 @@ private struct ConversationView: View {
             // The field keeps one place in this row in both layouts, so it never loses focus when the layout changes.
             HStack(spacing:PocketSpacing.small) {
                 if compact { addMenu.transition(.opacity) }
-                ChatDraftField(text:Binding(get:{ drafts[editorID].text },set:{ drafts[editorID].text = $0 }),focused:$writing,identity:editorID,
+                ChatDraftField(text:Binding(get:{ drafts[editorID].text },set:{ if dictationOwner != nil { endDictation() }; drafts[editorID].text = $0 }),focused:$writing,identity:editorID,
                                prompt:composerPrompt,input:composerFocus,canSend:canSend,maximumHeight:heightClass == .compact ? 96 : typeSize.isAccessibilitySize ? 160 : 192,receive:{ add($0, to: editorID) }, complete: acceptSuggestion, selectionChanged:{ if completion.caret != $0 { completion.caret = $0 } }, submit:{ sendDraft() })
                     .padding(.horizontal,compact ? 0 : composerInset).padding(.top,compact ? 0 : PocketSpacing.tight)
                 if compact {
@@ -1589,28 +1679,51 @@ private struct ConversationView: View {
                     if !typeSize.isAccessibilitySize { modelChip }
                     Spacer(minLength:0)
                     // The mic stands in for Send until there's something to send, as in Messages.
-                    if dictation.isActive || (!hasContent && !book.busy) { micButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
-                    if book.busy { stopButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
-                    if hasContent { sendButton.transition(.scale(scale:0.6).combined(with:.opacity)) }
+                    if dictation.isActive || (!hasContent && !book.busy) { micButton.transition(reduceMotion ? .opacity : .scale(scale:0.85).combined(with:.opacity)) }
+                    if book.busy { stopButton.transition(reduceMotion ? .opacity : .scale(scale:0.85).combined(with:.opacity)) }
+                    if hasContent { sendButton.transition(reduceMotion ? .opacity : .scale(scale:0.85).combined(with:.opacity)) }
                 }
                 .animation(.pocketLayout(reduceMotion),value:hasContent)
                 .animation(.pocketLayout(reduceMotion),value:dictation.isActive)
-                // A downward swipe on the controls puts the keyboard away; the text view handles its own area.
-                .dismissKeyboardOnDownwardSwipe(while:writing) { writing = false }
                 .transition(.opacity)
             }
         }.padding(.horizontal,PocketSpacing.control).padding(.vertical,PocketSpacing.small)
-        .animation(.pocketLayout(reduceMotion),value:compactComposer)
+        .animation(reduceMotion ? nil : .pocketLayout(false),value:compactComposer)
         .pocketSurface(background:surface)
         .overlay { composerOutline }
+        .sheet(isPresented:$showExtensionDetails) { extensionDetails }
+        .composerPicker(presentation:$modelPresentation,preferred:pickerStyle,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
+                        height:460,detent:$modelDetent, onDismiss:{ modelDetent = initialModelDetent; restoreFocus() }) {
+                ModelsView(book:book,photosOnly:attachments.contains(where:\.isPhoto))
+            }
+        .composerPicker(presentation:$commandPresentation,preferred:pickerStyle,largeText:typeSize.isAccessibilitySize,width:pickerWidth,
+                        height:searchPanel ? 490 : (book.commands.isEmpty ? 300 : 420),
+                        onDismiss:restoreFocus) {
+            if searchPanel {
+                WebSearchPanel(open:{ link in
+                    do { try book.openSource(link); commandPresentation = nil; destination = .browser }
+                    catch { book.problem = error.localizedDescription }
+                },insert:{ link in composerFocus.insertLink(link,fallback:draftBinding) },popover:usePopover)
+            } else {
+                CommandsView(commands:book.commands, loaded:book.commandsLoaded, popover:usePopover) { command in
+                    composerFocus.insert("/" + command.name + " ", fallback: draftBinding, prefix: true); commandPresentation = nil
+                }
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius:PocketCorner.panel,style:.continuous))
         .task(id:completionToken?.value) { await updateFileSuggestions() }
         .onChange(of:dictation.transcript) { _,heard in
-            guard !heard.isEmpty else { return }
-            draft = dictationBase.isEmpty ? heard : dictationBase + (dictationBase.hasSuffix(" ") || dictationBase.hasSuffix("\n") ? "" : " ") + heard
+            guard !heard.isEmpty, dictationOwner == book.composerID, draft == lastDictatedDraft else { return }
+            lastDictatedDraft = dictationBase.isEmpty ? heard : dictationBase + (dictationBase.hasSuffix(" ") || dictationBase.hasSuffix("\n") ? "" : " ") + heard
+            draft = lastDictatedDraft
         }
-        .onChange(of:dictation.problem) { _,problem in if let problem { attachmentIssue[book.composerID] = problem } }
-        .onChange(of:book.composerID) { if dictation.isActive { dictation.stop() } }
+        .onChange(of:dictation.problem) { _,problem in
+            if let problem, dictationOwner == book.composerID { attachmentIssue[book.composerID] = problem }
+        }
+        .onChange(of:book.composerID) { endDictation() }
+        .onChange(of:draft) { _,new in
+            if dictation.isActive && new != lastDictatedDraft { endDictation() }
+        }
         .haptic(.impact(weight:.light),trigger:dictation.isActive)
         // A message leaving, a new chat, a model change and Pi finishing each have their own feel.
         .haptic(.impact(weight:.light,intensity:0.8),trigger:sentMessages)
@@ -1618,7 +1731,6 @@ private struct ConversationView: View {
         .haptic(.selection,trigger:book.model?.id) { old,new in old != nil && new != nil }
         .haptic(.impact(flexibility:.soft,intensity:0.7),trigger:book.busy) { old,new in old && !new && book.runtimeFailure == nil }
         .haptic(.impact, trigger: book.stopping) { _,new in new }
-        .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,PocketSpacing.section).padding(.bottom,PocketSpacing.small)
         .animation(.pocketLayout(reduceMotion),value:attachments.count)
         .animation(.pocketLayout(reduceMotion),value:book.busy)
         .animation(.pocketLayout(reduceMotion),value:showsBlockingCaption)
@@ -1626,7 +1738,7 @@ private struct ConversationView: View {
     }
     private var composerOutline:some View {
         RoundedRectangle(cornerRadius:PocketCorner.panel,style:.continuous)
-            .strokeBorder(writing ? inkAccent.opacity(0.55) : Color.primary.opacity(contrast == .increased ? 0.48 : 0.12),lineWidth:writing ? 1.25 : 1)
+            .strokeBorder(writing ? inkAccent.opacity(contrast == .increased ? 0.65 : 0.24) : Color.primary.opacity(contrast == .increased ? 0.48 : 0.12),lineWidth:contrast == .increased ? 1.25 : 0.75)
             .animation(.pocketLayout(reduceMotion),value:writing)
             .allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -1637,7 +1749,7 @@ private extension View {
         if #available(iOS 26,*) { safeAreaBar(edge:.bottom,spacing:0) { bar().background { ComposerFade() } } }
         else { safeAreaInset(edge:.bottom,spacing:0) { bar().background { ComposerFade() } } }
     }
-    @ViewBuilder func chatScroll(followsTail:Binding<Bool>,distant:Binding<Bool>,dragged:@escaping () -> Void) -> some View {
+    @ViewBuilder func chatScroll(followsTail:Binding<Bool>,distant:Binding<Bool>) -> some View {
         if #available(iOS 18.0, *) {
             defaultScrollAnchor(.bottom,for:.initialOffset)
                 .defaultScrollAnchor(.top,for:.alignment)
@@ -1646,7 +1758,7 @@ private extension View {
                     geometry.contentSize.height - geometry.visibleRect.maxY > 80
                 } action: { _,far in distant.wrappedValue = far }
                 .onScrollPhaseChange { old,new,context in
-                    if new == .interacting { followsTail.wrappedValue = false; dragged() }
+                    if new == .interacting { followsTail.wrappedValue = false }
                     if new == .idle {
                         followsTail.wrappedValue = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 72
                     }
@@ -1684,11 +1796,16 @@ private struct FollowsInsetGrowth:ViewModifier {
 /// Messages fade out just above the composer and stay hidden below it, under the tab bar, instead of showing through
 /// the gaps at full strength.
 private struct ComposerFade:View {
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var backdrop:Color {
+        PocketBackground.color.opacity(opaque || contrast == .increased ? 1 : 0.72)
+    }
     var body:some View {
         VStack(spacing:0) {
-            LinearGradient(colors:[PocketBackground.color.opacity(0),PocketBackground.color],startPoint:.top,endPoint:.bottom)
+            LinearGradient(colors:[PocketBackground.color.opacity(0),backdrop],startPoint:.top,endPoint:.bottom)
                 .frame(height:PocketSpacing.page + PocketSpacing.small)
-            PocketBackground.color
+            backdrop
         }
         .padding(.top,-PocketSpacing.small)
         .ignoresSafeArea(.container,edges:.bottom)

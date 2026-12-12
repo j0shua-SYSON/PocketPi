@@ -156,4 +156,47 @@ final class QualityOfLifeTests: XCTestCase {
         let older = try JSONDecoder().decode(AgentControls.self,from:Data("{\"version\":2}".utf8))
         XCTAssertEqual(older.allowedCommands, [])
     }
+
+    func testShareNamesAndRepositoryComponents() {
+        for name in [".", "..", "README.md", "chat.jsonl"] {
+            XCTAssertEqual(ChatExport.filename(name), "Chat")
+        }
+        XCTAssertNil(GitHubRepository.parse("https://github.com/octo/tools/issues/1"))
+        XCTAssertNil(GitHubRepository.parse("git@github.com:../tools.git"))
+    }
+
+    func testExplicitLegacyPermissionSurvivesMigration() throws {
+        let controls = try JSONDecoder().decode(AgentControls.self,from:Data(#"{"fileChanges":"ask","browserChanges":"deny"}"#.utf8))
+        XCTAssertEqual(controls.commands,"ask")
+        XCTAssertEqual(controls.browserChanges,"deny")
+    }
+
+    @MainActor func testRequestFramingAndIncompleteReads() throws {
+        func request(_ headers:String,body:String = "") -> Data {
+            Data("POST /mcp HTTP/1.1\r\n\(headers)\r\n\r\n\(body)".utf8)
+        }
+        XCTAssertNil(try PocketServer.parse(request("Content-Length: 4",body:"ok")))
+        XCTAssertEqual(try PocketServer.parse(request("Content-Length: 2",body:"ok"))?.body,Data("ok".utf8))
+        for invalid in ["Content-Length: -1","Content-Length: invalid","Content-Length: 99999999999999999999999",
+                        "Content-Length: 1\r\nContent-Length: 2","Transfer-Encoding: chunked"] {
+            XCTAssertThrowsError(try PocketServer.parse(request(invalid)))
+        }
+    }
+
+    @MainActor func testInvalidSetupPreservesExistingFiles() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at:root) }
+        let state = root.appendingPathComponent("Pi"), incoming = root.appendingPathComponent("Incoming")
+        for dir in [state,incoming] { try fm.createDirectory(at:dir,withIntermediateDirectories:true) }
+        let current = state.appendingPathComponent("SOUL.md")
+        try Data("original".utf8).write(to:current)
+        try Data("replacement".utf8).write(to:incoming.appendingPathComponent("SOUL.md"))
+        let settings = incoming.appendingPathComponent("settings.json")
+        try Data("[".utf8).write(to:settings)
+        XCTAssertThrowsError(try PiSetupView.installSetup(from:incoming,state:state))
+        XCTAssertEqual(try Data(contentsOf:current),Data("original".utf8))
+        try Data("{}".utf8).write(to:settings)
+        XCTAssertEqual(try PiSetupView.installSetup(from:incoming,state:state),1)
+        XCTAssertEqual(try Data(contentsOf:current),Data("replacement".utf8))
+    }
 }

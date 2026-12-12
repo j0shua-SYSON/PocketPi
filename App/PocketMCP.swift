@@ -165,9 +165,11 @@ import Security
             return [Self.text(try Self.read(args["path"] as? String ?? ""))]
         case "write_file":
             guard writeFiles else { throw PocketError(String(localized:"Changing PocketPi Files is turned off for MCP.")) }
-            let target = try Self.file(args["path"] as? String ?? "")
+            guard let path = args["path"] as? String, !path.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                  let content = args["content"] as? String else { throw PocketError("A file path and text content are required.") }
+            let target = try Self.file(path)
             try FileManager.default.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true)
-            try Data((args["content"] as? String ?? "").utf8).write(to:target,options:.atomic)
+            try Data(content.utf8).write(to:target,options:.atomic)
             return [Self.text("Wrote " + (args["path"] as? String ?? ""))]
         case "ask_pi":
             guard tasks else { throw PocketError(String(localized:"Sending tasks to Pi is turned off for MCP.")) }
@@ -180,7 +182,13 @@ import Security
                 throw PocketError(String(localized:"Pi couldn’t take the message. It may be starting, have no model chosen, or have reached the daily spending limit."))
             }
             let deadline = Date().addingTimeInterval(50)
-            while book.busy && Date() < deadline { try? await Task.sleep(for:.seconds(1)) }
+            let composer = book.composerID, submission = book.submissionID
+            while book.busy && Date() < deadline && book.composerID == composer && book.submissionID == submission {
+                try await Task.sleep(for:.seconds(1))
+            }
+            guard book.composerID == composer, book.submissionID == submission, tasks else {
+                throw PocketError("The task or active chat changed.")
+            }
             if book.busy { return [Self.text("Pi is still working. Call pi_status to get the reply when it's done.")] }
             let reply = book.lines.suffix(from:min(start,book.lines.count)).last { $0.kind == .assistant || $0.kind == .failure }
             return [Self.text(reply?.text ?? "Pi finished without a reply.")]

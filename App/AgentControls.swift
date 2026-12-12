@@ -32,25 +32,35 @@ struct AgentControls:Codable,Equatable {
         let files = try values.decodeIfPresent(String.self,forKey:.fileChanges)
         let browser = try values.decodeIfPresent(String.self,forKey:.browserChanges)
         if saved < 2 {
-            // Version 1 saved "ask" whether or not anyone chose it, so it becomes full access;
-            // a deliberate "Never Allow" stays.
-            fileChanges = files == "deny" ? "deny" : "allow"
-            browserChanges = browser == "deny" ? "deny" : "allow"
+            fileChanges = files ?? "ask"
+            browserChanges = browser ?? "ask"
             commands = fileChanges
         } else {
             fileChanges = files ?? "allow"
             browserChanges = browser ?? "allow"
             commands = try values.decodeIfPresent(String.self,forKey:.commands) ?? fileChanges
         }
+        let valid = ["allow","ask","deny"]
+        guard (1...2).contains(saved), [commands,fileChanges,browserChanges,phone].allSatisfy(valid.contains),
+              browserSites.values.allSatisfy(valid.contains) else { throw PocketError("Invalid permission settings.") }
         version = 2
     }
 
     private static var file:URL { Workspace().state.appendingPathComponent("pocketpi-controls.json") }
+    private static func read() throws -> Self {
+        do { return try JSONDecoder().decode(Self.self,from:Data(contentsOf:file)) }
+        catch CocoaError.fileReadNoSuchFile { return Self() }
+    }
     static func load() -> Self {
-        (try? JSONDecoder().decode(Self.self,from:Data(contentsOf:file))) ?? Self()
+        do { return try read() }
+        catch {
+            var controls = Self()
+            controls.apply(.readOnly)
+            return controls
+        }
     }
     static func update(_ edit:(inout Self) -> Void) throws {
-        var controls = load()
+        var controls = try read()
         edit(&controls)
         try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
         try JSONEncoder().encode(controls).write(to:file,options:[.atomic,.completeFileProtectionUntilFirstUserAuthentication])
@@ -60,7 +70,7 @@ struct AgentControls:Codable,Equatable {
     /// Rewrites an older file in the current format before Pi starts, since Pi reads the raw values.
     static func migrate() {
         let defaults = UserDefaults.standard
-        // `update` starts from full access when the file can't be read, so an existing file that can't be read
+        // Leave an existing file that can't be read
         // right now (such as before the first unlock) is left alone; the sites move on a later launch.
         let present = FileManager.default.fileExists(atPath:file.path)
         let saved = try? JSONDecoder().decode(Self.self,from:Data(contentsOf:file))

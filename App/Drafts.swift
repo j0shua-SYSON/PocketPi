@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SwiftUI
 
@@ -16,8 +17,15 @@ struct DraftAttachment: Codable, Identifiable, Equatable, Sendable {
         let fm = FileManager.default
         if isPhoto { try? fm.removeItem(at: photoURL); return }
         guard let path, let copy = Self.ownedCopy(id: id, path: path),
-              fm.fileExists(atPath: receipt.path) else { return }
-        try? fm.removeItem(at: copy)
+              (try? Data(contentsOf:receipt)) == Data(path.utf8),
+              Folders.workspacePath(copy,root:Workspace().documents) == String(path.dropFirst("/workspace/".count)),
+              let info = try? copy.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]),
+              info.isRegularFile == true, info.isSymbolicLink != true else { return }
+        do { try fm.removeItem(at:copy) } catch { return }
+        // rmdir only removes an empty directory. Preserve any files the user added.
+        _ = copy.deletingLastPathComponent().withUnsafeFileSystemRepresentation { path in
+            path.map { Darwin.rmdir($0) }
+        }
         try? fm.removeItem(at: receipt)
     }
     static func ownedCopy(id: UUID, path: String) -> URL? {
@@ -25,7 +33,7 @@ struct DraftAttachment: Codable, Identifiable, Equatable, Sendable {
         guard components.count == 5, components[0].isEmpty, components[1] == "workspace",
               components[2] == "Attachments", String(components[3]) == id.uuidString,
               !components[4].isEmpty, ![".", ".."].contains(String(components[4])) else { return nil }
-        return Workspace().documents.appendingPathComponent("Attachments").appendingPathComponent(id.uuidString)
+        return Workspace().documents.appendingPathComponent("Attachments").appendingPathComponent(id.uuidString).appendingPathComponent(String(components[4]))
     }
     func keepSentFile() { if path != nil { try? FileManager.default.removeItem(at: receipt) } }
 }

@@ -27,7 +27,6 @@ struct TerminalScreen: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     @Environment(\.verticalSizeClass) private var heightClass
-    @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         TerminalSurface(session:session,acceptsInput:visible && session.phase == .running,reduceMotion:reduceMotion,textSize:textSize,pointSize:fontSize,optionMeta:optionMeta,openLink:{ url in
             if ["http","https"].contains(url.scheme?.lowercased() ?? "") { openLink(url) } else { externalLink = url }
@@ -35,38 +34,37 @@ struct TerminalScreen: View {
         .padding(.horizontal,8)
         // Find floats over the output: a row above it resized the grid and cleared the match it had just found.
         .overlay(alignment:.top) {
-            if searching {
-                // Same find bar as Chat: a focused field, inline result, and full-size targets.
-                HStack(spacing:PocketSpacing.tight) {
-                    HStack(spacing:6) {
-                        Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                        TextField("Find in Terminal",text:$query).focused($findFocused).submitLabel(.search)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .onSubmit { matchFound = session.display.findNext(query); findFocused = true }
-                        if !matchFound && !query.isEmpty { Text("No matches").font(.footnote).foregroundStyle(.secondary).fixedSize() }
-                    }.padding(.horizontal,10).frame(minHeight:36).background(PocketFill.inset,in:Capsule())
-                    Button("Previous Match",systemImage:"chevron.up") { matchFound = session.display.findPrevious(query) }
-                        .labelStyle(.iconOnly).frame(width:40,height:44).disabled(query.isEmpty)
-                    Button("Next Match",systemImage:"chevron.down") { matchFound = session.display.findNext(query) }
-                        .labelStyle(.iconOnly).frame(width:40,height:44).disabled(query.isEmpty)
-                    Button("Done") { searching = false; query = ""; matchFound = true }.fontWeight(.semibold).frame(minHeight:44)
-                }.padding(.horizontal,12).padding(.vertical,2).background(.bar)
-                 .onAppear { findFocused = true }
-                 .onChange(of:query) { matchFound = true }
-                 .transition(.move(edge:.top).combined(with:.opacity))
+            VStack(spacing:0) {
+                if searching {
+                    // Same find bar as Chat: a focused field, inline result, and full-size targets.
+                    HStack(spacing:PocketSpacing.tight) {
+                        HStack(spacing:6) {
+                            Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                            TextField("Find in Terminal",text:$query).focused($findFocused).submitLabel(.search)
+                                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                .onSubmit { matchFound = session.display.findNext(query); findFocused = true }
+                            if !matchFound && !query.isEmpty { Text("No matches").font(.footnote).foregroundStyle(.secondary).fixedSize() }
+                        }.padding(.horizontal,10).frame(minHeight:36).background(PocketFill.inset,in:Capsule())
+                        Button("Previous Match",systemImage:"chevron.up") { matchFound = session.display.findPrevious(query) }
+                            .labelStyle(.iconOnly).frame(width:40,height:44).disabled(query.isEmpty)
+                        Button("Next Match",systemImage:"chevron.down") { matchFound = session.display.findNext(query) }
+                            .labelStyle(.iconOnly).frame(width:40,height:44).disabled(query.isEmpty)
+                        Button("Done") { searching = false; query = ""; matchFound = true }.fontWeight(.semibold).frame(minHeight:44)
+                    }.padding(.horizontal,12).padding(.vertical,2).background(.bar)
+                     .onAppear { findFocused = true }
+                     .onChange(of:query) { matchFound = true }
+                     .transition(reduceMotion ? .opacity : .move(edge:.top).combined(with:.opacity))
+                }
+                if case .stopped(let message) = session.phase {
+                    NoticeLayout {
+                        Label { Text(verbatim:message) } icon: { Image(systemName:"stop.circle").foregroundStyle(.secondary) }
+                        Spacer(minLength:0)
+                        Button("Restart Shell",systemImage:"arrow.clockwise") { session.start() }.buttonStyle(.borderedProminent)
+                    }.font(.callout).noticeBanner()
+                }
             }
         }
-        // An overlay, not a row: inserting a row resized the terminal grid under the user's output.
-        .overlay(alignment:.top) {
-            if case .stopped(let message) = session.phase {
-                NoticeLayout {
-                    Label { Text(verbatim:message) } icon: { Image(systemName:"stop.circle").foregroundStyle(.secondary) }
-                    Spacer(minLength:0)
-                    Button("Restart Shell",systemImage:"arrow.clockwise") { session.start() }.buttonStyle(.borderedProminent)
-                }.font(.callout).noticeBanner()
-            }
-        }
-        .animation(.pocketLayout(reduced),value:session.phase == .running)
+        .animation(.pocketLayout(reduceMotion),value:session.phase == .running)
         .overlay {
             if !workspaceReady, let failure {
                 ContentUnavailableView {
@@ -164,7 +162,11 @@ private struct TerminalSurface:UIViewRepresentable {
         view.acceptsInput = acceptsInput
         if !acceptsInput && view.isFirstResponder { view.resignFirstResponder() }
     }
-    static func dismantleUIView(_ view:PocketTerminalDisplay, coordinator:()) { view.resignFirstResponder() }
+    static func dismantleUIView(_ view:PocketTerminalDisplay, coordinator:()) {
+        view.acceptsInput = false
+        view.openLink = nil
+        view.resignFirstResponder()
+    }
 }
 
 final class PocketTerminalDisplay:TerminalView, TerminalViewDelegate {
@@ -178,7 +180,12 @@ final class PocketTerminalDisplay:TerminalView, TerminalViewDelegate {
     private var keyboardObservers:[NSObjectProtocol] = []
     private lazy var keys = TerminalKeys(display:self)
     private func updateKeys() {
-        let next:UIView? = GCKeyboard.coalesced == nil ? keys : nil
+        #if DEBUG && targetEnvironment(simulator)
+        let softwareKeyboard = ProcessInfo.processInfo.environment["POCKETPI_TEST_SOFTWARE_KEYBOARD"] == "1"
+        #else
+        let softwareKeyboard = false
+        #endif
+        let next:UIView? = softwareKeyboard || GCKeyboard.coalesced == nil ? keys : nil
         guard inputAccessoryView !== next else { return }
         inputAccessoryView = next
         if isFirstResponder { reloadInputViews() }
@@ -378,18 +385,25 @@ final class TerminalKeys:UIInputView,UIInputViewAudioFeedback {
     }
     private func press(_ name:String) {
         guard let display else { return }
-        if display.controlModifier && name != "Ctrl" {
-            let directions = ["↑":"A","↓":"B","→":"C","←":"D"]
-            if let end = directions[name] {
-                display.controlModifier = false
-                display.send(data:Array(("\u{1b}[1;5" + end).utf8)[...])
-                return
+        // Navigation and function keys consume both one-shot modifiers,
+        // including combinations which send a raw escape sequence.
+        if ["Esc","Tab","Home","End","PgUp","PgDn","←","↑","↓","→"].contains(name) {
+            let control = display.controlModifier, alt = display.metaModifier
+            display.controlModifier = false; display.metaModifier = false
+            updateControl(); updateAlt()
+            let directions = ["↑":"A","↓":"B","→":"C","←":"D","Home":"H","End":"F"]
+            if control || alt {
+                let modifier = 1 + (control ? 4 : 0) + (alt ? 2 : 0)
+                if let end = directions[name] {
+                    display.send(data:Array("\u{1b}[1;\(modifier)\(end)".utf8)[...])
+                    return
+                }
+                if name == "PgUp" || name == "PgDn" {
+                    let page = name == "PgUp" ? 5 : 6
+                    display.send(data:Array("\u{1b}[\(page);\(modifier)~".utf8)[...])
+                    return
+                }
             }
-            if name == "Esc" || name == "Tab" { display.controlModifier = false }
-        }
-        // Keys that aren't text end a pending Alt, as they do on a hardware keyboard.
-        if display.metaModifier && ["Esc","Tab","Home","End","PgUp","PgDn","←","↑","↓","→"].contains(name) {
-            display.metaModifier = false; updateAlt()
         }
         switch name {
         case "Ctrl": display.controlModifier.toggle(); if Haptics.enabled { feedback.selectionChanged() }; updateControl()

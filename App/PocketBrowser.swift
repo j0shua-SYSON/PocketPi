@@ -172,11 +172,13 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         set { addressDraft = newValue }
     }
 
+    var hasAddressDraft:Bool { addressDraft != nil }
+    func cancelAddressEdit() { addressDraft = nil; editingLocation = nil }
     func setAddressEditing(_ editing: Bool) {
         if editing {
             editingLocation = location
         } else {
-            addressDraft = nil
+            if let original = editingLocation, original != location { addressDraft = nil }
             editingLocation = nil
         }
     }
@@ -256,7 +258,9 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
                 case "canvas":
                     result = try await CanvasInspector.inspect(directory:canvasDirectory(),args:args,deadline:Date(timeIntervalSince1970:deadline / 1000))
                 case "phone":
-                    result = try await PhoneTools.run(args,deadline:Date(timeIntervalSince1970:deadline / 1000))
+                    result = try await PhoneTools.run(args,deadline:Date(timeIntervalSince1970:deadline / 1000)) {
+                        files.fileExists(atPath:file.path) && (req["epoch"] as? String) == self.epoch
+                    }
                 case "web_search":
                     let page = try await WebSearch.lookup(args["query"] as? String ?? "",limit:args["count"] as? Int ?? 5)
                     result = ["result":page.record]
@@ -274,6 +278,11 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
 
     @discardableResult func navigate(_ address: String) throws -> WKNavigation {
         try loadAddress(BrowserAddress.resolve(address))
+    }
+
+    func dismissFailure() {
+        errorMessage = nil
+        failedAddress = nil
     }
 
     func retry() {
@@ -371,7 +380,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         canGoBack = view.canGoBack
         canGoForward = view.canGoForward
     }
-    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { errorMessage=nil; update(webView) }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { dismissFailure(); update(webView) }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if let navigation, webView === storedWeb { showsDesktopSite = navigation.effectiveContentMode == .desktop }
         webView.evaluateJavaScript("document.readyState",in:nil,in:world) { [weak self] result in
@@ -383,6 +392,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        dismissFailure()
         update(webView)
         webView.scrollView.refreshControl?.endRefreshing()
         if !privateMode, let url = webView.url, ["http","https"].contains(url.scheme?.lowercased() ?? "") {
@@ -608,17 +618,14 @@ extension PocketBrowser {
 private struct WebPage: UIViewRepresentable {
     let web: WKWebView
     let editingAddress:Bool
-    let dismissAddress:() -> Void
     var scrolling: ((Bool)->Void)? = nil
     final class Coordinator:NSObject {
-        var dismiss:(() -> Void)?
         var scrolling:((Bool)->Void)?
         var bounces = false
         @objc func scrollEnded(_ pan:UIPanGestureRecognizer) {
             guard pan.state == .ended, let view = pan.view else { return }
             let travel = pan.translation(in:view)
             if abs(travel.y) > 55 { scrolling?(travel.y < 0) }
-            if travel.y > 40 && travel.y > abs(travel.x)*1.35 && pan.velocity(in:view).y >= -40 { dismiss?() }
         }
     }
     /// Pi can drive the page while the Browser tab is off screen, which parks the web view elsewhere in the window.
@@ -652,15 +659,16 @@ private struct WebPage: UIViewRepresentable {
     func updateUIView(_ host: Host, context: Context) {
         let view = host.web
         context.coordinator.scrolling = scrolling
-        context.coordinator.dismiss = editingAddress ? dismissAddress : nil
         view.scrollView.alwaysBounceVertical = editingAddress || context.coordinator.bounces
         view.scrollView.keyboardDismissMode = editingAddress ? .interactive : .none
+        view.scrollView.refreshControl?.isEnabled = !editingAddress
     }
     static func dismantleUIView(_ host:Host,coordinator:Coordinator) {
         let view = host.web
         view.scrollView.panGestureRecognizer.removeTarget(coordinator,action:#selector(Coordinator.scrollEnded(_:)))
         view.scrollView.alwaysBounceVertical = coordinator.bounces
         view.scrollView.keyboardDismissMode = .none
+        view.scrollView.refreshControl?.isEnabled = true
     }
 }
 
@@ -682,7 +690,7 @@ struct BrowserView: View {
     private var title:String { browser.title.isEmpty ? profile.title : browser.title }
     var body:some View {
         ZStack {
-            WebPage(web:browser.web,editingAddress:editing,dismissAddress:{ editing = false },scrolling:{ down in
+            WebPage(web:browser.web,editingAddress:editing,scrolling:{ down in
                 if !regular && !editing && !keyboardVisible && collapsed != down { collapsed = down }
             }).id(browser.webGeneration)
             if browser.location.isEmpty && !browser.loading {
@@ -726,7 +734,7 @@ struct BrowserView: View {
         .sheet(isPresented:Binding(get:{ browser.child != nil },set:{ if !$0 { browser.child = nil } })) {
             if let popup = browser.child {
                 NavigationStack {
-                    WebPage(web:popup,editingAddress:false,dismissAddress:{})
+                    WebPage(web:popup,editingAddress:false)
                         .navigationTitle(popup.url?.host ?? "Website").navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { browser.child = nil } } }
                 }
@@ -744,10 +752,10 @@ struct BrowserView: View {
                         IssueLabel(issue)
                         Spacer(minLength:0)
                         if browser.failedAddress != nil { Button("Try Again",action:browser.retry).buttonStyle(.bordered).controlSize(.small) }
-                        Button("Dismiss",systemImage:"xmark") { browser.errorMessage = nil }.labelStyle(.iconOnly).frame(width:44,height:44)
+                        Button("Dismiss",systemImage:"xmark") { browser.dismissFailure() }.labelStyle(.iconOnly).frame(width:44,height:44)
                     }
                     .font(.footnote).padding(.leading,PocketSpacing.control).background(.regularMaterial,in:RoundedRectangle(cornerRadius:PocketCorner.control,style:.continuous))
-                    .padding(.horizontal,PocketSpacing.control).transition(.move(edge:.top).combined(with:.opacity))
+                    .padding(.horizontal,PocketSpacing.control).transition(reduceMotion ? .opacity : .move(edge:.top).combined(with:.opacity))
                 }
                 if let action = browser.agentAction {
                     Label("Pi is using this page · \(action)",systemImage:"cursorarrow.motionlines")
@@ -758,7 +766,6 @@ struct BrowserView: View {
             }.animation(.pocketLayout(reduceMotion),value:browser.errorMessage).animation(.pocketLayout(reduceMotion),value:browser.agentAction)
         }
         .safeAreaInset(edge:.bottom,spacing:0) { bottomBar }
-        .dismissKeyboardOnDownwardSwipe(while:editing) { editing = false }
         .onChange(of:editing) { browser.setAddressEditing(editing); if editing { collapsed = false } }
         .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
@@ -791,7 +798,9 @@ struct BrowserView: View {
                                 .frame(maxWidth:.infinity,minHeight:32).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityHint("Shows the address bar")
                     } else {
+                        KeyboardDragSurface(enabled:editing) {
                         HStack(spacing:0) { historyButton(back:true); historyButton(back:false); addressField.padding(.horizontal,PocketSpacing.tight); reload }
+                    }
                     }
                 }
             }
@@ -857,18 +866,23 @@ struct BrowserView: View {
     }
     private var addressField: some View {
         HStack(spacing:PocketSpacing.tight) {
-            if !editing && !browser.location.isEmpty {
+            if !editing && browser.hasAddressDraft {
+                Image(systemName:"pencil").font(.caption).accessibilityLabel("Unsubmitted address")
+            } else if !editing && !browser.location.isEmpty {
                 Image(systemName:browser.secure ? "lock.fill" : "lock.open").font(.caption).accessibilityLabel(browser.secure ? "Secure" : "Not secure")
             }
             TextField("Search or enter address",text:$browser.address)
                 .accessibilityIdentifier("Website Address").focused($editing).keyboardType(.webSearch).submitLabel(.go)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .onKeyPress(.escape) { guard editing else { return .ignored }; editing = false; browser.setAddressEditing(false); return .handled }
+                .onKeyPress(.escape) { guard editing else { return .ignored }; editing = false; browser.cancelAddressEdit(); return .handled }
                 .onSubmit { do { try browser.submitAddress(); editing = false } catch { browser.errorMessage = error.localizedDescription } }
                 .onReceive(NotificationCenter.default.publisher(for:UITextField.textDidBeginEditingNotification)) { note in
                     if editing, let field = note.object as? UITextField { DispatchQueue.main.async { field.selectAll(nil) } }
                 }
-            if editing && !browser.address.isEmpty {
+            if !editing && browser.hasAddressDraft {
+                Button("Discard Address",systemImage:"xmark.circle.fill") { browser.cancelAddressEdit() }
+                    .labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
+            } else if editing && !browser.address.isEmpty {
                 Button("Clear Address",systemImage:"xmark.circle.fill") { browser.address = "" }.labelStyle(.iconOnly).frame(minWidth:44,minHeight:44)
             }
         }.padding(.horizontal,10).frame(minHeight:44).background(.quaternary,in:Capsule())
@@ -886,12 +900,12 @@ struct BrowserView: View {
          .contextMenu { ForEach(entries,id:\.self) { item in Button(item.title ?? item.url.absoluteString) { browser.web.go(to:item) } } }
     }
     private var reload:some View {
-        Button { if browser.loading { browser.web.stopLoading() } else { browser.retry() } } label: {
+        Button { if browser.loading { browser.web.stopLoading() } else { browser.web.reload() } } label: {
             Image(systemName:browser.loading ? "xmark" : "arrow.clockwise").contentTransition(.symbolEffect(.replace))
                 .animation(.pocketLayout(reduceMotion),value:browser.loading)
                 .frame(width:44,height:44).contentShape(Rectangle())
         }.accessibilityLabel(browser.loading ? "Stop Loading" : "Reload").keyboardShortcut("r")
-         .disabled(browser.web.url == nil && browser.failedAddress == nil && !browser.loading)
+         .disabled(browser.web.url == nil && !browser.loading)
     }
     private func navigate(_ value:String) { do { try browser.navigate(value); editing = false } catch { browser.errorMessage = error.localizedDescription } }
 }

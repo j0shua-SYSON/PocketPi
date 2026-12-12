@@ -6,6 +6,7 @@ struct ToolActivity:View {
     @Binding var expanded:Bool
     var openFile:((String) -> Void)?
     var memory:DisclosureMemory?
+    var revealingMatch = false
     let openLink:(URL) -> Void
 
     var body:some View {
@@ -17,12 +18,13 @@ struct ToolActivity:View {
                     }
                     ForEach(steps.indices,id:\.self) { index in
                         ToolStep(tool:steps[index],last:index == steps.count-1,working:working,openFile:openFile,stored:memory?.binding("step." + (steps[index].id ?? String(index))),openLink:openLink)
+                            .id((revealingMatch ? "found-step." : "step.") + String(index))
                     }
                 }.padding(.leading,6)
             }
         } label: {
             ActivityLabel(working:working,count:steps.count,action:steps.last.map { $0.summary.isEmpty ? $0.label : $0.label + " · " + $0.summary },
-                          failed:steps.last?.failed == true)
+                          failures:steps.filter(\.failed).count,lastFailed:steps.last?.failed == true)
         }.disclosureGroupStyle(TranscriptDisclosure(id:"tool-" + (steps.first?.name ?? "pending")))
     }
 }
@@ -31,18 +33,27 @@ private struct ActivityLabel:View {
     let working:Bool
     let count:Int
     let action:String?
-    let failed:Bool
+    let failures:Int
+    let lastFailed:Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sweeping = false
+    private var failureDescription:String {
+        let errors = failures == 1 ? String(localized:"1 failed step") : String(localized:"\(failures) failed steps")
+        return lastFailed ? errors : errors + ". " + String(localized:"Last step succeeded")
+    }
     private var title:String {
-        if working { return action.map { $0 + "…" } ?? String(localized:"Working…") }
+        if working { return String(localized:"Working…") }
         if count == 1 { return action ?? String(localized:"1 step") }
-        return String(localized:"\(count) steps")
+        let total = String(localized:"\(count) steps")
+        return failures == 0 ? total : total + " · " + String(localized:"\(failures) failed")
     }
     var body:some View {
         HStack(spacing:PocketSpacing.small) {
             if working && reduceMotion { ProgressView().controlSize(.mini).accessibilityHidden(true) }
-            if failed && !working { Image(systemName:"exclamationmark.circle.fill").font(.subheadline).foregroundStyle(.red).accessibilityLabel("Last step failed") }
+            if failures > 0 && !working {
+                Image(systemName:"exclamationmark.circle.fill").font(.subheadline)
+                    .foregroundStyle(lastFailed ? Color.red : Color.orange).accessibilityHidden(true)
+            }
             Text(verbatim:title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).contentTransition(.opacity)
                 .overlay {
                     if working && !reduceMotion {
@@ -59,7 +70,8 @@ private struct ActivityLabel:View {
                          .onDisappear { sweeping = false }
                     }
                 }
-        }.accessibilityLabel(working ? (action ?? "Working") : title)
+        }.accessibilityElement(children:.ignore).accessibilityLabel(working ? (action ?? "Working") : title)
+         .accessibilityValue(failures == 0 ? "" : failureDescription)
     }
 
 }

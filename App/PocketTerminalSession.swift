@@ -14,7 +14,7 @@ final class WindowTerminals:ObservableObject {
     }
     func close(_ id:UUID,completion:@escaping () -> Void) {
         guard let session = sessions.removeValue(forKey:id) else { completion(); return }
-        session.close(completion)
+        session.close { withExtendedLifetime(session) { completion() } }
     }
     func keepFolders(_ mounted:Set<UUID>) {
         sessions = sessions.filter { $0.key.map(mounted.contains) ?? true }

@@ -54,34 +54,30 @@ struct LiveCanvas: View {
     }
 
     var body: some View {
-        if embedded {
-            VStack(spacing:0) {
-                embeddedHeader
-                core
-            }
-        } else {
+        VStack(spacing:0) {
+            if embedded { embeddedHeader }
             core
-                // Inline, like Browser and Terminal: a large title over a web page only wastes space.
-                .navigationTitle("Canvas").navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement:.primaryAction) { Button("Return to Chat",systemImage:"bubble.left.and.bubble.right",action:chat) }
-                    if #available(iOS 26,*) { ToolbarSpacer(.fixed,placement:.primaryAction) }
-                    ToolbarItem(placement:.primaryAction) { optionsMenu }
-                }
-                // Full screen hides the bars around the same web view, so the page keeps its state.
-                .toolbar(fullscreen ? .hidden : .automatic,for:.navigationBar)
-                .toolbar(fullscreen ? .hidden : .automatic,for:.tabBar)
-                .statusBarHidden(fullscreen)
-                .persistentSystemOverlays(fullscreen ? .hidden : .automatic)
-                .overlay(alignment:.topTrailing) {
-                    if fullscreen {
-                        Button { setFullscreen(false) } label: {
-                            Image(systemName:"arrow.down.right.and.arrow.up.left").font(.body.weight(.semibold)).foregroundStyle(Color.primary)
-                                .frame(width:40,height:40).pocketFloatingCircle().frame(width:44,height:44).contentShape(Circle())
-                        }.buttonStyle(PocketPress()).accessibilityLabel("Exit Full Screen").keyboardShortcut(.cancelAction)
-                        .padding(PocketSpacing.control).transition(.opacity)
-                    }
-                }
+        }
+        .toolbar {
+            if visible && !embedded {
+                ToolbarItem(placement:.primaryAction) { Button("Return to Chat",systemImage:"bubble.left.and.bubble.right",action:chat) }
+                if #available(iOS 26,*) { ToolbarSpacer(.fixed,placement:.primaryAction) }
+                ToolbarItem(placement:.primaryAction) { optionsMenu }
+            }
+        }
+        .toolbar(fullscreen ? .hidden : .automatic,for:.navigationBar)
+        .toolbar(fullscreen ? .hidden : .automatic,for:.tabBar)
+        .statusBarHidden(fullscreen)
+        .persistentSystemOverlays(fullscreen ? .hidden : .automatic)
+        .onChange(of:embedded) { if embedded { fullscreen = false } }
+        .overlay(alignment:.topTrailing) {
+            if fullscreen {
+                Button { setFullscreen(false) } label: {
+                    Image(systemName:"arrow.down.right.and.arrow.up.left").font(.body.weight(.semibold)).foregroundStyle(Color.primary)
+                        .frame(width:40,height:40).pocketFloatingCircle().frame(width:44,height:44).contentShape(Circle())
+                }.buttonStyle(PocketPress()).accessibilityLabel("Exit Full Screen").keyboardShortcut(.cancelAction)
+                 .padding(PocketSpacing.control).transition(.opacity)
+            }
         }
     }
 
@@ -103,11 +99,15 @@ struct LiveCanvas: View {
             .onChange(of:directory,initial:true) { _,url in pending = nil; issue = nil; pageError = nil; logs = []; picking = false; selection = nil; watch.start(url); if !active { watch.pause() } }
             .onChange(of:active) { _,now in
                 if now { watch.resume() } else { watch.pause(); picking = false }
-                if !visible && fullscreen { fullscreen = false }
+                if !visible {
+                    fullscreen = false
+                    requestFocused = false
+                    handle.webView?.endEditing(true)
+                }
             }
             .onChange(of:watch.revision) { pageError = nil; picking = false }
             .onChange(of:book.composerID) { pending = nil; selection = nil; picking = false }
-            // Cancelling the sources closes their file handles when the view goes away (iPad rebuilds it per visit).
+            // Release file handles when the scene leaves the hierarchy.
             .onDisappear { watch.pause(); picking = false }
             .haptic(.success,trigger:sent) { _,new in new }
             .haptic(.error,trigger:pageError != nil) { _,new in new }
@@ -230,7 +230,7 @@ struct LiveCanvas: View {
             .background(.regularMaterial,in:Capsule())
             .overlay { Capsule().strokeBorder(Color.primary.opacity(0.08)) }
             .shadow(color:.black.opacity(0.08),radius:6,y:2)
-            .transition(.move(edge:.top).combined(with:.opacity))
+            .transition(reduceMotion ? .opacity : .move(edge:.top).combined(with:.opacity))
             .accessibilityElement(children:.combine)
     }
 
@@ -261,7 +261,7 @@ struct LiveCanvas: View {
             .background(.regularMaterial,in:RoundedRectangle(cornerRadius:PocketCorner.panel - 4,style:.continuous))
             .overlay { RoundedRectangle(cornerRadius:PocketCorner.panel - 4,style:.continuous).strokeBorder(Color.primary.opacity(0.08)) }
             .shadow(color:.black.opacity(0.12),radius:12,y:4)
-            .transition(.move(edge:.bottom).combined(with:.opacity))
+            .transition(reduceMotion ? .opacity : .move(edge:.bottom).combined(with:.opacity))
     }
     private func eventCard(_ item:CanvasEvent) -> some View {
         card {
@@ -321,9 +321,8 @@ struct LiveCanvas: View {
             }
             Text(verbatim:message).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(4).textSelection(.enabled)
             Button("Ask Pi to Fix It",systemImage:"wrench.and.screwdriver") {
-                send(CanvasEvent(name:"error",payload:String(localized:"The canvas page (.pocketpi/canvas/index.html) shows this JavaScript error. Please fix it.\n\(message)"),
-                                 isPrompt:true,session:book.composerID,folder:book.currentFolder))
-                pageError = nil
+                if send(CanvasEvent(name:"error",payload:String(localized:"The canvas page (.pocketpi/canvas/index.html) shows this JavaScript error. Please fix it.\n\(message)"),
+                                 isPrompt:true,session:book.composerID,folder:book.currentFolder)) { pageError = nil }
             }.buttonStyle(.borderedProminent)
         }
     }
@@ -338,15 +337,17 @@ struct LiveCanvas: View {
               let pretty = try? JSONSerialization.data(withJSONObject:value,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes]) else { return item.payload }
         return String(decoding:pretty,as:UTF8.self)
     }
-    private func send(_ item:CanvasEvent) {
+    @discardableResult private func send(_ item:CanvasEvent) -> Bool {
         if book.sendCanvasEvent(item) {
             withAnimation(.pocketLayout(reduceMotion)) { pending = nil; issue = nil; sent = true }
             Task { try? await Task.sleep(for:.seconds(3)); withAnimation(.pocketLayout(reduceMotion)) { sent = false } }
+            return true
         } else if item.session != book.composerID || item.folder != book.currentFolder {
             issue = String(localized:"This came from a different chat. Open that chat to send it, or dismiss it.")
         } else {
             issue = String(localized:"Pi can’t take a message right now. Try again in a moment.")
         }
+        return false
     }
     private func sendPick() {
         guard let pick = selection else { return }
@@ -355,7 +356,7 @@ struct LiveCanvas: View {
         let fence = "```"
         let prompt = String(localized:"In the canvas (.pocketpi/canvas/index.html), change the element matching `\(pick.selector)`.") + "\n"
             + fence + "html\n" + pick.html + "\n" + fence + "\n" + change
-        send(CanvasEvent(name:"pick",payload:prompt,isPrompt:true,session:book.composerID,folder:book.currentFolder))
+        guard send(CanvasEvent(name:"pick",payload:prompt,isPrompt:true,session:book.composerID,folder:book.currentFolder)) else { return }
         withAnimation(.pocketLayout(reduceMotion)) { selection = nil; request = "" }
     }
     private func startPicking() {

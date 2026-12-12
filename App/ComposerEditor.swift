@@ -2,25 +2,47 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-extension View {
-    /// Any drag of a scroll view puts the keyboard away. `scrollDismissesKeyboard` covers SwiftUI fields;
-    /// this also covers the UIKit composer, whose focus lives in a SwiftUI binding.
-    @ViewBuilder func dismissesKeyboardOnDrag(_ dismiss:@escaping () -> Void) -> some View {
-        if #available(iOS 18.0, *) {
-            onScrollPhaseChange { _,phase in if phase == .interacting { dismiss() } }
-        } else { self }
+/// A native pan surface for controls and short drafts. The keyboard follows the
+/// finger, while the bar itself stays pinned when the scroll view rubber-bands.
+struct KeyboardDragSurface<Surface:View>: View {
+    var enabled:Bool
+    var tracking:Binding<Bool> = .constant(false)
+    @ViewBuilder var content:() -> Surface
+    @State private var height:CGFloat?
+
+    var body:some View {
+        ScrollView(.vertical) {
+            content()
+                .frame(maxWidth:.infinity)
+                .onGeometryChange(for:CGFloat.self) { ceil($0.size.height) } action: { height = $0 }
+                .visualEffect { content,geometry in
+                    content.offset(y: -geometry.frame(in:.scrollView(axis:.vertical)).minY)
+                }
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(enabled ? .always : .basedOnSize,axes:.vertical)
+        .scrollDismissesKeyboard(enabled ? .interactively : .never)
+        .scrollClipDisabled()
+        .frame(height:height ?? 60)
+        .modifier(DragTracking(tracking:tracking))
     }
-    func dismissKeyboardOnDownwardSwipe(while editing:Bool,perform dismiss:@escaping () -> Void) -> some View {
-        simultaneousGesture(DragGesture(minimumDistance:12,coordinateSpace:.global).onEnded { drag in
-            let down = drag.translation.height
-            if editing && down > 40 && down > abs(drag.translation.width)*1.35 && drag.predictedEndTranslation.height >= down-5 { dismiss() }
-        },including:editing ? .all : .subviews)
+
+    private struct DragTracking:ViewModifier {
+        @Binding var tracking:Bool
+        @ViewBuilder func body(content:Content) -> some View {
+            if #available(iOS 18,*) {
+                content.onScrollPhaseChange { _,phase in
+                    tracking = phase == .tracking || phase == .interacting || phase == .decelerating
+                }.onDisappear { tracking = false }
+            } else { content }
+        }
     }
 }
 
 // A single native text view keeps selection, undo history and marked text while growing.
 @MainActor final class ComposerFocus {
     weak var view:UITextView?
+    var dragging = false
     func insert(_ text: String, fallback: Binding<String>, prefix: Bool = false, replacing range: NSRange? = nil) {
         guard let view, let start = view.position(from: view.beginningOfDocument, offset: range?.location ?? (prefix ? 0 : view.selectedRange.location)),
               let end = view.position(from: start, offset: range?.length ?? (prefix ? 0 : view.selectedRange.length)),
@@ -104,7 +126,7 @@ struct ChatDraftField:UIViewRepresentable {
         }
     }
 
-    final class Coordinator:NSObject,UITextViewDelegate,UIGestureRecognizerDelegate {
+    final class Coordinator:NSObject,UITextViewDelegate {
         var editor:ChatDraftField
         var identity:UUID?
         /// The focus SwiftUI last asked for. Focus requests are edges, not levels: a request that cannot be
@@ -120,28 +142,20 @@ struct ChatDraftField:UIViewRepresentable {
                 }
             } else { requestedFocus = false; editor.focused = false }
         }
-        /// A downward swipe on the draft puts the keyboard away, like the transcript above it.
-        @objc func swipe(_ pan:UIPanGestureRecognizer) {
-            guard pan.state == .changed || pan.state == .ended, let view = pan.view as? UITextView, view.isFirstResponder else { return }
-            let travel = pan.translation(in:view), speed = pan.velocity(in:view)
-            let atTop = !view.isScrollEnabled || view.contentOffset.y <= -view.adjustedContentInset.top + 1
-            if atTop && travel.y > 28 && travel.y > abs(travel.x) * 1.4 && speed.y > -20 {
-                pan.isEnabled = false; pan.isEnabled = true
-                view.resignFirstResponder()
-            }
+        // Let an overflowing draft scroll normally until the reader reaches the top.
+        func scrollViewWillBeginDragging(_ scrollView:UIScrollView) {
+            editor.input.dragging = true
+            updateDismissal(scrollView)
         }
-        /// Only a mostly downward drag starts the swipe; sideways drags belong to the chat list drawer and to scrollers.
-        func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer) -> Bool {
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
-            var motion = pan.velocity(in:pan.view)
-            // A slow drag can begin with no measured speed; its direction so far decides instead.
-            if motion == .zero { motion = pan.translation(in:pan.view) }
-            return motion.y > abs(motion.x)
+        func scrollViewDidScroll(_ scrollView:UIScrollView) {
+            if scrollView.isDragging { updateDismissal(scrollView) }
         }
-        /// Only alongside the text view's own scrolling: running with the loupe or selection handles would put the
-        /// keyboard away mid-selection whenever a drag went downward.
-        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith other:UIGestureRecognizer) -> Bool {
-            other === (gestureRecognizer.view as? UIScrollView)?.panGestureRecognizer
+        private func updateDismissal(_ scrollView:UIScrollView) {
+            let atTop = scrollView.contentOffset.y <= -scrollView.adjustedContentInset.top + 1
+            scrollView.keyboardDismissMode = atTop ? .interactive : .none
+        }
+        func scrollViewDidEndDragging(_ scrollView:UIScrollView,willDecelerate decelerate:Bool) {
+            editor.input.dragging = false
         }
         func textViewDidChange(_ view:UITextView) {
             editor.text = view.text
@@ -166,8 +180,7 @@ struct ChatDraftField:UIViewRepresentable {
         view.textContainer.lineFragmentPadding = 0
         view.contentInsetAdjustmentBehavior = .never
         view.alwaysBounceVertical = false
-        // Scrolling a long draft must not pull the keyboard away; the swipe recognizer handles dismissal at the top.
-        view.keyboardDismissMode = .none
+        view.keyboardDismissMode = .interactive
         view.adjustsFontForContentSizeCategory = true
         view.smartQuotesType = .no
         view.smartDashesType = .no
@@ -180,15 +193,10 @@ struct ChatDraftField:UIViewRepresentable {
         view.accessibilityIdentifier = "composer"
         view.placeholder.isUserInteractionEnabled = false
         view.placeholder.isAccessibilityElement = false
-        view.placeholder.textColor = .placeholderText
+        view.placeholder.textColor = .label
         view.placeholder.textAlignment = .natural
         view.addSubview(view.placeholder)
         view.text = text
-        let swipe = UIPanGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.swipe(_:)))
-        swipe.cancelsTouchesInView = false
-        swipe.delaysTouchesBegan = false
-        swipe.delegate = context.coordinator
-        view.addGestureRecognizer(swipe)
         input.view = view
         let coordinator = context.coordinator
         view.sendFromKeyboard = { [weak coordinator] in
@@ -209,6 +217,7 @@ struct ChatDraftField:UIViewRepresentable {
         if view.placeholder.text != prompt { view.placeholder.text = prompt; view.setNeedsLayout() }
         view.accessibilityLabel = "Message"
         view.accessibilityHint = prompt
+        view.placeholder.alpha = context.environment.colorSchemeContrast == .increased ? 0.9 : 0.72
         view.receive = receive
         view.complete = complete
         view.isEditable = context.environment.isEnabled

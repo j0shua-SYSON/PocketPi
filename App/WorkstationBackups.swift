@@ -25,7 +25,7 @@ import SwiftUI
     func include(_ id:String,_ value:Bool) {
         if value { included.insert(id) } else { included.remove(id) }
         defaults.set(included.sorted(),forKey:"backupIncludedFolderIDs")
-        defaults.removeObject(forKey:"backupChecksum"); lastAttempt = .distantPast
+        defaults.removeObject(forKey:"backupSnapshot"); defaults.removeObject(forKey:"backupChecksum"); lastAttempt = .distantPast
     }
     private func resolveFolder() throws -> PickedDocument {
         guard let data = defaults.data(forKey:bookmarkKey) else { throw PocketError("Choose your backup folder first.") }
@@ -125,7 +125,7 @@ import SwiftUI
         defaults.set(data,forKey:bookmarkKey)
         folderName = folder.lastPathComponent
         defaults.set(folderName,forKey:"backupDirectoryName")
-        defaults.removeObject(forKey:"backupChecksum")
+        defaults.removeObject(forKey:"backupSnapshot"); defaults.removeObject(forKey:"backupChecksum")
         message = nil
         lastAttempt = .distantPast
         schedule()
@@ -134,16 +134,21 @@ import SwiftUI
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:Self.taskID)
         defaults.removeObject(forKey:bookmarkKey)
         defaults.removeObject(forKey:"backupDirectoryName")
-        defaults.removeObject(forKey:"backupChecksum")
+        defaults.removeObject(forKey:"backupSnapshot"); defaults.removeObject(forKey:"backupChecksum")
         defaults.removeObject(forKey:"backupWritten")
         folderName = nil; lastBackup = nil; snapshots = []; message = nil
     }
     func backup(force: Bool = false) async {
+        guard !workstationBusy() else {
+            if force { message = String(localized:"Wait for Pi to finish before backing up.") }
+            return
+        }
         guard !working, !pending, let data = defaults.data(forKey:bookmarkKey),
               force || Date().timeIntervalSince(lastAttempt) >= 15 * 60 else { return }
         working = true; lastAttempt = Date()
         defer { working = false }
-        let previous = defaults.string(forKey:"backupChecksum")
+        let snapshot = defaults.dictionary(forKey:"backupSnapshot") as? [String:String]
+        let previous = snapshot?["checksum"]
         let id = defaults.string(forKey:"backupSourceID") ?? UUID().uuidString
         defaults.set(id,forKey:"backupSourceID")
         do {
@@ -152,7 +157,8 @@ import SwiftUI
             let grant = PickedDocument(folder,inPlace:true)
             if stale { try connect(folder) }
             let store = self.store
-            let operation = Task.detached(priority:.utility) {
+            let destination = defaults.data(forKey:bookmarkKey)
+            let operation = Task.detached(priority:.utility) { () throws -> (String,String?) in
                 try withExtendedLifetime(grant) {
                     try store.prepare()
                     let fm = FileManager.default
@@ -160,42 +166,47 @@ import SwiftUI
                     defer { try? fm.removeItem(at:temp) }
                     let prefix = "PocketPi-" + id + "-"
                     var stillPresent = false
-                    if !force, previous != nil {
+                    if !force, previous != nil, let saved = snapshot?["file"], saved.hasPrefix(prefix), !saved.contains("/") {
                         try Self.coordinate(folder,write:false) { accessible in
                             let dir = accessible.appendingPathComponent("PocketPi Backups")
                             if fm.fileExists(atPath:dir.path) {
-                                stillPresent = try fm.contentsOfDirectory(atPath:dir.path).contains { $0.hasPrefix(prefix) && $0.hasSuffix(".tar.gz") }
+                                let file = dir.appendingPathComponent(saved)
+                                let info = try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+                                stillPresent = info?.isRegularFile == true && info?.isSymbolicLink != true && (info?.fileSize ?? 0) > 0
                             }
                         }
                     }
                     let checksum = try store.create(at:temp,linux:false,skipChecksum:stillPresent ? previous : nil,backupFolder:folder)
                     try Task.checkCancellation()
-                    guard fm.fileExists(atPath:temp.path) else { return checksum }
+                    guard fm.fileExists(atPath:temp.path) else { return (checksum,nil) }
+                    let name = prefix + String(UInt64(Date().timeIntervalSince1970 * 1000)) + ".tar.gz"
                     try Self.coordinate(folder,write:true) { accessible in
                         let backupFolder = accessible.appendingPathComponent("PocketPi Backups")
                         try fm.createDirectory(at:backupFolder,withIntermediateDirectories:true)
                         let staging = backupFolder.appendingPathComponent("." + UUID().uuidString + ".partial")
                         defer { try? fm.removeItem(at:staging) }
                         try fm.copyItem(at:temp,to:staging)
-                        let stamp = UInt64(Date().timeIntervalSince1970 * 1000)
-                        let file = backupFolder.appendingPathComponent(prefix + String(stamp) + ".tar.gz")
+                        let file = backupFolder.appendingPathComponent(name)
                         try Task.checkCancellation()
                         try fm.moveItem(at:staging,to:file)
                         let snapshots = try fm.contentsOfDirectory(at:backupFolder,includingPropertiesForKeys:nil).filter {
                             let name = $0.lastPathComponent
-                            guard name.hasPrefix(prefix), name.hasSuffix(".tar.gz") else { return false }
+                            let info = try? $0.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+                            guard info?.isRegularFile == true, info?.isSymbolicLink != true, name != file.lastPathComponent,
+                                  name.hasPrefix(prefix), name.hasSuffix(".tar.gz") else { return false }
                             return UInt64(name.dropFirst(prefix.count).dropLast(7)) != nil
                         }.sorted { $0.lastPathComponent > $1.lastPathComponent }
-                        for old in snapshots.dropFirst(3) { try? fm.removeItem(at:old) }
+                        for old in snapshots.dropFirst(2) { try? fm.removeItem(at:old) }
                     }
-                    return checksum
+                    return (checksum,name)
                 }
             }
-            let checksum = try await withTaskCancellationHandler(operation:{ try await operation.value },onCancel:{ operation.cancel() })
-            if checksum != previous || force || lastBackup == nil {
+            let (checksum,written) = try await withTaskCancellationHandler(operation:{ try await operation.value },onCancel:{ operation.cancel() })
+            guard defaults.data(forKey:bookmarkKey) == destination else { return }
+            if let written {
+                defaults.set(["checksum":checksum,"file":written],forKey:"backupSnapshot")
                 lastBackup = Date(); defaults.set(lastBackup,forKey:"backupWritten")
             }
-            defaults.set(checksum,forKey:"backupChecksum")
             message = nil
         } catch { message = error.localizedDescription }
     }
@@ -212,7 +223,7 @@ import SwiftUI
 
     func requestUndo() {
         do {
-            try Data().write(to:store.undoRequest,options:.atomic)
+            try store.requestUndo()
             message = "Close PocketPi and reopen it to return to your previous workstation."
             refresh()
         } catch { message = error.localizedDescription }
@@ -343,7 +354,7 @@ struct WorkstationLaunch: View {
                     if FileManager.default.fileExists(atPath:WorkstationArchive(workspace:Workspace()).pending.path) {
                         Button("Return to Previous Workstation") {
                             let archive = WorkstationArchive(workspace:Workspace())
-                            do { try Data().write(to:archive.undoRequest,options:.atomic); self.issue = nil; attempt += 1 }
+                            do { try archive.requestUndo(); self.issue = nil; attempt += 1 }
                             catch { self.issue = error.localizedDescription }
                         }
                     }

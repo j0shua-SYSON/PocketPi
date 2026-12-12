@@ -30,6 +30,10 @@ final class Folders {
     func restoreSelection() {
         entries = Self.savedEntries()
         active = UserDefaults.standard.string(forKey:"currentFolder").flatMap(UUID.init(uuidString:))
+        if let active, !entries.contains(where:{ $0.id == active }) {
+            self.active = nil
+            UserDefaults.standard.removeObject(forKey:"currentFolder")
+        }
         for i in entries.indices { entries[i].connecting = true }
     }
     var activeReady:Bool { active == nil || active.flatMap { scopes[$0] } != nil }

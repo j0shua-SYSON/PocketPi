@@ -33,6 +33,8 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
     }
 
     func files(named name: String) -> [String: String] {
+        let html = name.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;")
+        let greeting = String(decoding:(try? JSONEncoder().encode("Hello from " + name + "!")) ?? Data(),as:UTF8.self)
         let instructions = "# " + name + "\n\n"
         switch self {
         case .empty:
@@ -40,7 +42,7 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
         case .webPage:
             return [
                 "AGENTS.md": instructions + "A static web page: index.html, style.css and script.js. Keep it dependency-free and working offline. When asked to preview it, copy index.html, style.css and script.js into .pocketpi/canvas/: the Canvas tab shows .pocketpi/canvas/index.html and can only load files from that folder, so keep the links relative.\n",
-                "index.html": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>\(name)</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n  <main>\n    <h1>\(name)</h1>\n    <p>Ask Pi to build something here.</p>\n  </main>\n  <script src=\"script.js\"></script>\n</body>\n</html>\n",
+                "index.html": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>\(html)</title>\n  <link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n  <main>\n    <h1>\(html)</h1>\n    <p>Ask Pi to build something here.</p>\n  </main>\n  <script src=\"script.js\"></script>\n</body>\n</html>\n",
                 "style.css": ":root { color-scheme: light dark; font-family: -apple-system, system-ui, sans-serif; }\nbody { margin: 0; padding: 2rem; line-height: 1.5; }\n",
                 "script.js": "// Your JavaScript goes here.\n"
             ]
@@ -48,7 +50,7 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
             return [
                 "AGENTS.md": instructions + "A Python 3 project. Run it with `python3 main.py`. Prefer the standard library; add dependencies to requirements.txt. .pocketpi/setup.sh installs Python in the Linux workstation; add any other tools the project needs there too.\n",
                 ".pocketpi/setup.sh": "#!/bin/sh\n# Installs what this project needs in PocketPi's Linux workstation.\nset -e\napk add --no-cache python3 py3-pip\nif [ -f requirements.txt ]; then python3 -m venv .venv && .venv/bin/pip install -r requirements.txt; fi\n",
-                "main.py": "def main() -> None:\n    print(\"Hello from \(name)!\")\n\n\nif __name__ == \"__main__\":\n    main()\n",
+                "main.py": "def main() -> None:\n    print(\(greeting))\n\n\nif __name__ == \"__main__\":\n    main()\n",
                 "README.md": "# \(name)\n\nRun with `python3 main.py`.\n"
             ]
         case .node:
@@ -56,7 +58,7 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
             return [
                 "AGENTS.md": instructions + "A Node.js project using ES modules. Run it with `node index.mjs` (or `bun index.mjs`, which is already installed). Keep dependencies minimal. .pocketpi/setup.sh installs Node.js and the dependencies; add any other tools the project needs there too.\n",
                 ".pocketpi/setup.sh": "#!/bin/sh\n# Installs what this project needs in PocketPi's Linux workstation.\nset -e\napk add --no-cache nodejs npm\nif [ -f package.json ]; then npm install; fi\n",
-                "index.mjs": "console.log(\"Hello from \(name)!\");\n",
+                "index.mjs": "console.log(\(greeting));\n",
                 "package.json": "{\n  \"name\": \"\(package.isEmpty ? "project" : package)\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"type\": \"module\",\n  \"scripts\": { \"start\": \"node index.mjs\" }\n}\n"
             ]
         case .notes:
@@ -77,7 +79,7 @@ enum ProjectTemplate: String, CaseIterable, Identifiable {
             throw PocketError(String(localized:"Choose a name without slashes or colons that doesn’t start with a dot."))
         }
         // PocketPi keeps chat attachments in a folder with this name.
-        guard name != "Attachments" else { throw PocketError(String(localized:"“Attachments” is used by PocketPi. Choose another name.")) }
+        guard name.lowercased() != "attachments" else { throw PocketError(String(localized:"“Attachments” is used by PocketPi. Choose another name.")) }
         let manager = FileManager.default
         var folder = root.appendingPathComponent(name,isDirectory:true)
         var counter = 2

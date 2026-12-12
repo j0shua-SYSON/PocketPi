@@ -141,7 +141,7 @@ export async function startFixture() {
       if(!tools.length) {
         assert(JSON.stringify(latest.content).includes("count"));
         call = {id:"canvas-update",name:"write",args:{path:".pocketpi/canvas/index.html",
-          content:"<!doctype html><meta name='viewport' content='width=device-width'><h1>Live dashboard updated</h1><button onclick='window.pocketpi.prompt(\"Canvas follow-up proof\")'>Ask a follow-up</button>"}};
+          content:"<!doctype html><meta name='viewport' content='width=device-width'><h1>Live dashboard updated</h1><button onclick='window.pocketpi.emit(\"canvas-fixture\",{count:2})'>Update dashboard</button><button onclick='window.pocketpi.prompt(\"Canvas follow-up proof\")'>Ask a follow-up</button>"}};
       } else { answer = "Updated the live dashboard."; }
     } else if (JSON.stringify(latest.content).includes("Canvas follow-up proof")) {
       answer = "Canvas callback reached Pi.";

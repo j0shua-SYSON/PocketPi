@@ -141,26 +141,59 @@ data=$(xcrun simctl get_app_container "$device" "$bundle" data)
 if [[ $family == iPad ]]; then
   # The upgrade from the obsolete guest happens at launch, so it gates the build like the unit tests.
   support="$data/Library/Application Support"
-  test -f "$support/Linux-1.0.2-v3/meta.db" && test ! -e "$support/Linux-1.8.0-v1"
+  test -f "$support/Linux-1.0.2-v3/meta.db"
+  test ! -e "$support/Linux-1.8.0-v1"
   test -f "$support/PiModules-1.8.0/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
 fi
 
-# Unit tests gate the build.
+# Gate the pure XCTest classes compiled in the UI target as well.
+unit_filters=()
+ui_filters=()
+for suite in ConversationHistoryTests FilesImportTests GalleryPackageTests PiSettingsFileTests BackgroundLocationModeTests ProviderLibraryTests; do
+  unit_filters+=("-only-testing:PocketPiTests/$suite")
+  ui_filters+=("-skip-testing:PocketPiTests/$suite")
+done
 if ! xcodebuild "${settings[@]}" -scheme PocketPi -resultBundlePath "work/$family-unit.xcresult" \
     -parallel-testing-enabled NO -test-timeouts-enabled YES \
-    -only-testing:PocketPiCoreTests test-without-building; then
+    -only-testing:PocketPiCoreTests "${unit_filters[@]}" test-without-building; then
   diagnose
   exit 1
 fi
 
-# UI tests are reported but don't fail the build: simulator UI automation on shared runners is
-# timing-sensitive. A test that fails gets one more try; failures show as a warning, in the job
-# summary, and in the screenshots and diagnostics artifacts.
+# Run a small mandatory UI suite before the longer integration cases. It
+# uses the same built app and a separate result bundle for diagnostics.
+smoke_failed=0
+if ! xcodebuild "${settings[@]}" -scheme PocketPi -resultBundlePath "work/$family-smoke.xcresult" \
+    -parallel-testing-enabled NO -test-timeouts-enabled YES \
+    -retry-tests-on-failure -test-iterations 2 \
+    -only-testing:PocketPiTests/WorkstationSmokeTests test-without-building; then
+  smoke_failed=1
+fi
+if ! python3 - "work/$family-smoke.xcresult" "$family" <<'PY'
+import json, os, subprocess, sys
+bundle, family = sys.argv[1:]
+summary = json.loads(subprocess.check_output([
+    "xcrun","xcresulttool","get","test-results","summary","--path",bundle
+]))
+passed = summary.get("passedTests",0)
+failed = summary.get("failedTests",0)
+message = f"**{family} workstation smoke tests** — {passed} passed, {failed} failed."
+print(message)
+if os.environ.get("GITHUB_STEP_SUMMARY"):
+    with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+        out.write(message + "\n\n")
+if not passed or failed or summary.get("skippedTests",0):
+    sys.exit(1)
+PY
+then
+  smoke_failed=1
+fi
+# Still collect every other result on a smoke failure.
 ui_failed=0
 if ! xcodebuild "${settings[@]}" -scheme PocketPi -resultBundlePath "work/$family.xcresult" \
     -parallel-testing-enabled NO -test-timeouts-enabled YES \
     -retry-tests-on-failure -test-iterations 2 \
-    -only-testing:PocketPiTests test-without-building; then
+    -only-testing:PocketPiTests -skip-testing:PocketPiTests/WorkstationSmokeTests "${ui_filters[@]}" test-without-building; then
   ui_failed=1
 fi
 xcrun xcresulttool export attachments --path "work/$family.xcresult" --output-path "work/$family-screenshots" || true
@@ -195,36 +228,45 @@ assert settings['retry']['enabled'] is False
 assert settings['images']['autoResize'] is False
 PY
 }
-if [[ $ui_failed == 0 ]] && ! ui_effects; then
-  echo "The UI tests passed but didn't leave the files and settings they should have."
+if ! ui_effects; then
+  echo "The expected files or settings are missing."
   ui_failed=2
 fi
 
 # A short report for the run page: which UI tests failed, if any.
-python3 - "work/$family.xcresult" "$family" "$ui_failed" <<'PY' || true
+python3 - "work/$family.xcresult" "$family" "$ui_failed" <<'PY' || ui_failed=1
 import json, os, subprocess, sys
 bundle, family, failed = sys.argv[1], sys.argv[2], int(sys.argv[3])
 lines = []
 try:
     summary = json.loads(subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", bundle],
                                         capture_output=True, text=True, check=True).stdout)
+    if not summary.get("passedTests") or summary.get("failedTests", 0) or summary.get("skippedTests",0):
+        failed = 1
     lines.append(f"**{family} UI tests:** {summary.get('passedTests', '?')} passed, {summary.get('failedTests', '?')} failed, "
                  f"{summary.get('skippedTests', 0)} skipped.")
     for failure in summary.get("testFailures", [])[:30]:
         text = " ".join(str(failure.get("failureText", "")).split())[:220]
         lines.append(f"- `{failure.get('testName', '?')}`: {text}")
 except Exception as error:
+    failed = 1
     lines.append(f"**{family} UI tests:** no summary available ({error}).")
 if failed == 2:
-    lines.append("- The UI tests passed, but the files and settings they should leave behind were missing.")
+    lines.append("- Required files or settings were missing.")
 report = "\n".join(lines)
 print(report)
 if os.environ.get("GITHUB_STEP_SUMMARY"):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
         out.write(report + "\n\n")
+sys.exit(failed)
 PY
 if [[ $ui_failed != 0 ]]; then
   diagnose || true
-  echo "::warning title=$family UI tests::Some UI checks failed. The build still passes; see the job summary and the $family-screenshots and $family-diagnostics artifacts."
+  echo "::error title=$family UI tests::Integration checks failed; see the job summary and the $family-screenshots and $family-diagnostics artifacts."
 fi
 xcrun simctl shutdown "$device"
+if [[ $ui_failed != 0 ]]; then exit 1; fi
+if [[ $smoke_failed != 0 ]]; then
+  echo "::error title=$family UI smoke tests::The mandatory workstation checks failed. See $family-smoke.xcresult."
+  exit 1
+fi

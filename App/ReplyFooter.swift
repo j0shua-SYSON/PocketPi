@@ -17,6 +17,7 @@ private struct SharedReply:Transferable {
 
 struct ReplyFooter:View {
     let reply:ReplyActions
+    let playbackKey:String
     var regenerate:(() -> Void)?
     let openLink:(URL) -> Void
     @Environment(\.dynamicTypeSize) private var textSize
@@ -38,9 +39,9 @@ struct ReplyFooter:View {
             ShareLink(item:SharedReply(reply:reply),preview:SharePreview("Pi Reply")) {
                 Image(systemName:"square.and.arrow.up").pocketIconTarget()
             }.buttonStyle(PocketPress()).accessibilityLabel("Share reply")
-            let reading = ReadAloud.shared.speaking == reply.text
+            let reading = ReadAloud.shared.speaking == playbackKey
             Button {
-                ReadAloud.shared.toggle(reply.text,text:ReplyMarkdown.render(reply.text,traits:UITraitCollection.current).string)
+                ReadAloud.shared.toggle(playbackKey,text:ReplyMarkdown.render(reply.text,traits:UITraitCollection.current).string)
             } label: {
                 Image(systemName:reading ? "stop.circle" : "speaker.wave.2").contentTransition(.symbolEffect(.replace)).pocketIconTarget()
             }.buttonStyle(PocketPress()).accessibilityLabel(reading ? "Stop Reading" : "Read Aloud")
@@ -90,12 +91,15 @@ struct CopyAction:View {
     let title:String
     var leading = false
     let copy:() -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copied = false
+    @State private var copyCount = 0
     var body:some View {
         Button {
             copy()
-            // Content transitions only play inside an animated transaction.
-            withAnimation(.snappy(duration:0.2)) { copied = true }
+            copyCount += 1
+            PocketFeedback.announce(String(localized:"Copied"))
+            withAnimation(reduceMotion ? nil : .snappy(duration:0.2)) { copied = true }
         } label: {
             Image(systemName:copied ? "checkmark" : "doc.on.doc")
                 .contentTransition(.symbolEffect(.replace))
@@ -103,10 +107,10 @@ struct CopyAction:View {
                 .contentShape(Rectangle())
         }.buttonStyle(PocketPress()).accessibilityLabel(title)
          .accessibilityValue(copied ? String(localized:"Copied") : "")
-         .haptic(.success,trigger:copied) { _,new in new }
-         .task(id:copied) {
+         .haptic(.success,trigger:copyCount)
+         .task(id:copyCount) {
              guard copied else { return }
-             do { try await Task.sleep(for:.seconds(2)); withAnimation(.snappy(duration:0.2)) { copied = false } } catch {}
+             do { try await Task.sleep(for:.seconds(2)); withAnimation(reduceMotion ? nil : .snappy(duration:0.2)) { copied = false } } catch {}
          }
     }
 }

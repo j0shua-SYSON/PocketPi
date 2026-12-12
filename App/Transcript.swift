@@ -229,8 +229,56 @@ extension Line {
     }
 }
 
+/// One result per occurrence. Keep the field and its range so that even a match
+/// beyond a truncated preview has enough context to read in the find bar.
+struct TranscriptMatch {
+    let row:Int
+    let step:Int?
+    let source:String
+    let range:Range<String.Index>
+
+    var excerpt:AttributedString {
+        let start = source.index(range.lowerBound,offsetBy:-24,limitedBy:source.startIndex) ?? source.startIndex
+        let end = source.index(range.upperBound,offsetBy:42,limitedBy:source.endIndex) ?? source.endIndex
+        func part(_ slice:Substring) -> AttributedString {
+            AttributedString(String(slice).replacingOccurrences(of:"\n",with:" "))
+        }
+        var value = part(source[start..<range.lowerBound])
+        var hit = part(source[range])
+        hit.backgroundColor = Color.yellow.opacity(0.5)
+        value.append(hit)
+        value.append(part(source[range.upperBound..<end]))
+        return value
+    }
+
+    static func find(_ query:String,in lines:[Line]) -> [TranscriptMatch] {
+        guard !query.isEmpty else { return [] }
+        var found:[TranscriptMatch] = []
+        func scan(_ source:String,row:Int,step:Int? = nil) {
+            var start = source.startIndex
+            while start < source.endIndex, !Task.isCancelled,
+                  let range = source.range(of:query,options:[.caseInsensitive,.diacriticInsensitive],range:start..<source.endIndex),
+                  range.upperBound > start {
+                found.append(TranscriptMatch(row:row,step:step,source:source,range:range))
+                start = range.upperBound
+            }
+        }
+        for (i,line) in lines.enumerated() {
+            if Task.isCancelled { break }
+            scan(line.text,row:i)
+            for (j,tool) in line.steps.enumerated() {
+                scan(tool.summary,row:i,step:j)
+                if let result = tool.result { scan(result,row:i,step:j) }
+            }
+        }
+        return found
+    }
+}
+
 struct TranscriptLine: View {
     let line: Line
+    let conversationID:String
+    var searchTerm = ""
     var working = false
     var expanded:Binding<Bool> = .constant(false)
     var onSelection:() -> Void = {}
@@ -290,10 +338,10 @@ struct TranscriptLine: View {
                 if line.wasStopped,let continueReply { Button("Continue",action:continueReply).buttonStyle(.bordered).padding(.top,PocketSpacing.tight) }
             }
         case .user:
-            UserBubble(text:line.text,photos:line.photos,files:line.files).accessibilityElement(children:.contain).accessibilityLabel("Your message").accessibilityInputLabels(["Your message"])
+            UserBubble(text:line.text,photos:line.photos,files:line.files,revealingMatch:!searchTerm.isEmpty).accessibilityElement(children:.contain).accessibilityLabel("Your message").accessibilityInputLabels(["Your message"])
         case .activity:
             VStack(alignment:.leading,spacing:0) {
-                ToolActivity(steps:line.steps,working:working,expanded:expanded,openFile:openFile,memory:memory,openLink:openLink)
+                ToolActivity(steps:line.steps,working:working,expanded:expanded,openFile:openFile,memory:memory,revealingMatch:!searchTerm.isEmpty,openLink:openLink)
                 if let openCanvas, !working {
                     Button(action:openCanvas) {
                         Label("Open Canvas",systemImage:"rectangle.on.rectangle")
@@ -304,13 +352,13 @@ struct TranscriptLine: View {
             }
         case .assistant:
             VStack(alignment:.leading,spacing:PocketSpacing.tight) {
-                AssistantText(source:line.text,onSelection:onSelection,openLink:openLink,memory:memory,key:"line.\(line.id)")
+                AssistantText(source:line.text,onSelection:onSelection,openLink:openLink,memory:memory,searchTerm:searchTerm,key:"line.\(line.id)")
                 if line.truncated {
                     Label("Reply reached the output limit",systemImage:"text.badge.minus").font(.footnote).foregroundStyle(.secondary)
                     if let continueReply { Button("Continue Response",action:continueReply).buttonStyle(.bordered) }
                 }
                 if let reply = line.reply {
-                    ReplyFooter(reply:reply,regenerate:regenerate,openLink:openLink)
+                    ReplyFooter(reply:reply,playbackKey:conversationID + "/" + (line.entryID ?? String(line.id)),regenerate:regenerate,openLink:openLink)
                     if let name = authorName ?? line.authorModel { Text(verbatim:name).font(.caption2).foregroundStyle(.tertiary) }
                 }
             }.accessibilityElement(children:.contain)
@@ -322,6 +370,7 @@ struct UserBubble:View {
     let text:String
     let photos:[Data]
     var files:[String] = []
+    var revealingMatch = false
     @State private var expanded = false
     var body:some View {
         HStack {
@@ -330,9 +379,9 @@ struct UserBubble:View {
                 ForEach(photos.indices,id:\.self) { index in ChatPhoto(data:photos[index]) }
                 ForEach(files.indices,id:\.self) { index in Label(files[index],systemImage:"doc").font(.subheadline) }
                 if !text.isEmpty {
-                    let shortened = !expanded && text.count > 1600
+                    let shortened = !revealingMatch && !expanded && text.count > 1600
                     SelectableReply(paragraphs:[.init(style:.paragraph,text:shortened ? String(text.prefix(1000)) + "…" : text)],plain:true)
-                    if text.count > 1600 {
+                    if !revealingMatch && text.count > 1600 {
                         Button { expanded.toggle() } label: {
                             Text(expanded ? "Show Less" : "Show Full Message").font(.footnote.weight(.medium)).frame(minHeight:44).contentShape(Rectangle())
                         }.buttonStyle(.plain).foregroundStyle(.tint)
@@ -366,7 +415,9 @@ struct AssistantText: View {
     let key:String
     let onSelection:() -> Void
     let openLink:((URL) -> Void)?
-    init(source:String,onSelection:@escaping () -> Void = {},openLink:((URL) -> Void)? = nil,memory:DisclosureMemory? = nil,key:String = "") {
+    let searchTerm:String
+    init(source:String,onSelection:@escaping () -> Void = {},openLink:((URL) -> Void)? = nil,memory:DisclosureMemory? = nil,searchTerm:String = "",key:String = "") {
+        self.searchTerm = searchTerm
         self.memory = memory; self.key = key
         self.openLink = openLink
         self.onSelection = onSelection
@@ -404,7 +455,7 @@ struct AssistantText: View {
             ForEach(sections.indices,id:\.self) { index in
                 let block = sections[index][0]
                 if block.style == .code {
-                    OutputDisclosure(title:block.language.isEmpty ? "Code" : block.language,text:block.text,streaming:block.streamingFence,stored:memory?.binding(key + ".code." + String(index)))
+                    OutputDisclosure(title:block.language.isEmpty ? "Code" : block.language,text:block.text,streaming:block.streamingFence,stored:memory?.binding(key + ".code." + String(index),initial:!searchTerm.isEmpty && block.text.localizedStandardContains(searchTerm)))
                 } else {
                     SelectableReply(paragraphs:sections[index],onSelection:onSelection,openLink:openLink)
                 }
@@ -424,7 +475,7 @@ private struct OutputDisclosure: View {
         let rows = text.split(separator:"\n",omittingEmptySubsequences:false)
         let long = !streaming && rows.count > 20
         VStack(alignment:.leading,spacing:0) {
-            OutputText(label:title,text:long && !expanded ? rows.prefix(12).joined(separator:"\n") : text,maxLines:0)
+            OutputText(label:title,text:text,maxLines:0,previewLines:long && !expanded ? 12 : nil)
             if long {
                 Button { if let stored { stored.wrappedValue.toggle() } else { local.toggle() } } label: {
                     Label(expanded ? "Show Fewer Lines" : "Show All \(rows.count) Lines",systemImage:expanded ? "chevron.up" : "chevron.down")
@@ -477,6 +528,11 @@ struct OutputText: View {
     let text:String
     /// Visual lines shown before "Show All Output"; 0 shows everything (code blocks collapse by source line instead).
     var maxLines = 12
+    var previewLines:Int? = nil
+    private var preview:String {
+        guard let previewLines else { return text }
+        return text.split(separator:"\n",maxSplits:previewLines,omittingEmptySubsequences:false).prefix(previewLines).joined(separator:"\n")
+    }
     @ScaledMetric(relativeTo:.callout) private var lineHeight:CGFloat = 22
     @State private var limit = 4000
     @State private var showAll = false
@@ -497,7 +553,7 @@ struct OutputText: View {
         ["swift":"Swift","js":"JavaScript","javascript":"JavaScript","ts":"TypeScript","typescript":"TypeScript","python":"Python","py":"Python","json":"JSON","bash":"Bash","sh":"Shell","html":"HTML","css":"CSS","rust":"Rust","go":"Go","ruby":"Ruby","c":"C","cpp":"C++"][label.lowercased()] ?? label
     }
     private var capped:Bool {
-        maxLines > 0 && (text.count > 600 || text.split(separator:"\n",maxSplits:maxLines,omittingEmptySubsequences:false).count > maxLines)
+        preview.utf8.count > limit && preview.count > limit || maxLines > 0 && (text.count > 600 || text.split(separator:"\n",maxSplits:maxLines,omittingEmptySubsequences:false).count > maxLines)
     }
     var body: some View {
         VStack(alignment:.leading,spacing:PocketSpacing.tight) {
@@ -508,7 +564,7 @@ struct OutputText: View {
             }.padding(.leading,PocketSpacing.small)
             if text.isEmpty { Text("No output").font(.caption).foregroundStyle(.secondary).padding([.horizontal,.bottom],PocketSpacing.small) }
             else {
-                SelectableReply(paragraphs:[],literal:String(text.prefix(limit)),language:label,maxLines:maxLines)
+                SelectableReply(paragraphs:[],literal:String(preview.prefix(limit)),language:label,maxLines:maxLines)
                     .frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,PocketSpacing.small).padding(.bottom,capped ? 0 : PocketSpacing.small)
                 if capped {
                     Button { showAll = true } label: {

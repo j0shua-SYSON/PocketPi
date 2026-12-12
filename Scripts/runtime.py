@@ -4,6 +4,11 @@ import subprocess
 root = Path("work/runtime")
 if not root.exists():
     subprocess.run(["git", "clone", "--quiet", "--local", "work/linuxkit", str(root)], check=True)
+def revision(path):
+    return subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"]).strip()
+
+if revision(root) != revision("work/linuxkit"):
+    raise RuntimeError("work/runtime is based on a different linuxkit revision. Move it aside and rerun.")
 subprocess.run(["git", "-C", str(root), "submodule", "update", "--init", "--depth", "1", "deps/libarchive"], check=True)
 apply = ["git", "-C", str(root), "apply"]
 for name in ["linuxkit-pty-limit.patch", "linuxkit-archive.patch"]:

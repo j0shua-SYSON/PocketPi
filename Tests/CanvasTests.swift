@@ -7,11 +7,10 @@ final class CanvasTests: XCTestCase {
         openChatScreen(app)
         let chooser = app.buttons["Choose model"].firstMatch
         let ready = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
-            (chooser.value as? String)?.contains(", ") == true
+            chooser.exists && (chooser.value as? String)?.contains(", ") == true
         },object:nil)
         XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:180),.completed)
-        let tab = app.buttons["Canvas"].firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout:10)); tab.tap()
+        openSection("Canvas",in:app)
         let html = app.webViews.firstMatch
         let update = html.buttons["Update dashboard"]
         XCTAssertTrue(update.waitForExistence(timeout:20)); update.tap()

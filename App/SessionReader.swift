@@ -18,7 +18,7 @@ struct SessionReader:View {
                     ScrollView {
                         LazyVStack(alignment:.leading,spacing:PocketSpacing.control) {
                             ForEach(rows) { row in
-                                TranscriptLine(line:row,expanded:Binding(get:{expanded.contains(row.id)},set:{ value in
+                                TranscriptLine(line:row,conversationID:session.id,expanded:Binding(get:{expanded.contains(row.id)},set:{ value in
                                     if value { expanded.insert(row.id) } else { expanded.remove(row.id) }
                                 }),openLink:{ openURL($0) })
                             }

@@ -4,6 +4,14 @@ cd "$(dirname "$0")/.."
 xcodebuild -quiet -project PocketPi.xcodeproj -scheme PocketPi -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath work/device -clonedSourcePackagesDirPath "$PWD/work/packages" -packageCachePath "$PWD/work/cache/swiftpm" \
   -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER:-1}" build
+python3 - <<'PY'
+import shutil
+from pathlib import Path
+payload = Path("work/package/Payload")
+if payload.exists():
+    shutil.rmtree(payload)
+Path("work/PocketPi-unsigned.ipa").unlink(missing_ok=True)
+PY
 mkdir -p work/package/Payload
 ditto work/device/Build/Products/Release-iphoneos/PocketPi.app work/package/Payload/PocketPi.app
 python3 - <<'PY'

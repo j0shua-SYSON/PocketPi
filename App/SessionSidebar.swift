@@ -79,19 +79,30 @@ struct SessionSidebar: View {
     private var matches: [SavedSession] {
         search.isEmpty ? book.sessions : book.sessions.filter { $0.name.localizedStandardContains(search) || contentMatches[$0.id] != nil }
     }
+    private struct SearchScope:Equatable {
+        let term:String
+        let all:Bool
+        let folder:UUID?
+        let sessions:[SavedSession]
+    }
+    private var searchScope:SearchScope {
+        SearchScope(term:search,all:book.browseAllFolders,folder:book.currentFolder,sessions:book.sessions)
+    }
     /// Looks inside the chats a moment after typing stops.
     private func searchContents() async {
-        let query = search.trimmingCharacters(in:.whitespacesAndNewlines)
-        guard query.count >= 2 else { contentMatches = [:]; return }
+        let scope = searchScope
+        contentMatches = [:]
+        let query = scope.term.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard query.count >= 2 else { return }
         try? await Task.sleep(for:.milliseconds(300))
         guard !Task.isCancelled else { return }
         var files:[(id:String,url:URL)] = []
-        for session in book.sessions {
+        for session in scope.sessions {
             if let url = book.sessionFile(session.id) { files.append((id:session.id,url:url)) }
         }
         let work = Task.detached(priority:.userInitiated) { ChatSearch.find(query,in:files) }
         let found = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-        if !Task.isCancelled { contentMatches = found }
+        if !Task.isCancelled && scope == searchScope { contentMatches = found }
     }
     private var folderName:String { book.folders.first { $0.id == book.currentFolder }?.name ?? "PocketPi" }
     private func folderName(for cwd:String) -> String {
@@ -151,7 +162,7 @@ struct SessionSidebar: View {
         .listStyle(.sidebar)
         .refreshable { book.refreshSessions() }
         .searchable(text:$search,isPresented:$searching,prompt:"Search Chats")
-        .task(id:search) { await searchContents() }
+        .task(id:searchScope) { await searchContents() }
         // Like Mail's mailbox scope: search this folder or every folder.
         .searchScopes($book.browseAllFolders,activation:.onSearchPresentation) {
             Text(folderName).tag(false)
@@ -196,7 +207,7 @@ struct SessionSidebar: View {
         .drawerBar(edge:.bottom) { drawerButtons }
         .haptic(.selection,trigger:taps)
         .haptic(.impact(weight:.medium,intensity:0.8),trigger:book.pinnedSessions)
-        .task(id:search) { await searchContents() }
+        .task(id:searchScope) { await searchContents() }
         // A closed drawer also puts away the chat it was showing in the reader, so the chat it closed for is in view.
         .onChange(of:drawerOpen) { if !drawerOpen { endSearch(); reading = nil } }
     }

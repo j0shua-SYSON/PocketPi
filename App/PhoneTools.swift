@@ -12,17 +12,22 @@ import UserNotifications
 @MainActor enum PhoneTools {
     private static let store = EKEventStore()
 
-    static func run(_ args:[String:Any],deadline:Date) async throws -> [String:Any] {
+    static func run(_ args:[String:Any],deadline:Date,isActive:() -> Bool = { true }) async throws -> [String:Any] {
+        func check() throws {
+            try Task.checkCancellation()
+            guard Date() < deadline, isActive() else { throw PocketError("The phone request expired.") }
+        }
+        try check()
         switch args["action"] as? String ?? "" {
         case "calendar_events": return ["result":try await calendarEvents(args)]
-        case "calendar_create": return ["result":try await createEvent(args)]
+        case "calendar_create": return ["result":try await createEvent(args,check:check)]
         case "reminders": return ["result":try await reminders(args)]
-        case "reminder_create": return ["result":try await createReminder(args)]
-        case "reminder_complete": return ["result":try await completeReminder(args)]
+        case "reminder_create": return ["result":try await createReminder(args,check:check)]
+        case "reminder_complete": return ["result":try await completeReminder(args,check:check)]
         case "contacts": return ["result":try await contacts(args)]
         case "photos": return try await photos(args)
         case "location": return ["result":try await location(deadline:deadline)]
-        case "notify": return ["result":try await notify(args)]
+        case "notify": return ["result":try await notify(args,check:check)]
         case "shortcut": return ["result":try await shortcut(args,deadline:deadline)]
         default: throw PocketError(String(localized:"Unknown phone action."))
         }
@@ -96,7 +101,7 @@ import UserNotifications
         }]
     }
 
-    private static func createEvent(_ args:[String:Any]) async throws -> [String:Any] {
+    private static func createEvent(_ args:[String:Any],check:() throws -> Void) async throws -> [String:Any] {
         try await requireEvents()
         guard let title = (args["title"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines), !title.isEmpty,
               let start = date(args["start"]) else { throw PocketError(String(localized:"An event needs a title and a start time.")) }
@@ -104,24 +109,31 @@ import UserNotifications
         event.title = title
         event.isAllDay = args["allDay"] as? Bool ?? false
         event.startDate = start
-        event.endDate = date(args["end"]) ?? start.addingTimeInterval(event.isAllDay ? 86400 : 3600)
+        let defaultEnd = Calendar.current.date(byAdding:event.isAllDay ? .day : .hour,value:1,to:start)
+        guard let end = try optionalDate(args["end"],field:"end") ?? defaultEnd, end > start else {
+            throw PocketError("The event must end after it starts.")
+        }
+        event.endDate = end
         event.location = args["location"] as? String
         event.notes = args["notes"] as? String
         guard let calendar = store.defaultCalendarForNewEvents else { throw PocketError(String(localized:"There’s no calendar to add events to.")) }
         event.calendar = calendar
+        try check()
         try store.save(event,span:.thisEvent)
         return ["id":event.eventIdentifier ?? "","title":title,"start":text(event.startDate),"end":text(event.endDate),"calendar":calendar.title]
     }
 
-    private static func reminderList(_ name:Any?) -> EKCalendar? {
-        if let name = name as? String, !name.isEmpty,
-           let match = store.calendars(for:.reminder).first(where:{ $0.title.localizedCaseInsensitiveCompare(name) == .orderedSame }) { return match }
-        return nil
+    private static func reminderList(_ name:Any?) throws -> EKCalendar? {
+        guard let name else { return nil }
+        guard let title = name as? String, !title.isEmpty else { throw PocketError("Specify a reminder list name.") }
+        let matches = store.calendars(for:.reminder).filter { $0.title.localizedCaseInsensitiveCompare(title) == .orderedSame }
+        guard matches.count == 1 else { throw PocketError("No unique reminder list matches that name.") }
+        return matches.first
     }
 
     private static func reminders(_ args:[String:Any]) async throws -> [String:Any] {
         try await requireReminders()
-        let lists = reminderList(args["list"]).map { [$0] }
+        let lists = try reminderList(args["list"]).map { [$0] }
         let predicate = store.predicateForIncompleteReminders(withDueDateStarting:nil,ending:nil,calendars:lists)
         // The callback runs off the main actor, so it gets its own formatter.
         let format = ISO8601DateFormatter()
@@ -141,7 +153,7 @@ import UserNotifications
         return ["reminders":rows]
     }
 
-    private static func createReminder(_ args:[String:Any]) async throws -> [String:Any] {
+    private static func createReminder(_ args:[String:Any],check:() throws -> Void) async throws -> [String:Any] {
         let due = try optionalDate(args["due"],field:"due")
         try await requireReminders()
         guard let title = (args["title"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines), !title.isEmpty else {
@@ -154,19 +166,21 @@ import UserNotifications
             reminder.dueDateComponents = Calendar.current.dateComponents([.year,.month,.day,.hour,.minute],from:due)
             reminder.addAlarm(EKAlarm(absoluteDate:due))
         }
-        guard let list = reminderList(args["list"]) ?? store.defaultCalendarForNewReminders() else {
+        guard let list = try reminderList(args["list"]) ?? store.defaultCalendarForNewReminders() else {
             throw PocketError(String(localized:"There’s no reminder list to add to."))
         }
+        try check()
         reminder.calendar = list
         try store.save(reminder,commit:true)
         return ["id":reminder.calendarItemIdentifier,"title":title,"list":list.title,"due":text(due)]
     }
 
-    private static func completeReminder(_ args:[String:Any]) async throws -> [String:Any] {
+    private static func completeReminder(_ args:[String:Any],check:() throws -> Void) async throws -> [String:Any] {
         try await requireReminders()
         guard let id = args["id"] as? String, let reminder = store.calendarItem(withIdentifier:id) as? EKReminder else {
             throw PocketError(String(localized:"That reminder wasn’t found. List reminders to get its id."))
         }
+        try check()
         reminder.isCompleted = true
         try store.save(reminder,commit:true)
         return ["id":id,"title":reminder.title ?? "","completed":true]
@@ -256,7 +270,7 @@ import UserNotifications
     // MARK: Notifications
 
     /// Schedules for the time in `at`, or after `seconds`; returns the time it will appear.
-    private static func notify(_ args:[String:Any]) async throws -> [String:Any] {
+    private static func notify(_ args:[String:Any],check:() throws -> Void) async throws -> [String:Any] {
         // Checked before asking for permission, so a bad time never shows the iOS prompt.
         let at = try optionalDate(args["at"],field:"at")
         let seconds = args["seconds"] as? Int
@@ -292,6 +306,7 @@ import UserNotifications
         content.body = args["body"] as? String ?? ""
         content.sound = .default
         let id = "pi." + UUID().uuidString
+        try check()
         try await center.add(UNNotificationRequest(identifier:id,content:content,trigger:trigger))
         return ["id":id,"scheduled":true,"at":text(fires)]
     }
