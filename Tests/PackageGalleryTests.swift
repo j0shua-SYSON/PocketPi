@@ -4,8 +4,10 @@ final class PackageGalleryTests: XCTestCase {
     private func openGallery(_ app:XCUIApplication) {
         let menu = app.buttons["Chat actions"].firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout:25),app.debugDescription)
-        menu.tap()
-        app.buttons["package-gallery"].firstMatch.tap()
+        waitForTap(menu)
+        let gallery = app.buttons["package-gallery"].firstMatch
+        if !gallery.waitForExistence(timeout:5), menu.isHittable { waitForTap(menu) }
+        waitForTap(gallery)
     }
 
     private func waitUntilReady(_ button:XCUIElement, in app:XCUIApplication) {

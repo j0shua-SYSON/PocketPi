@@ -23,17 +23,29 @@ enum FilesImport {
             return !offered.conforms(to:.url) && offered.conforms(to:type)
         }
         let offersURL = provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
-        let progress = Progress(totalUnitCount:Int64(representations.count + (offersURL ? 1 : 0)))
+        // A provider may advertise a folder but only vend a temporary copy.
+        // Try that representation before falling back to raw file URLs.
+        let attempts = representations.count * 2
+        let progress = Progress(totalUnitCount:Int64(attempts + (offersURL ? 1 : 0)))
         func attempt(_ index:Int,previousError:Error?) {
             guard !progress.isCancelled else { completion(.failure(CancellationError())); return }
-            if index < representations.count {
-                let child = provider.loadInPlaceFileRepresentation(forTypeIdentifier:representations[index]) { url,_,error in
+            if index < attempts {
+                let identifier = representations[index / 2]
+                func receive(_ url:URL?,_ error:Error?) {
                     do {
-                        if let error { throw error }
-                        guard let url else { throw PocketError(String(localized:"Files did not supply this item.")) }
+                        guard let url else {
+                            if let error { throw error }
+                            throw PocketError(String(localized:"Files did not supply this item."))
+                        }
                         guard !progress.isCancelled else { throw CancellationError() }
                         completion(.success(try stage(url,name:provider.suggestedName,type:type,progress:progress)))
                     } catch { attempt(index+1,previousError:error) }
+                }
+                let child:Progress
+                if index.isMultiple(of:2) {
+                    child = provider.loadInPlaceFileRepresentation(forTypeIdentifier:identifier) { url,_,error in receive(url,error) }
+                } else {
+                    child = provider.loadFileRepresentation(forTypeIdentifier:identifier) { url,error in receive(url,error) }
                 }
                 progress.addChild(child,withPendingUnitCount:1)
             } else if offersURL {

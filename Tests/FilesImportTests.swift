@@ -39,6 +39,30 @@ final class FilesImportTests:XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath:copy.path))
     }
 
+    func testFolderProviderCanSupplyACopyInsteadOfAnOpenURL() throws {
+        let fm = FileManager.default
+        let source = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:source,withIntermediateDirectories:false)
+        defer { try? fm.removeItem(at:source) }
+        try Data("proof".utf8).write(to:source.appendingPathComponent("readme.txt"))
+        let provider = NSItemProvider()
+        provider.suggestedName = "Project"
+        provider.registerFileRepresentation(forTypeIdentifier:UTType.folder.identifier,fileOptions:[],visibility:.all) { reply in
+            reply(source,false,nil)
+            return nil
+        }
+        let done = expectation(description:"Imported provider copy")
+        let progress = FilesImport.load(provider,type:.folder) { result in
+            do {
+                let copy = try result.get()
+                XCTAssertEqual(copy.url.lastPathComponent,"Project")
+                XCTAssertEqual(try Data(contentsOf:copy.url.appendingPathComponent("readme.txt")),Data("proof".utf8))
+            } catch { XCTFail(error.localizedDescription) }
+            done.fulfill()
+        }
+        withExtendedLifetime(progress) { wait(for:[done],timeout:12) }
+    }
+
     func testUnavailableRepresentationFallsBackToFileURL() throws {
         let fm = FileManager.default
         let source = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)

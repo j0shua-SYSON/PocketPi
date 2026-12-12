@@ -762,6 +762,9 @@ private struct ConversationView: View {
             default: return .automatic
             }
         },set:{ value in
+            // Give the newly revealed list the whole column. Otherwise the
+            // software keyboard can lift its floating buttons over the first chat.
+            if value == .all || value == .doubleColumn { writing = false }
             sidebarVisibility = value == .detailOnly ? "detail" : (value == .all || value == .doubleColumn) ? "all" : "automatic"
         })
     }
@@ -987,8 +990,7 @@ private struct ConversationView: View {
             rowTracker.row = value
             if readingKey == chatKey,destination == .chat,let value,value.hasPrefix("message."),let row = Int(value.dropFirst(8)) { rowTracker.saved = row }
          }),anchor:.top)
-         .onAppear { restoreReadingPosition(proxy) }
-         .onChange(of:chatKey) { restoreReadingPosition(proxy) }
+         .modifier(TranscriptRestoration(key:chatKey,active:destination == .chat) { restoreReadingPosition(proxy) })
          .onDisappear { saveReadingPosition() }
          .simultaneousGesture(TapGesture().onEnded { writing = false }).accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail,distant:$distantTail)
          .scrollBounceBehavior(.basedOnSize,axes:.horizontal).scrollBounceBehavior(.always,axes:.vertical).scrollDismissesKeyboard(.interactively)
@@ -1750,6 +1752,27 @@ private struct ConversationView: View {
             .strokeBorder(writing ? inkAccent.opacity(contrast == .increased ? 0.65 : 0.24) : Color.primary.opacity(contrast == .increased ? 0.48 : 0.12),lineWidth:contrast == .increased ? 1.25 : 0.75)
             .animation(.pocketLayout(reduceMotion),value:writing)
             .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+// TabView keeps its scroll view when switching sections. Replaying a saved
+// row on every appearance jumps to the beginning of a multi-screen reply.
+private struct TranscriptRestoration:ViewModifier {
+    let key:String?
+    let active:Bool
+    let restore:() -> Void
+    @State private var restored = false
+    @State private var previous:String?
+    func body(content:Content) -> some View {
+        content.onAppear { restoreIfNeeded() }
+            .onChange(of:key) { restoreIfNeeded() }
+            .onChange(of:active) { restoreIfNeeded() }
+    }
+    private func restoreIfNeeded() {
+        guard active, !restored || previous != key else { return }
+        previous = key
+        restored = true
+        restore()
     }
 }
 

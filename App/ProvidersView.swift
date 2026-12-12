@@ -756,23 +756,22 @@ private struct ProviderEditor: View {
                         IssueLabel(String(localized:"Pi adds /v1 itself for Anthropic Messages, so leave it off the base URL. PocketPi removes it when you save."),warning:true)
                         Button("Remove /v1") { draft.baseURL = trimmed }
                     }
-                    LabeledContent("API Key") {
+                    HStack {
+                        Text("API Key").fixedSize()
                         Group {
                             if reveal { TextField("New API key",text:binding("key")) }
                             else { SecureField("New API key",text:binding("key")) }
                         }.focused($focused,equals:"endpoint-key").submitLabel(.done).onSubmit { focused = nil }
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("endpoint-key")
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("endpoint-key")
+                        if !(values["key"] ?? "").isEmpty {
+                            Button { values["key"] = "" } label: {
+                                Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary)
+                                    .frame(width:44,height:44).contentShape(Rectangle())
+                            }.buttonStyle(.borderless).accessibilityLabel("Clear Entered Key")
+                                .accessibilityIdentifier("clear-entered-key")
+                        }
                     }
                     Toggle("Show API Key",isOn:$reveal)
-                        .onChange(of:reveal) { _,showing in
-                            if showing { focused = "endpoint-key" }
-                        }
-                    if !(values["key"] ?? "").isEmpty {
-                        Button("Clear Entered Key") {
-                            values["key"] = ""
-                            focused = "endpoint-key"
-                        }.accessibilityIdentifier("clear-entered-key")
-                    }
                     PasteButton(payloadType:String.self) { if let key = $0.first { values["key"] = key } }
                         .accessibilityLabel("Paste API Key")
                 } header: { Text("Endpoint") } footer: { Text(draft.id == "ollama" ? "Use your server’s address, for example http://192.168.1.10:11434/v1." : draft.id == "lm-studio" ? "Use your server’s address, for example http://192.168.1.10:1234/v1." : draft.id == "cliproxyapi" ? "Use your server’s address, for example http://192.168.1.10:8317/v1, and one of the api-keys from its config.yaml." : "Enter the base URL used by your model server.") }

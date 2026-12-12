@@ -1046,8 +1046,12 @@ final class Notebook {
                 guard item["success"] as? Bool == true, data["cancelled"] as? Bool != true else {
                     deleteAfterSwitch = nil
                     endSessionCreation()
-                    if item["success"] as? Bool != true { problem = item["error"] as? String ?? "Pi could not create the chat." }
-                    send("get_entries")
+                    // A veto leaves the session untouched. Replaying only saved entries
+                    // here drops local command notices and makes the next New Chat a no-op.
+                    if item["success"] as? Bool != true {
+                        problem = item["error"] as? String ?? "Pi could not create the chat."
+                        send("get_entries")
+                    }
                     return
                 }
                 useSessionModel = false

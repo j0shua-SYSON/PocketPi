@@ -124,6 +124,20 @@ final class PocketPiTests: XCTestCase {
         app.buttons["Chat actions"].firstMatch.tap()
         app.buttons["Settings"].firstMatch.tap()
     }
+    private func scrollToControl(_ control:XCUIElement,in app:XCUIApplication,anchor:XCUIElement) {
+        // Stay within the actual collection, especially for a keyboard-sized
+        // iPad popover. Gestures outside it would dismiss it and type into chat.
+        XCTAssertTrue(anchor.waitForExistence(timeout:10),app.debugDescription)
+        let point = CGPoint(x:anchor.frame.midX,y:anchor.frame.midY)
+        let visible = app.collectionViews.allElementsBoundByIndex.map { $0.frame.intersection(app.frame) }
+        let frame = visible.filter { $0.contains(point) }.min { $0.width < $1.width } ?? app.frame
+        let top = app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:point.x-app.frame.minX,dy:frame.minY-app.frame.minY+frame.height*0.35))
+        let bottom = top.withOffset(CGVector(dx:0,dy:min(240,frame.height*0.32)))
+        for _ in 0..<8 {
+            if control.exists && control.isHittable { return }
+            bottom.press(forDuration:0.08,thenDragTo:top,withVelocity:.slow,thenHoldForDuration:0.15)
+        }
+    }
     private func flip(_ toggle:XCUIElement,in app:XCUIApplication) {
         if !toggle.isHittable || toggle.frame.midY > app.frame.height-80 { app.swipeUp() }
         toggle.coordinate(withNormalizedOffset:CGVector(dx:0.91,dy:0.5)).tap()
@@ -267,13 +281,19 @@ final class PocketPiTests: XCTestCase {
         let composer = app.textViews["composer"].firstMatch
         focusComposer(app)
         app.textViews["composer"].firstMatch.typeText("Write result.txt.")
-        let keyboard = app.keyboards.firstMatch
         dragThroughKeyboard(from:composer,in:app)
         XCTAssertEqual(composer.value as? String,"Write result.txt.")
         capture(app,"Draft after keyboard dismissal")
         app.buttons["Send message"].tap()
         XCTAssertTrue(rendered("Finished.",in:app).waitForExistence(timeout:120), app.debugDescription)
-        XCTAssertTrue(rendered("let proof = 42",in:app,id:"output-text").waitForExistence(timeout:8),app.debugDescription)
+        let code = rendered("let proof = 42",in:app,id:"code-output")
+        XCTAssertTrue(code.waitForExistence(timeout:8),app.debugDescription)
+        // A horizontal swipe inside the reply must neither move it nor reveal Chats.
+        let initial = code.frame
+        let origin = code.coordinate(withNormalizedOffset:CGVector(dx:0.2,dy:0.5))
+        origin.press(forDuration:0.01,thenDragTo:origin.withOffset(CGVector(dx:initial.width*0.7,dy:0)))
+        XCTAssertEqual(code.frame.minX,initial.minX,accuracy:1)
+        XCTAssertTrue(code.isHittable,app.debugDescription)
         let write = app.descendants(matching:.any)["tool-write"].firstMatch
         XCTAssertTrue(write.waitForExistence(timeout:8))
         write.tap()
@@ -306,8 +326,20 @@ final class PocketPiTests: XCTestCase {
         let restarted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value CONTAINS '#'"),object:resumed)
         XCTAssertEqual(XCTWaiter.wait(for:[restarted],timeout:30),.completed,app.debugDescription)
         openSection("Chat",in:app)
+        XCTAssertTrue(rendered("Finished.",in:app).waitForExistence(timeout:10),app.debugDescription)
+    }
+
+    func testPiSharedBrowserSearchAndCommands() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        launchChat(app,fresh:true)
+        if tablet { rotateChat(app,to:.landscapeLeft) }
+        let keyboard = app.keyboards.firstMatch
+        let composer = app.textViews["composer"].firstMatch
         focusComposer(app)
-        app.textViews["composer"].firstMatch.typeText("Browse the fixture.")
+        composer.typeText("Browse the fixture.")
+        dragThroughKeyboard(from:composer,in:app)
         app.buttons["Send message"].tap()
         let visibleRow = rendered("Browser verified.",in:app)
         XCTAssertTrue(visibleRow.waitForExistence(timeout:160),app.debugDescription)
@@ -341,6 +373,7 @@ final class PocketPiTests: XCTestCase {
         focusComposer(app); app.textViews["composer"].firstMatch.typeText("Search the index.")
         app.buttons["Send message"].tap()
         XCTAssertTrue(rendered("Native search verified.",in:app).waitForExistence(timeout:90),app.debugDescription)
+        if keyboard.exists { dragThroughKeyboard(from:composer,in:app) }
         let settled = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:app.buttons["Stop"].firstMatch)
         XCTAssertEqual(XCTWaiter.wait(for:[settled],timeout:45),.completed,app.debugDescription)
         let searchActivity = app.buttons["tool-web_search"].firstMatch
@@ -383,12 +416,18 @@ final class PocketPiTests: XCTestCase {
             let search = app.searchFields["Search Chats"].firstMatch
             XCTAssertTrue(search.waitForExistence(timeout:8))
             search.tap()
-            search.typeText("fixture")
+            search.typeText("fixture\n")
             let saved = app.buttons.matching(NSPredicate(format:"label CONTAINS[c] %@", "Browse the fixture")).firstMatch
             XCTAssertTrue(saved.waitForExistence(timeout:12),app.debugDescription)
             saved.press(forDuration:1)
-            app.buttons["Pin"].firstMatch.tap()
-            app.buttons["Cancel"].firstMatch.tap()
+            waitForTap(app.buttons["Pin"].firstMatch)
+            let cancel = app.buttons["Cancel"].firstMatch
+            if cancel.exists && cancel.isHittable { cancel.tap() }
+            else {
+                let clear = search.buttons.firstMatch
+                if clear.exists && clear.isHittable { clear.tap() }
+                else { search.tap(); search.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:7)) }
+            }
             XCTAssertTrue(app.staticTexts["Pinned"].firstMatch.waitForExistence(timeout:6),app.debugDescription)
             capture(app,"Session sidebar")
         }
@@ -470,11 +509,14 @@ final class PocketPiTests: XCTestCase {
             XCTAssertTrue(saved.waitForExistence(timeout:12),app.debugDescription)
         }
         XCTAssertTrue(app.buttons["provider-fixture"].firstMatch.exists)
-        saved.tap()
+        waitForTap(saved)
         let remove = app.buttons["remove-provider"].firstMatch
+        let idField = app.textFields["endpoint-id"].firstMatch
+        XCTAssertTrue(idField.waitForExistence(timeout:15),app.debugDescription)
+        scrollToControl(remove,in:app,anchor:idField)
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:ready,object:remove)],timeout:160),.completed,app.debugDescription)
-        remove.tap()
-        app.buttons["Remove"].firstMatch.tap()
+        waitForTap(remove)
+        waitForTap(app.buttons["Remove"].firstMatch)
         XCTAssertTrue(app.buttons["provider-fixture"].firstMatch.waitForExistence(timeout:10))
         XCTAssertFalse(saved.exists)
         app.navigationBars["Providers"].buttons["close-sheet"].firstMatch.tap()
@@ -486,7 +528,7 @@ final class PocketPiTests: XCTestCase {
         }
         openSettings(app)
         let retry = app.switches["retry-enabled"].firstMatch
-        for _ in 0..<4 where !retry.exists || !retry.isHittable { app.swipeUp() }
+        scrollToControl(retry,in:app,anchor:app.navigationBars["Settings"].firstMatch)
         XCTAssertTrue(retry.waitForExistence(timeout:8),app.debugDescription)
         if retry.value as? String != "0" { flip(retry,in:app) }
         XCTAssertEqual(retry.value as? String,"0")
@@ -494,7 +536,7 @@ final class PocketPiTests: XCTestCase {
         capture(app,"Settings")
         app.navigationBars["Settings"].buttons["close-sheet"].tap()
         openSettings(app)
-        for _ in 0..<4 where !retry.isHittable { app.swipeUp() }
+        scrollToControl(retry,in:app,anchor:app.navigationBars["Settings"].firstMatch)
         XCTAssertEqual(retry.value as? String,editedRetry)
         app.navigationBars["Settings"].buttons["close-sheet"].tap()
     }
@@ -535,12 +577,9 @@ final class PocketPiTests: XCTestCase {
         if listedAsPreferred { XCTAssertTrue(app.staticTexts["Suggested"].exists) }
         capture(app,"Google releases")
         let googleArchive = app.buttons["more-models"].firstMatch
-        let list = app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:current.frame.midX-app.frame.minX,dy:current.frame.midY-app.frame.minY))
-        for _ in 0..<3 where !googleArchive.exists || !googleArchive.isHittable {
-            list.withOffset(CGVector(dx:0,dy:130)).press(forDuration:0.1,thenDragTo:list)
-        }
+        scrollToControl(googleArchive,in:app,anchor:current)
         XCTAssertTrue(googleArchive.waitForExistence(timeout:5),app.debugDescription)
-        if !listedAsPreferred { googleArchive.tap() }
+        if !listedAsPreferred { waitForTap(googleArchive) }
         let older = app.buttons[oldID].firstMatch
         let providerSearch = app.searchFields.firstMatch
         if !older.exists && providerSearch.exists { providerSearch.tap(); providerSearch.typeText("gemini-3.1-pro-preview") }
@@ -556,7 +595,9 @@ final class PocketPiTests: XCTestCase {
         let archived = app.buttons["model-fixture/legacy-1"].firstMatch
         if !archived.waitForExistence(timeout:2) { waitForTap(more) }
         XCTAssertTrue(archived.waitForExistence(timeout:8),app.debugDescription)
-        archived.tap()
+        waitForTap(archived)
+        let selected = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value CONTAINS[c] %@","legacy-1"),object:pill)
+        XCTAssertEqual(XCTWaiter.wait(for:[selected],timeout:45),.completed,app.debugDescription)
         app.terminate()
         app.launch()
         focusComposer(app)
@@ -576,11 +617,14 @@ final class PocketPiTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["What would you like to build?"].waitForExistence(timeout:25))
         // iPhone keeps the chat list in a drawer opened from the chat's top-left button.
         if UIDevice.current.userInterfaceIdiom != .pad { app.buttons["open-chats"].firstMatch.tap() }
-        else { revealSidebar(app) }
+        else {
+            if app.keyboards.firstMatch.exists { dragThroughKeyboard(from:composer,in:app) }
+            revealSidebar(app)
+        }
         let savedChat = app.buttons["Model identity"].firstMatch
         XCTAssertTrue(savedChat.waitForExistence(timeout:15),app.debugDescription)
         capture(app,"Chat picker")
-        savedChat.tap()
+        waitForTap(savedChat)
         XCTAssertTrue(app.textViews["composer"].firstMatch.waitForExistence(timeout:3))
         let reply = rendered("Serving legacy-1",in:app)
         XCTAssertTrue(reply.waitForExistence(timeout:30),app.debugDescription)
@@ -942,10 +986,12 @@ final class PocketPiTests: XCTestCase {
         let mount = app.buttons["add-folder"].firstMatch
         let enabled = NSPredicate(format:"exists == true AND enabled == true")
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:mount)],timeout:180),.completed,app.debugDescription)
-        mount.tap()
-        let paste = app.descendants(matching:.any)["paste-from-files"].firstMatch
-        XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:paste)],timeout:12),.completed,app.debugDescription)
-        paste.tap()
+        waitForTap(mount)
+        let paste = app.buttons["paste-from-files"].firstMatch
+        if !paste.waitForExistence(timeout:6), !app.sheets.firstMatch.exists && mount.isHittable {
+            waitForTap(mount)
+        }
+        waitForTap(paste,timeout:20)
         let project = app.buttons.matching(NSPredicate(format:"identifier BEGINSWITH 'working-folder-' AND label CONTAINS 'Clipboard project'")).firstMatch
         XCTAssertTrue(project.waitForExistence(timeout:30),app.debugDescription)
         XCTAssertTrue(project.isSelected,app.debugDescription)
