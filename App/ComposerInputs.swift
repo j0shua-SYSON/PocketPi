@@ -34,14 +34,16 @@ enum ComposerInputs {
         try withExtendedLifetime(document) {
             let url = document.url
             let name = url.lastPathComponent
-            let type = (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType ?? UTType(filenameExtension: url.pathExtension)
             // Files already in the workspace or a connected folder stay paths, so Pi works on the original
             // (and can read images with its own tools). ImageIO opens a source for any readable file, so only
             // decodable images from elsewhere take the photo path; text, code and PDFs stay files.
             let reachable = Folders.workspacePath(url,root:Workspace().documents) != nil
                 || folders.contains { folder in folder.resolvedURL.flatMap { Folders.workspacePath(url,root:$0) } != nil }
-            if !reachable, (type?.conforms(to: .image) ?? true), type?.conforms(to: .pdf) != true,
-               let src = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetType(src) != nil, CGImageSourceGetCount(src) > 0 {
+            // Photos often supplies a suggested name without the extension.
+            // Inspect the encoded type rather than guessing from the staged URL.
+            if !reachable, let src = CGImageSourceCreateWithURL(url as CFURL,nil),
+               let identifier = CGImageSourceGetType(src), let format = UTType(identifier as String),
+               format.conforms(to:.image), !format.conforms(to:.pdf), CGImageSourceGetCount(src) > 0 {
                 let data = try encode(src, maxDimension: 1600, maxBytes: 4_000_000)
                 let item = DraftAttachment(id: id, name: name, path: nil)
                 try FileManager.default.createDirectory(at: DraftAttachment.media, withIntermediateDirectories: true)

@@ -764,6 +764,15 @@ private struct ProviderEditor: View {
                         .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("endpoint-key")
                     }
                     Toggle("Show API Key",isOn:$reveal)
+                        .onChange(of:reveal) { _,showing in
+                            if showing { focused = "endpoint-key" }
+                        }
+                    if !(values["key"] ?? "").isEmpty {
+                        Button("Clear Entered Key") {
+                            values["key"] = ""
+                            focused = "endpoint-key"
+                        }.accessibilityIdentifier("clear-entered-key")
+                    }
                     PasteButton(payloadType:String.self) { if let key = $0.first { values["key"] = key } }
                         .accessibilityLabel("Paste API Key")
                 } header: { Text("Endpoint") } footer: { Text(draft.id == "ollama" ? "Use your server’s address, for example http://192.168.1.10:11434/v1." : draft.id == "lm-studio" ? "Use your server’s address, for example http://192.168.1.10:1234/v1." : draft.id == "cliproxyapi" ? "Use your server’s address, for example http://192.168.1.10:8317/v1, and one of the api-keys from its config.yaml." : "Enter the base URL used by your model server.") }

@@ -1629,9 +1629,8 @@ private struct ConversationView: View {
         }.scrollIndicators(.hidden)
     }
     private var composer: some View {
-        composerContents
+        KeyboardDragSurface(enabled:writing) { composerContents }
             .frame(maxWidth:min(readingWidth,800)).padding(.horizontal,PocketSpacing.section).padding(.bottom,PocketSpacing.small)
-            .background { ComposerKeyboardBackdrop(input:composerFocus,focused:writing) }
     }
     private var extensionDetails: some View {
         NavigationStack {
@@ -1756,9 +1755,12 @@ private struct ConversationView: View {
 
 private extension View {
     @ViewBuilder func chatComposerBar<Bar:View>(@ViewBuilder bar:() -> Bar) -> some View {
-        // Let the chat and its tab bar share one keyboard-adjusted inset.
-        // Reparenting a system bar as the tabs reappear can hide the field.
-        safeAreaInset(edge:.bottom,spacing:0) { bar().background { ComposerFade() } }
+        if #available(iOS 26,*), UIDevice.current.userInterfaceIdiom == .pad {
+            safeAreaBar(edge:.bottom,spacing:0) { bar().background { ComposerFade() } }
+        } else {
+            // Keep the phone composer mounted as the tab bar reappears.
+            safeAreaInset(edge:.bottom,spacing:0) { bar().background { ComposerFade() } }
+        }
     }
     @ViewBuilder func chatScroll(followsTail:Binding<Bool>,distant:Binding<Bool>) -> some View {
         if #available(iOS 18.0, *) {

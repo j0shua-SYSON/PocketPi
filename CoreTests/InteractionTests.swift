@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 @testable import PocketPi
 
@@ -142,12 +143,14 @@ final class InteractionTests:XCTestCase {
         view.updateScrolling()
         XCTAssertEqual(view.contentOffset.y,0,accuracy:0.5)
         XCTAssertEqual(view.keyboardDismissMode,.interactive)
+        XCTAssertFalse(view.isScrollEnabled)
         let short = view.fittedHeight(width:280)
         view.text = String(repeating:"More lines\n",count:30)
         view.invalidateFit()
         view.layoutIfNeeded()
         view.contentOffset.y = 20
         view.updateScrolling()
+        XCTAssertTrue(view.isScrollEnabled)
         XCTAssertGreaterThan(view.fittedHeight(width:280),short)
         XCTAssertGreaterThan(view.contentOffset.y,0)
         XCTAssertEqual(view.keyboardDismissMode,.none)
@@ -156,26 +159,22 @@ final class InteractionTests:XCTestCase {
         XCTAssertEqual(view.keyboardDismissMode,.interactive)
     }
 
-    @MainActor func testComposerDismissalPaddingFollowsTheBarAndResets() throws {
-        let controller = UIViewController()
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let window = UIWindow(windowScene:scene)
-        window.rootViewController = controller
-        window.isHidden = false
-        defer { window.isHidden = true }
-        let view = ComposerKeyboardBackdrop.Backdrop(frame:CGRect(x:0,y:0,width:390,height:64))
-        let guide = controller.view.keyboardLayoutGuide
-        let original = guide.keyboardDismissPadding
-        controller.view.addSubview(view)
-        view.active = true
-        view.layoutIfNeeded()
-        XCTAssertEqual(guide.keyboardDismissPadding,64)
-        view.frame.size.height = 112
-        view.setNeedsLayout()
-        view.layoutIfNeeded()
-        XCTAssertEqual(guide.keyboardDismissPadding,112)
-        view.removeFromSuperview()
-        XCTAssertEqual(guide.keyboardDismissPadding,original)
+    @MainActor func testExtensionlessPickerImageStaysAPhoto() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:url) }
+        let data = UIGraphicsImageRenderer(size:CGSize(width:16,height:16)).pngData { renderer in
+            UIColor.red.setFill()
+            renderer.fill(CGRect(x:0,y:0,width:16,height:16))
+        }
+        try data.write(to:url)
+        let staged = try FilesImport.stage(url,name:"picker-proof",type:.image)
+        let item = try ComposerInputs.prepare(staged,folders:[],id:UUID())
+        defer { item.discard() }
+        XCTAssertTrue(item.isPhoto)
+        let model = try XCTUnwrap(ModelChoice(["provider":"mock","id":"vision","input":["image","text"]]))
+        let images = try ComposerInputs.images(for:[item],model:model)
+        XCTAssertEqual(images.count,1)
+        XCTAssertNotNil(UIImage(data:try XCTUnwrap(images.first)))
     }
 
     @MainActor func testDarkChatCanvasIsBlackEvenInElevatedWindows() {

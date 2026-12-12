@@ -24,7 +24,7 @@ final class WorkstationSmokeTests:XCTestCase {
         editor.typeText(prompt)
         XCTAssertEqual(editor.value as? String,prompt)
         let start = editor.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.6))
-        start.press(forDuration:0.1,thenDragTo:start.withOffset(CGVector(dx:0,dy:35)),withVelocity:.slow,thenHoldForDuration:0.2)
+        start.press(forDuration:0.01,thenDragTo:start.withOffset(CGVector(dx:0,dy:35)),withVelocity:.slow,thenHoldForDuration:0.2)
         XCTAssertTrue(app.keyboards.firstMatch.exists)
         dragThroughKeyboard(from:editor,in:app)
         XCTAssertEqual(editor.value as? String,prompt)
@@ -38,7 +38,8 @@ final class WorkstationSmokeTests:XCTestCase {
         waitForTap(newChat,timeout:30)
         XCTAssertTrue(app.staticTexts["What would you like to build?"].firstMatch.waitForExistence(timeout:45))
         focusComposer(app)
-        XCTAssertEqual(editor.value as? String,"")
+        XCTAssertTrue(editor.exists)
+        XCTAssertEqual(editor.value as? String ?? "","")
         editor.typeText("Draft for B")
         dragThroughKeyboard(from:editor,in:app)
         if UIDevice.current.userInterfaceIdiom == .pad { revealSidebar(app) }

@@ -2,7 +2,8 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// The browser address row contains a single-line text field.
+/// A stationary bar with a native interactive keyboard pan. Short drafts
+/// leave scrolling to this surface. Only overflowing drafts scroll internally.
 struct KeyboardDragSurface<Surface:View>: View {
     var enabled:Bool
     @ViewBuilder var content:() -> Surface
@@ -22,87 +23,6 @@ struct KeyboardDragSurface<Surface:View>: View {
         .scrollDismissesKeyboard(enabled ? .interactively : .never)
         .scrollClipDisabled()
         .frame(height:height ?? 60)
-    }
-}
-
-/// An empty hit surface behind the composer handles only the spaces between
-/// controls. The editor has its own native pan and never sits inside this view.
-struct ComposerKeyboardBackdrop:UIViewRepresentable {
-    let input:ComposerFocus
-    let focused:Bool
-
-    final class Backdrop:UIScrollView,UIScrollViewDelegate {
-        weak var input:ComposerFocus?
-        private weak var owner:UIView?
-        private var previous:CGFloat = 0
-        private var applied:CGFloat?
-        var active = false {
-            didSet {
-                guard oldValue != active else { return }
-                isScrollEnabled = active
-                if active { setNeedsLayout() } else { releaseGuide() }
-            }
-        }
-
-        override init(frame:CGRect) {
-            super.init(frame:frame)
-            delegate = self
-            backgroundColor = .clear
-            contentInsetAdjustmentBehavior = .never
-            keyboardDismissMode = .interactive
-            showsVerticalScrollIndicator = false
-            alwaysBounceVertical = true
-            scrollsToTop = false
-            isScrollEnabled = false
-            delaysContentTouches = false
-            accessibilityElementsHidden = true
-            addGestureRecognizer(UITapGestureRecognizer(target:self,action:#selector(focusField)))
-        }
-        required init?(coder:NSCoder) { return nil }
-
-        @objc private func focusField() { _ = input?.view?.becomeFirstResponder() }
-        func scrollViewWillBeginDragging(_ scrollView:UIScrollView) { input?.dragging = true }
-        func scrollViewDidEndDragging(_ scrollView:UIScrollView,willDecelerate decelerate:Bool) {
-            input?.dragging = false
-        }
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window == nil { releaseGuide() } else { setNeedsLayout() }
-        }
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            guard active, window != nil, bounds.height > 0 else { return }
-            let padding = ceil(bounds.height)
-            if let owner, owner.window === window, applied == padding { return }
-            var node:UIResponder? = next
-            while let current = node, !(current is UIViewController) { node = current.next }
-            guard let host = (node as? UIViewController)?.viewIfLoaded else { return }
-            let guide = host.keyboardLayoutGuide
-            if owner !== host {
-                releaseGuide()
-                owner = host
-                previous = guide.keyboardDismissPadding
-            }
-            applied = padding
-            if guide.keyboardDismissPadding != padding { guide.keyboardDismissPadding = padding }
-        }
-        func releaseGuide() {
-            if let guide = owner?.keyboardLayoutGuide, let applied, guide.keyboardDismissPadding == applied {
-                guide.keyboardDismissPadding = previous
-            }
-            owner = nil
-            applied = nil
-        }
-    }
-
-    func makeUIView(context:Context) -> Backdrop { Backdrop(frame:.zero) }
-    func updateUIView(_ view:Backdrop,context:Context) {
-        view.input = input
-        view.active = focused
-    }
-    static func dismantleUIView(_ view:Backdrop,coordinator:()) {
-        view.releaseGuide()
-        view.delegate = nil
     }
 }
 
@@ -168,9 +88,15 @@ struct ChatDraftField:UIViewRepresentable {
             cachedFit = (width,font,empty,height)
             return height
         }
-        var fits:Bool { contentSize.height <= bounds.height + 1 }
+        private var adjustingScroll = false
         func updateScrolling() {
-            let short = fits
+            guard !adjustingScroll, bounds.height > 0, bounds.width > 0 else { return }
+            adjustingScroll = true
+            defer { adjustingScroll = false }
+            let short = fittedHeight(width:bounds.width) <= bounds.height + 1
+            if isScrollEnabled == short, !isTracking, !isDragging, !isDecelerating {
+                isScrollEnabled = !short
+            }
             if showsVerticalScrollIndicator == short { showsVerticalScrollIndicator = !short }
             // A touch beginning further down a long draft scrolls that draft
             // until the finger lifts. Never switch recognizers mid-gesture.
@@ -178,7 +104,7 @@ struct ChatDraftField:UIViewRepresentable {
                 let mode:UIScrollView.KeyboardDismissMode = short || contentOffset.y <= 1 ? .interactive : .none
                 if keyboardDismissMode != mode { keyboardDismissMode = mode }
             }
-            if short && bounds.height > 0 && contentOffset.y != 0 {
+            if short && contentOffset != .zero {
                 contentOffset = .zero
             }
         }
@@ -276,9 +202,10 @@ struct ChatDraftField:UIViewRepresentable {
         view.textContainerInset = UIEdgeInsets(top:4,left:0,bottom:4,right:0)
         view.textContainer.lineFragmentPadding = 0
         view.contentInsetAdjustmentBehavior = .never
-        // Keep the pan installed even for a single line. Switching scrolling
-        // off during measurement cancels UIKit’s interactive keyboard gesture.
-        view.alwaysBounceVertical = true
+        view.isScrollEnabled = false
+        view.showsHorizontalScrollIndicator = false
+        view.textContainer.widthTracksTextView = true
+        view.alwaysBounceHorizontal = false
         view.showsVerticalScrollIndicator = false
         view.scrollsToTop = false
         view.keyboardDismissMode = .interactive

@@ -19,7 +19,8 @@ import VisionKit
     func add(_ provider: NSItemProvider, composer: UUID, folders: [MountedFolder], drafts: DraftStore) {
         let id = UUID()
         items.append(Item(id: id, composer: composer, name: provider.suggestedName ?? "Attachment"))
-        let progress = FilesImport.load(provider, type: .item) { result in
+        let isImage = provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+        let progress = FilesImport.load(provider, type: isImage ? .image : .item) { result in
             Task { @MainActor in
                 guard self.items.contains(where: { $0.id == id }) else { return }
                 switch result {

@@ -28,7 +28,8 @@ extension XCTestCase {
     func openSection(_ name:String,in app:XCUIApplication) {
         // Scene restoration can return us to a terminal with its own keyboard.
         let hide = app.buttons["terminal-hide-keyboard"].firstMatch
-        if hide.exists && hide.isHittable {
+        let terminal = app.descendants(matching:.any)["terminal-screen"].firstMatch
+        if (hide.exists || (terminal.exists && hide.waitForExistence(timeout:6))) && hide.isHittable {
             hide.tap()
             XCTAssertTrue(hide.waitForNonExistence(timeout:10),app.debugDescription)
         }
@@ -40,6 +41,10 @@ extension XCTestCase {
                 if composer.exists && composer.isHittable { dragThroughKeyboard(from:composer,in:app) }
             }
         }
+        if hide.exists && hide.isHittable && (!control.exists || !control.isHittable) {
+            hide.tap()
+            XCTAssertTrue(hide.waitForNonExistence(timeout:10),app.debugDescription)
+        }
         waitForTap(control,timeout:20)
     }
 
@@ -48,7 +53,7 @@ extension XCTestCase {
         XCTAssertTrue(keyboard.waitForExistence(timeout:8),app.debugDescription)
         let start = element.coordinate(withNormalizedOffset:CGVector(dx:0.45,dy:0.5))
         let end = keyboard.coordinate(withNormalizedOffset:CGVector(dx:0.45,dy:0.85))
-        start.press(forDuration:0.08,thenDragTo:end)
+        start.press(forDuration:0.01,thenDragTo:end,withVelocity:.fast,thenHoldForDuration:0.1)
         let dismissed = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == false"),object:keyboard)
         XCTAssertEqual(XCTWaiter.wait(for:[dismissed],timeout:8),.completed,app.debugDescription)
     }
@@ -58,7 +63,15 @@ extension XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout:20),app.debugDescription)
         let keyboard = app.keyboards.firstMatch
         if !keyboard.exists || !app.buttons["Choose model"].firstMatch.exists {
-            waitForTap(editor)
+            // During startup the compact editor can still have its old hit
+            // region. Wait for a stable target before presenting the keyboard.
+            let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true AND hittable == true"),object:editor)
+            if XCTWaiter.wait(for:[ready],timeout:15) == .completed { editor.tap() }
+            else {
+                let center = CGPoint(x:editor.frame.midX,y:editor.frame.midY)
+                XCTAssertTrue(editor.isEnabled && app.frame.contains(center),app.debugDescription)
+                app.coordinate(withNormalizedOffset:.zero).withOffset(CGVector(dx:center.x-app.frame.minX,dy:center.y-app.frame.minY)).tap()
+            }
         }
         if !keyboard.waitForExistence(timeout:5) {
             // Launch and a session change may finish while the editor is moving.
@@ -76,7 +89,7 @@ extension XCTestCase {
         app.launchArguments += ["-currentFolder","workspace"]
         app.launch()
         let editor = app.textViews["composer"].firstMatch
-        if !editor.waitForExistence(timeout:5) || !editor.isHittable { openSection("Chat",in:app) }
+        if !editor.waitForExistence(timeout:12) { openSection("Chat",in:app) }
         focusComposer(app)
     }
 }
@@ -443,10 +456,11 @@ final class PocketPiTests: XCTestCase {
         flip(app.switches["Show API Key"].firstMatch,in:app)
         let visibleKey = app.textFields["endpoint-key"].firstMatch
         XCTAssertTrue(visibleKey.waitForExistence(timeout:8),app.debugDescription)
-        // Switching between secure and plain text can move the caret.
-        let count = (visibleKey.value as? String ?? "").count
-        visibleKey.coordinate(withNormalizedOffset:CGVector(dx:0.97,dy:0.5)).tap()
-        visibleKey.typeText(String(repeating:XCUIKeyboardKey.delete.rawValue,count:count) + "fixture-only-key")
+        XCTAssertEqual(visibleKey.value as? String,"fixture-only")
+        waitForTap(app.buttons["clear-entered-key"].firstMatch)
+        waitForTap(visibleKey)
+        visibleKey.typeText("fixture-only-key")
+        XCTAssertEqual(visibleKey.value as? String,"fixture-only-key")
         // Save checks the connection and, when it passes with one model, saves in the same tap.
         saveProvider.tap()
         let saved = app.buttons["provider-ui-check"].firstMatch
@@ -644,7 +658,7 @@ final class PocketPiTests: XCTestCase {
         let original = "Keep this draft in the current chat"
         focusComposer(app); app.textViews["composer"].firstMatch.typeText(original)
         newChat.tap()
-        let confirmation = app.alerts["Start the test chat?"]
+        let confirmation = app.alerts["Start the test conversation?"]
         XCTAssertTrue(confirmation.waitForExistence(timeout:20),app.debugDescription)
         confirmation.buttons["Cancel"].tap()
         XCTAssertEqual(XCTWaiter.wait(for:[XCTNSPredicateExpectation(predicate:enabled,object:newChat)],timeout:20),.completed)
@@ -863,13 +877,19 @@ final class PocketPiTests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["POCKETPI_TEST_SOFTWARE_KEYBOARD"] = "1"
         app.launch()
-        if UIDevice.current.userInterfaceIdiom == .pad { XCUIDevice.shared.orientation = .landscapeLeft }
+        if UIDevice.current.userInterfaceIdiom == .pad { rotateChat(app,to:.landscapeLeft) }
         openSection("Folders",in:app)
         let mount = app.buttons["add-folder"].firstMatch
         let booted = XCTNSPredicateExpectation(predicate:NSPredicate(format:"exists == true AND enabled == true"),object:mount)
         XCTAssertEqual(XCTWaiter.wait(for:[booted],timeout:180),.completed,app.debugDescription)
         waitForTap(mount)
-        waitForTap(app.buttons["browse-in-files"].firstMatch,timeout:25)
+        let browse = app.buttons["browse-in-files"].firstMatch
+        if !browse.waitForExistence(timeout:6), !app.sheets.firstMatch.exists && mount.isHittable {
+            // On iPad an overlaid sidebar can consume the first touch in the detail.
+            mount.tap()
+        }
+        XCTAssertTrue(browse.waitForExistence(timeout:20),app.debugDescription)
+        waitForTap(browse)
         capture(app,"Files folder picker")
         try openFilesContainer("Provider fixture",containing:"Clipboard project",in:app)
         XCTAssertNotNil(filesItem("Clipboard project",in:app,timeout:25),app.debugDescription)
@@ -884,6 +904,9 @@ final class PocketPiTests: XCTestCase {
         shell.typeText("fd -j 1 -d 1 -t f source.txt | xargs rg -j 1 --no-filename Folder > guest-proof.txt && cat guest-proof.txt\n")
         expectTerminal("Folder-mounted.",on:shell,in:app)
         capture(app,"Mounted workspace")
+        waitForTap(app.buttons["terminal-hide-keyboard"].firstMatch)
+        openSection("Folders",in:app)
+        XCTAssertTrue(mounted.waitForExistence(timeout:12),app.debugDescription)
         let owner = XCUIApplication(bundleIdentifier:"com.j0shua.PocketPi.FilesFixture")
         owner.activate()
         owner.buttons["Read guest file"].tap()
