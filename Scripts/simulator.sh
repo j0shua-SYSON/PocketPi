@@ -190,13 +190,38 @@ then
 fi
 # Still collect every other result on a smoke failure.
 ui_failed=0
-if ! xcodebuild "${settings[@]}" -scheme PocketPi -resultBundlePath "work/$family.xcresult" \
-    -parallel-testing-enabled NO -test-timeouts-enabled YES \
-    -retry-tests-on-failure -test-iterations 2 \
-    -only-testing:PocketPiTests -skip-testing:PocketPiTests/WorkstationSmokeTests "${ui_filters[@]}" test-without-building; then
-  ui_failed=1
+results=()
+run_integration() {
+  local name=$1
+  shift
+  local result="work/$name.xcresult"
+  results+=("$result")
+  if ! xcodebuild "${settings[@]}" -scheme PocketPi -resultBundlePath "$result" \
+      -parallel-testing-enabled NO -test-timeouts-enabled YES \
+      -retry-tests-on-failure -test-iterations 2 "$@" test-without-building; then
+    ui_failed=1
+  fi
+  xcrun xcresulttool export attachments --path "$result" --output-path "work/$family-screenshots/$name" || true
+}
+mkdir -p "work/$family-screenshots"
+# Give Photos, Files and the background checks a fresh system UI process on
+# iPad. Preserve all app data and keep both result bundles mandatory.
+device_tests=()
+if [[ $family == iPad ]]; then
+  for test in testSelectedPhotosReachPi testTurnInBackground testWebAccountSignIn testWorkingFolderFromFiles \
+              testWorkspaceAndSystemAttachmentsReferToOriginal testWorkspacePasteFromAnotherApp; do
+    path="PocketPiTests/PocketPiTests/$test"
+    device_tests+=("-only-testing:$path")
+    ui_filters+=("-skip-testing:$path")
+  done
 fi
-xcrun xcresulttool export attachments --path "work/$family.xcresult" --output-path "work/$family-screenshots" || true
+run_integration "$family" -only-testing:PocketPiTests -skip-testing:PocketPiTests/WorkstationSmokeTests "${ui_filters[@]}"
+if [[ $family == iPad ]]; then
+  xcrun simctl shutdown "$device"
+  xcrun simctl bootstatus "$device" -b
+  xcrun simctl ui "$device" appearance dark
+  run_integration "$family-device" "${device_tests[@]}"
+fi
 
 # Files the UI tests should have left behind. Each check returns instead of exiting, so a miss is reported like a UI failure.
 ui_effects() {
@@ -234,23 +259,27 @@ if ! ui_effects; then
 fi
 
 # A short report for the run page: which UI tests failed, if any.
-python3 - "work/$family.xcresult" "$family" "$ui_failed" <<'PY' || ui_failed=1
+python3 - "$family" "$ui_failed" "${results[@]}" <<'PY' || ui_failed=1
 import json, os, subprocess, sys
-bundle, family, failed = sys.argv[1], sys.argv[2], int(sys.argv[3])
+family, failed, *bundles = sys.argv[1:]
+failed = int(failed)
 lines = []
-try:
-    summary = json.loads(subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", bundle],
-                                        capture_output=True, text=True, check=True).stdout)
-    if not summary.get("passedTests") or summary.get("failedTests", 0) or summary.get("skippedTests",0):
+for bundle in bundles:
+    name = os.path.basename(bundle).removesuffix(".xcresult")
+    try:
+        summary = json.loads(subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", bundle],
+                                            capture_output=True, text=True, check=True).stdout)
+        minimum = 6 if name.endswith("-device") else (13 if family == "iPad" else 19)
+        if summary.get("passedTests",0) < minimum or summary.get("failedTests", 0) or summary.get("skippedTests",0):
+            failed = 1
+        lines.append(f"**{name} UI tests:** {summary.get('passedTests', '?')} passed, {summary.get('failedTests', '?')} failed, "
+                     f"{summary.get('skippedTests', 0)} skipped.")
+        for failure in summary.get("testFailures", [])[:30]:
+            text = " ".join(str(failure.get("failureText", "")).split())[:220]
+            lines.append(f"- {failure.get('testName', '?')}: {text}")
+    except Exception as error:
         failed = 1
-    lines.append(f"**{family} UI tests:** {summary.get('passedTests', '?')} passed, {summary.get('failedTests', '?')} failed, "
-                 f"{summary.get('skippedTests', 0)} skipped.")
-    for failure in summary.get("testFailures", [])[:30]:
-        text = " ".join(str(failure.get("failureText", "")).split())[:220]
-        lines.append(f"- `{failure.get('testName', '?')}`: {text}")
-except Exception as error:
-    failed = 1
-    lines.append(f"**{family} UI tests:** no summary available ({error}).")
+        lines.append(f"**{name} UI tests:** no summary available ({error}).")
 if failed == 2:
     lines.append("- Required files or settings were missing.")
 report = "\n".join(lines)

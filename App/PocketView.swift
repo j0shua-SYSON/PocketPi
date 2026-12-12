@@ -1345,34 +1345,35 @@ private struct ConversationView: View {
             Section {
                 Button("Find in Chat",systemImage:"magnifyingglass") { writing = false; finding = true }.disabled(book.lines.isEmpty)
                 if let session = book.sessions.first(where:{ $0.id == book.sessionPath }) {
-                    let pinned = book.pinnedSessions.contains(session.id)
-                    Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
-                    Button("Rename…",systemImage:"pencil") { proposedTitle = session.name; renameChat = true }
-                    Button("Duplicate",systemImage:"plus.square.on.square") { book.duplicateSession() }.disabled(!book.canStartSession)
-                    if let url = book.sessionFile(session.id) {
-                        ShareLink(item:ChatExport(title:session.name,file:url),preview:SharePreview(session.name)) { Label("Export as Markdown…",systemImage:"doc.richtext") }
-                        ShareLink(item:url) { Label("Export Session File…",systemImage:"square.and.arrow.up") }
-                        let folder = book.folders.first { $0.id == book.currentFolder }
-                        ShareLink(item:ContinueExport(title:session.name,session:url,project:folder?.resolvedURL,
-                                                      folderName:folder?.name ?? String(localized:"PocketPi Files"),cwd:folder?.point ?? "/workspace"),
-                                  preview:SharePreview(session.name)) { Label("Continue on a Computer…",systemImage:"laptopcomputer") }
+                    Menu("Manage Chat",systemImage:"bubble.left") {
+                        let pinned = book.pinnedSessions.contains(session.id)
+                        Button(pinned ? "Unpin" : "Pin",systemImage:pinned ? "pin.slash" : "pin") { book.togglePin(session.id) }
+                        Button("Rename…",systemImage:"pencil") { proposedTitle = session.name; renameChat = true }
+                        Button("Duplicate",systemImage:"plus.square.on.square") { book.duplicateSession() }.disabled(!book.canStartSession)
+                        if let url = book.sessionFile(session.id) {
+                            ShareLink(item:ChatExport(title:session.name,file:url),preview:SharePreview(session.name)) { Label("Export as Markdown…",systemImage:"doc.richtext") }
+                            ShareLink(item:url) { Label("Export Session File…",systemImage:"square.and.arrow.up") }
+                            let folder = book.folders.first { $0.id == book.currentFolder }
+                            ShareLink(item:ContinueExport(title:session.name,session:url,project:folder?.resolvedURL,
+                                                          folderName:folder?.name ?? String(localized:"PocketPi Files"),cwd:folder?.point ?? "/workspace"),
+                                      preview:SharePreview(session.name)) { Label("Continue on a Computer…",systemImage:"laptopcomputer") }
+                        }
+                        Divider()
+                        Button("Delete Chat…",systemImage:"trash",role:.destructive) { deleteChat = true }.disabled(!book.canStartSession)
                     }
                 }
                 Button("Chat Info",systemImage:"info.circle") { book.send("get_session_stats"); showChatInfo = true }.disabled(!book.ready)
             }
             Section {
-                Button("Change Working Folder",systemImage:"folder") { returnAfterFolderChange = true; destination = .folders }
                 Button("Models",systemImage:"cpu") { showModelSheet = true }
-                Button("Night Shift",systemImage:"moon.zzz") { toolSheet = .nightShift }
-                Button("Go To…",systemImage:"magnifyingglass") { showPalette = true }.accessibilityIdentifier("command-palette")
                 Button("Packages",systemImage:"shippingbox") { showPackages = true }
                     .accessibilityIdentifier("package-gallery")
                 Button("Settings",systemImage:"gearshape") { showSettings = true }
             }
-            if book.sessions.contains(where:{ $0.id == book.sessionPath }) {
-                Section {
-                    Button("Delete Chat…",systemImage:"trash",role:.destructive) { deleteChat = true }.disabled(!book.canStartSession)
-                }
+            Section {
+                Button("Change Working Folder",systemImage:"folder") { returnAfterFolderChange = true; destination = .folders }
+                Button("Night Shift",systemImage:"moon.zzz") { toolSheet = .nightShift }
+                Button("Go To…",systemImage:"magnifyingglass") { showPalette = true }.accessibilityIdentifier("command-palette")
             }
         } label: {
             if #available(iOS 26,*) { Image(systemName:"ellipsis") } else { Image(systemName:"ellipsis.circle") }

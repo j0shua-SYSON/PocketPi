@@ -7,7 +7,9 @@ final class PackageGalleryTests: XCTestCase {
         waitForTap(menu)
         let gallery = app.buttons["package-gallery"].firstMatch
         if !gallery.waitForExistence(timeout:5), menu.isHittable { waitForTap(menu) }
-        waitForTap(gallery)
+        XCTAssertTrue(gallery.waitForExistence(timeout:10),app.debugDescription)
+        // UIKit scrolls a long menu to the requested row on tap.
+        gallery.tap()
     }
 
     private func waitUntilReady(_ button:XCUIElement, in app:XCUIApplication) {

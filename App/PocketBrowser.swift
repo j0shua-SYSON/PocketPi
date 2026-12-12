@@ -73,6 +73,27 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     @Published private(set) var location = ""
     @Published private var addressDraft: String?
     private var editingLocation: String?
+    // SwiftUI can drop focus while the finger is still pulling. Remember
+    // which pan began with address editing until the *next* pan starts.
+    private var dismissingAddress = false
+    private var keyboardDropLine:CGFloat?
+    @objc private func pagePan(_ gesture:UIPanGestureRecognizer) {
+        guard let scroll = gesture.view as? UIScrollView, let window = scroll.window else { return }
+        if gesture.state == .began {
+            let top = window.keyboardLayoutGuide.layoutFrame.minY
+            let docked = top > 0 && top < window.bounds.maxY - 80
+            dismissingAddress = editingLocation != nil || scroll.keyboardDismissMode == .interactive || docked
+            // Keep the initial threshold while the keyboard tracks the finger.
+            // On iPad the toolbar and page can be in separate responder chains.
+            keyboardDropLine = dismissingAddress ? (docked ? top : scroll.convert(scroll.bounds,to:window).maxY) + 80 : nil
+        } else if gesture.state == .ended, let line = keyboardDropLine {
+            keyboardDropLine = nil
+            let travel = gesture.translation(in:window)
+            if travel.y > max(100,abs(travel.x)), gesture.location(in:window).y > line {
+                window.endEditing(false)
+            }
+        }
+    }
     private var observations = [NSKeyValueObservation]()
     @Published private(set) var progress = 0.0
     @Published private(set) var agentAction:String?
@@ -146,6 +167,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
         view.isOpaque = false; view.backgroundColor = .systemBackground; view.scrollView.backgroundColor = .systemBackground
         view.navigationDelegate = self
         view.uiDelegate = self
+        view.scrollView.panGestureRecognizer.addTarget(self,action:#selector(pagePan(_:)))
         view.allowsBackForwardNavigationGestures = true
         view.isInspectable = UserDefaults.standard.object(forKey:"webInspector") as? Bool ?? true
         view.isFindInteractionEnabled = true
@@ -362,7 +384,11 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             view.scrollView.refreshControl = nil
         } else if view.scrollView.refreshControl == nil {
             let refresh = UIRefreshControl()
-            refresh.addAction(UIAction { [weak view, weak refresh] _ in
+            refresh.addAction(UIAction { [weak self, weak view, weak refresh] _ in
+                guard let self, !self.dismissingAddress, self.editingLocation == nil else {
+                    refresh?.endRefreshing()
+                    return
+                }
                 if view?.reload() == nil { refresh?.endRefreshing() }
             },for:.valueChanged)
             view.scrollView.refreshControl = refresh

@@ -329,7 +329,7 @@ final class PocketPiTests: XCTestCase {
         XCTAssertTrue(rendered("Finished.",in:app).waitForExistence(timeout:10),app.debugDescription)
     }
 
-    func testPiSharedBrowserSearchAndCommands() {
+    func testPiSharedBrowserAndSearch() {
         continueAfterFailure = false
         let app = XCUIApplication()
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
@@ -365,7 +365,7 @@ final class PocketPiTests: XCTestCase {
         XCTAssertEqual(address.value as? String,addressDraft)
         dragThroughKeyboard(from:app.webViews.firstMatch,in:app)
         XCTAssertEqual(address.value as? String,addressDraft)
-        XCTAssertTrue(app.webViews.staticTexts["Browser proof"].firstMatch.exists)
+        XCTAssertTrue(app.webViews.staticTexts["Browser proof"].firstMatch.waitForExistence(timeout:8),app.debugDescription)
         XCTAssertTrue(app.buttons["Folders"].firstMatch.isHittable, "An agent action captured the keyboard.")
         openSection("Chat",in:app)
         XCTAssertTrue(visibleRow.frame.intersects(scroll.frame),app.debugDescription)
@@ -431,9 +431,19 @@ final class PocketPiTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["Pinned"].firstMatch.waitForExistence(timeout:6),app.debugDescription)
             capture(app,"Session sidebar")
         }
-        let add = app.buttons["Add to Message"]
-        add.tap()
-        app.buttons["Skills and Commands"].tap()
+    }
+
+    func testPiCommandsAndSearchInsertion() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        launchChat(app,fresh:true)
+        if tablet { rotateChat(app,to:.landscapeLeft) }
+        let composer = app.textViews["composer"].firstMatch
+        if app.keyboards.firstMatch.exists { dragThroughKeyboard(from:composer,in:app) }
+        let add = app.buttons["Add to Message"].firstMatch
+        waitForTap(add)
+        app.buttons["Skills and Commands"].firstMatch.tap()
         let commandBar = app.navigationBars["Skills and Commands"].firstMatch
         XCTAssertTrue(commandBar.waitForExistence(timeout:15),app.debugDescription)
         if tablet {
@@ -457,9 +467,27 @@ final class PocketPiTests: XCTestCase {
         let hit = app.buttons["Add Search proof to message"].firstMatch
         XCTAssertTrue(hit.waitForExistence(timeout:25),app.debugDescription)
         hit.tap()
-        if app.buttons["close-sheet"].firstMatch.isHittable { app.buttons["close-sheet"].firstMatch.tap() }
-        else { app.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.5)).tap() }
-        XCTAssertTrue((composer.value as? String)?.contains("https://example.org/search-proof") == true)
+        XCTAssertTrue(app.buttons["Added to message"].firstMatch.waitForExistence(timeout:8),app.debugDescription)
+        let close = app.buttons["close-sheet"].firstMatch
+        if !tablet && !close.isHittable {
+            let cancel = app.buttons["Cancel"].firstMatch
+            if cancel.exists && cancel.isHittable { cancel.tap() }
+        }
+        if close.exists && close.isHittable { close.tap() }
+        else if tablet { app.coordinate(withNormalizedOffset:CGVector(dx:0.04,dy:0.5)).tap() }
+        else { app.navigationBars.firstMatch.swipeDown() }
+        let linked = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value CONTAINS 'https://example.org/search-proof'"),object:composer)
+        XCTAssertEqual(XCTWaiter.wait(for:[linked],timeout:10),.completed,app.debugDescription)
+    }
+
+    // Closing or revealing a secure field can bring up the system's
+    // password-saving prompt. Never let the simulator store a fixture key.
+    private func declineSavingTestKey(_ app:XCUIApplication) {
+        let decline = app.buttons["Not Now"].firstMatch
+        if decline.waitForExistence(timeout:3), decline.isHittable {
+            decline.tap()
+            XCTAssertTrue(decline.waitForNonExistence(timeout:10),app.debugDescription)
+        }
     }
 
     func testProviderManagementAndSettings() throws {
@@ -492,16 +520,19 @@ final class PocketPiTests: XCTestCase {
         let saveProvider = app.buttons["save-provider"].firstMatch
         saveProvider.tap()
         XCTAssertTrue(app.descendants(matching:.any)["provider-error"].firstMatch.waitForExistence(timeout:16),app.debugDescription)
+        declineSavingTestKey(app)
         flip(app.switches["Show API Key"].firstMatch,in:app)
         let visibleKey = app.textFields["endpoint-key"].firstMatch
         XCTAssertTrue(visibleKey.waitForExistence(timeout:8),app.debugDescription)
         XCTAssertEqual(visibleKey.value as? String,"fixture-only")
+        declineSavingTestKey(app)
         waitForTap(app.buttons["clear-entered-key"].firstMatch)
         waitForTap(visibleKey)
         visibleKey.typeText("fixture-only-key")
         XCTAssertEqual(visibleKey.value as? String,"fixture-only-key")
         // Save checks the connection and, when it passes with one model, saves in the same tap.
         saveProvider.tap()
+        declineSavingTestKey(app)
         let saved = app.buttons["provider-ui-check"].firstMatch
         if !saved.waitForExistence(timeout:16) {
             XCTAssertTrue(app.descendants(matching:.any)["provider-connection"].firstMatch.exists,app.debugDescription)
