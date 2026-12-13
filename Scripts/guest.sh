@@ -29,6 +29,7 @@ if [[ ! -d work/ego-lite/.git ]]; then
 fi
 [[ $(git -C work/ego-lite rev-parse HEAD) == "$ego_revision" ]]
 "$bun" Scripts/test-parallel.mjs
+"$bun" Scripts/test-local-pi.mjs
 "$bun" Browser/build.ts
 cp work/ego-lite/LICENSE work/resources/Ego-LICENSE.txt
 # Offline libraries for the Live Canvas, pinned by AppSupport/canvas-libraries/package-lock.json.
@@ -43,7 +44,7 @@ mkdir -p work/browser-build work/guest/opt/pi/browser
 cp Browser/package*.json Browser/server.mjs Browser/commands.mjs work/browser-build/
 npm ci --prefix work/browser-build --ignore-scripts --no-audit --no-fund
 "$bun" build work/browser-build/server.mjs --target=bun --format=esm --outfile=work/guest/opt/pi/browser/server.mjs
-cp Browser/{pi,commands,checkpoints}.mjs work/guest/opt/pi/browser/
+cp Browser/{pi,commands,checkpoints,local}.mjs work/guest/opt/pi/browser/
 cp AppSupport/login.mjs work/guest/opt/pi/browser/
 if [[ ! -d work/pi-memory/.git ]]; then
   git init -q work/pi-memory
@@ -71,7 +72,7 @@ node Scripts/test-login.mjs
 "$bun" Scripts/test-login.mjs
 "$bun" Scripts/test-packages.mjs
 mkdir -p work/NativeTools
-cp work/guest/opt/pi/browser/{pi,commands,checkpoints,server,login,pi-memory,memory}.mjs work/NativeTools/
+cp work/guest/opt/pi/browser/{pi,commands,checkpoints,local,server,login,pi-memory,memory}.mjs work/NativeTools/
 node Scripts/test-browser.mjs "$bun"
 cp work/pi/LICENSE work/guest/opt/pi/Pi-LICENSE.txt
 cp work/pi/LICENSE work/resources/Pi-LICENSE.txt

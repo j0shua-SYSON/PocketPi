@@ -255,6 +255,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             where UUID(uuidString:url.deletingPathExtension().lastPathComponent) != nil {
                 try? files.removeItem(at:url)
         }
+        try LocalLibrary.shared.publish(in:directory)
         try Data(epoch.utf8).write(to:directory.appendingPathComponent("epoch"), options:.atomic)
         let fd = open(directory.path,O_EVTONLY)
         guard fd >= 0 else { throw PocketError(String(localized:"The browser connection could not start.")) }
@@ -269,6 +270,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     private func scan() {
         let files = FileManager.default
         let requests = (try? files.contentsOfDirectory(at:directory,includingPropertiesForKeys:nil)) ?? []
+        LocalLibrary.shared.scan(requests,epoch:epoch)
         for file in requests where file.pathExtension == "request" && UUID(uuidString:file.deletingPathExtension().lastPathComponent) != nil {
             guard !activeSearches.contains(file), !files.fileExists(atPath:file.deletingPathExtension().appendingPathExtension("reply").path) else { continue }
             let search = (try? file.resourceValues(forKeys:[.fileSizeKey]).fileSize).map { $0 <= 131072 } == true &&

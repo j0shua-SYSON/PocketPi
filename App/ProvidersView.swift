@@ -91,6 +91,7 @@ struct ModelsView: View {
                         }
                     }
                 }
+                if query.isEmpty && !photosOnly { LocalModelsLink(book:book) }
                 if query.isEmpty {
                     let recent = book.recentModels.compactMap { id in book.models.first { $0.id == id && (!photosOnly || $0.acceptsImages) } }
                     if !recent.isEmpty {
@@ -226,7 +227,7 @@ private struct ProviderModelsView:View {
         let items = book.models.filter { $0.provider == provider && (!photosOnly || $0.acceptsImages) }
         let byID = Dictionary(items.map { ($0.id,$0) },uniquingKeysWith:{ first,_ in first })
         let active = book.model.flatMap { byID[$0.id] }
-        let featured = (book.featuredModels[provider] ?? []).map { provider + "/" + $0 }
+        let featured = provider == LocalModel.provider ? items.map(\.id) : (book.featuredModels[provider] ?? []).map { provider + "/" + $0 }
         let first = featured.compactMap { byID[$0] }
         let dates = ProviderLibrary.releases[provider] ?? []
         let defaultID = book.providers.presets.first { $0.id == provider }?.defaultModel
@@ -261,7 +262,9 @@ private struct ProviderModelsView:View {
                     LabeledContent("More Models",value:String(more.count))
                 }.accessibilityIdentifier("more-models")
             }
-            if !showMore && query.isEmpty {
+            if provider == LocalModel.provider {
+                Section { LocalModelsLink(book:book) }
+            } else if !showMore && query.isEmpty {
                 Section {
                     Button("Add Model ID",systemImage:"plus") { newModel = ""; addingModel = true }.disabled(!book.canEditProviders)
                     if isEndpoint {
@@ -431,6 +434,7 @@ private struct ProvidersView: View {
             Section {
                 Button("Add Provider",systemImage:"plus") { path.append(.add) }
                     .disabled(!book.canEditProviders).accessibilityIdentifier("add-provider")
+                LocalModelsLink(book:book)
                 Button("Import Provider File…",systemImage:"square.and.arrow.down") { importing = true }
                     .disabled(!book.canEditProviders)
             } footer: { Text("Choose a Pi models.json file.") }
@@ -446,9 +450,9 @@ private struct ProvidersView: View {
                     Text("Backups don’t include credentials. Connect these providers again, or swipe to remove one you no longer use.")
                 }
             }
-            if !book.configuredProviders.isEmpty {
+            if book.configuredProviders.contains(where:{ $0 != LocalModel.provider }) {
                 Section("Configured") {
-                    ForEach(book.configuredProviders,id:\.self) { id in
+                    ForEach(book.configuredProviders.filter { $0 != LocalModel.provider },id:\.self) { id in
                         NavigationLink(value:book.customProviderIDs.contains(id) ? ProviderRoute.endpoint(id,true) : .preset(id)) {
                             PocketRow(title:book.providers.name(id),detail:book.providerStatus[id] ?? "")
                         }.accessibilityIdentifier("provider-" + id)
@@ -489,6 +493,8 @@ private struct AddProviderView: View {
             let commonProviders = choices.filter { common.contains($0.id) }
             let otherProviders = choices.filter { !common.contains($0.id) }
             let customEndpoints = endpoints.filter { matches($0.1) }
+            let showLocal = matches("On-Device Models") || matches("MLX") || LocalModel.all.contains { matches($0.name) }
+            if showLocal { Section { LocalModelsLink(book:book) } }
             if !commonProviders.isEmpty {
                 Section("Common Providers") { ForEach(commonProviders) { preset in row(preset) } }
             }
@@ -502,7 +508,7 @@ private struct AddProviderView: View {
             if !otherProviders.isEmpty {
                 Section("More Pi Providers") { ForEach(otherProviders) { preset in row(preset) } }
             }
-            if !query.isEmpty && choices.isEmpty && customEndpoints.isEmpty {
+            if !query.isEmpty && !showLocal && choices.isEmpty && customEndpoints.isEmpty {
                 ContentUnavailableView.search(text:query).accessibilityIdentifier("provider-no-matches")
             }
         }.navigationTitle("Add Provider").navigationBarTitleDisplayMode(.inline)

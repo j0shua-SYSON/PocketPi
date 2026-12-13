@@ -5,6 +5,7 @@ cp LICENSE work/resources/GPL-3.0.txt
 for license in work/swiftterm/LICENSE work/swiftterm/LICENSE.md; do
   if [[ -f "$license" ]]; then cp "$license" work/resources/SwiftTerm-LICENSE.txt; break; fi
 done
+touch work/resources/LocalModel-Licenses.txt
 work/tools/xcodegen/bin/xcodegen generate
 mkdir -p PocketPi.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
 cp work/swiftterm/Package.resolved PocketPi.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
@@ -36,4 +37,21 @@ if 'folder.iconcomposer.icon' not in row:
     typed = re.sub(r'(?:lastKnownFileType|explicitFileType) = [^;]+;\s*', '', row)
     typed = typed.replace('isa = PBXFileReference;', 'isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon;')
     project.write_text(text.replace(row, typed))
+PY
+
+# Resolve inside the project and ship license notices from these exact checkouts.
+xcodebuild -resolvePackageDependencies -project PocketPi.xcodeproj -scheme PocketPi \
+  -derivedDataPath "$PWD/work/resolution" -clonedSourcePackagesDirPath "$PWD/work/packages" \
+  -packageCachePath "$PWD/work/cache/swiftpm" -skipPackagePluginValidation
+python3 - <<'PY'
+from pathlib import Path
+root = Path('work/packages/checkouts')
+packages = list(sorted(root.iterdir()))
+packages.extend(root/'mlx-swift/Source/Cmlx'/name for name in ['mlx','mlx-c'])
+with open('work/resources/LocalModel-Licenses.txt','w') as out:
+    for package in packages:
+        for file in sorted(package.glob('*')):
+            if file.is_file() and file.stem.lower() in ('license','notice','licence'):
+                print(package.name, file.name, file=out)
+                print(file.read_text(encoding='utf-8',errors='replace'),file=out)
 PY

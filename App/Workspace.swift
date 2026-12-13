@@ -39,6 +39,9 @@ struct Workspace {
     }
     var state: URL { support.appendingPathComponent("Pi") }
     var hasConfiguration: Bool {
+        // The local provider is registered by the bundled Pi extension without an API key.
+        if let data = try? Data(contentsOf:state.appendingPathComponent("browser-ipc/local.json")),
+           let entries = try? JSONSerialization.jsonObject(with:data) as? [[String:Any]], !entries.isEmpty { return true }
         if let data = try? Data(contentsOf:state.appendingPathComponent("models.json")),
            let config = try? JSONSerialization.jsonObject(with:data) as? [String:Any],
            let providers = config["providers"] as? [String:Any], !providers.isEmpty { return true }

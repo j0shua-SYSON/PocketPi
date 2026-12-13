@@ -49,9 +49,9 @@ jobs:
     concurrency:
       group: pocketpi-${{ github.sha }}-${{ matrix.family }}
       cancel-in-progress: false
-    runs-on: macos-15
-    # Builds take about 40 minutes and the UI suite about 30; retried tests need headroom on slower runners.
-    timeout-minutes: 120
+    runs-on: macos-26
+    # Include the MLX Metal kernels, Swift packages and both simulator test suites.
+    timeout-minutes: 160
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v4
@@ -60,9 +60,18 @@ jobs:
           path: work
       - name: Select Xcode 26
         run: |
-          selected=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          test -d "$selected/Contents/Developer"
-          echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
+          # MLX 0.33 requires Swift 6.3 and the matching Metal compiler.
+          # Prefer a preinstalled toolchain. Never install components system-wide.
+          while IFS= read -r selected; do
+            export DEVELOPER_DIR="$selected/Contents/Developer"
+            if xcrun metal --version; then
+              echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+              xcodebuild -version
+              exit 0
+            fi
+          done < <(ls -d /Applications/Xcode_26.[456789]*.app | sort -Vr)
+          echo "::error::The runner has no Xcode 26.4+ with the matching Metal compiler."
+          exit 1
       - name: Start the simulator
         run: bash Scripts/simulator.sh "${{ matrix.family }}" --boot
       - name: Prepare pinned dependencies and test Pi

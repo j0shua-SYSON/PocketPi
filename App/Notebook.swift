@@ -165,7 +165,10 @@ final class Notebook {
         guard let data = try? Data(contentsOf:Self.catalogCache),
               let list = try? JSONSerialization.jsonObject(with:data) as? [[String:Any]] else { return [] }
         let connected = Set(configuredProviders)
-        return list.compactMap(ModelChoice.init).filter { connected.contains($0.provider) }
+        let downloads = Set(LocalLibrary.shared.enabled.map(\.id))
+        return list.compactMap(ModelChoice.init).filter {
+            connected.contains($0.provider) && ($0.provider != LocalModel.provider || downloads.contains($0.model))
+        }
     }
     private var resumingEmptyDraft = false
     private(set) var openingSession:SavedSession?
@@ -594,9 +597,16 @@ final class Notebook {
     }
     private func matchModel() {
         guard modelRequest == nil else { return }
-        if let reportedModel { model = reportedModel; modelName = reportedModel.name }
+        let localOnly = preferredModel?.hasPrefix(LocalModel.provider + "/") == true
+        if let reportedModel, !localOnly || reportedModel.provider == LocalModel.provider {
+            model = reportedModel
+            modelName = reportedModel.name
+        }
         guard catalogLoaded else { return }
-        if useSessionModel, let reportedModel { model = reportedModel; return }
+        if useSessionModel, let reportedModel, !localOnly || reportedModel.provider == LocalModel.provider {
+            model = reportedModel
+            return
+        }
         if let preferredModel, let saved = models.first(where:{ $0.id == preferredModel }),
            reportedModel?.id == saved.id || !rejectedModels.contains(saved.id) {
             unavailableModel = nil
@@ -609,6 +619,8 @@ final class Notebook {
             // rememberModel saves the name alongside the ID.
             unavailableModel = UserDefaults.standard.string(forKey:"lastModelName") ?? preferredModel
         }
+        // Deleting a local model must never silently route the next prompt to a network provider.
+        if localOnly { model = nil; return }
         if let reportedModel, models.contains(where:{ $0.id == reportedModel.id }) { model = reportedModel }
         else if let first = models.first(where:{ !rejectedModels.contains($0.id) }) { requestModel(first,kind:preferredModel == nil ? .initial : .fallback) }
         else { model = nil }
@@ -665,7 +677,8 @@ final class Notebook {
     }
     func refreshProviders() {
         do {
-            configuredProviders = try providers.configured()
+            configuredProviders = try providers.configured().filter { $0 != LocalModel.provider }
+            if !LocalLibrary.shared.enabled.isEmpty { configuredProviders.insert(LocalModel.provider,at:0) }
             let configuration = try providers.configurations()
             // A built-in provider with model IDs added to it is still that provider; only a server address makes an endpoint.
             customProviderIDs = Set(configuredProviders.filter { id in
@@ -674,6 +687,7 @@ final class Notebook {
             var status:[String:String] = [:]
             var connected = Set<String>()
             for id in configuredProviders {
+                if id == LocalModel.provider { status[id] = String(localized:"Runs on this device"); continue }
                 let kind = try providers.credential(id)["type"] as? String
                 if kind != nil { connected.insert(id) }
                 if kind == "oauth" { status[id] = "Signed in" }
@@ -813,6 +827,12 @@ final class Notebook {
         refreshProviders()
         if try previous != providers.snapshot() { pendingProviderReload = true }
     }
+    func localModelsChanged() {
+        refreshProviders()
+        pendingProviderReload = true
+        applyProviderChanges()
+    }
+
     func applyProviderChanges() {
         guard pendingProviderReload, canChangeConfiguration else { return }
         pendingProviderReload = false
@@ -916,6 +936,7 @@ final class Notebook {
     func submit(_ draft: SavedDraft, photos: [Data], mode override: String?) -> Bool {
         guard history.error == nil, !history.awaitingStartup, !changingSession, !selectingModel, ready, !stopping, let model,
               photos.isEmpty || model.acceptsImages else { return false }
+        guard preferredModel?.hasPrefix(LocalModel.provider + "/") != true || model.provider == LocalModel.provider else { return false }
         if SpendingGuard.shared.blocksNewTasks {
             noticeText = SpendingGuard.shared.message + " " + String(localized:"Raise it in Settings → Usage to keep going.")
             noticeIsError = true

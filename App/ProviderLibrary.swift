@@ -56,7 +56,7 @@ final class ProviderLibrary {
         presets = Bundle.main.url(forResource:"ProviderPresets",withExtension:"json")
             .flatMap { try? Data(contentsOf:$0) }.flatMap { try? JSONDecoder().decode([ProviderPreset].self,from:$0) } ?? []
     }
-    func name(_ id:String) -> String { importedNames[id] ?? presets.first { $0.id == id }?.name ?? id }
+    func name(_ id:String) -> String { id == "pocketpi-mlx" ? String(localized:"On Device") : importedNames[id] ?? presets.first { $0.id == id }?.name ?? id }
     private func read(_ name:String) throws -> Object {
         let url = state.appendingPathComponent(name)
         let isCredential = deviceCredentials && name == "auth.json"

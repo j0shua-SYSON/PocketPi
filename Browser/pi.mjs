@@ -1,5 +1,6 @@
 import {readFileSync} from "node:fs";
 import {browserCommand,description,schema,searchCommand,searchDescription,searchSchema,deviceCommand,deviceDescription,deviceSchema,canvasCommand,canvasDescription,canvasSchema,phoneCommand,phoneDescription,phoneSchema} from "./commands.mjs";
+import {registerLocal} from "./local.mjs";
 import {checkpoints} from "./checkpoints.mjs";
 export default function(pi) {
   const state = process.env.PI_CODING_AGENT_DIR || "/state";
@@ -174,4 +175,5 @@ export default function(pi) {
   pi.registerTool({name:"web_search",label:"Web search",description:searchDescription,parameters:searchSchema,
     async execute(_id,args,signal) { return {content:await searchCommand(args,signal),details:{query:args.query}}; }
   });
+  return registerLocal(pi,state);
 }

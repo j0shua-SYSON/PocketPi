@@ -35,7 +35,7 @@ assert (app / "root.tar.gz").is_file()
 assert (app / "SwiftTerm-LICENSE.txt").is_file()
 assert (app / "PiMemory-LICENSE.txt").stat().st_size > 0
 # Upgraded installations receive the bundled extensions from this read-only mount.
-for name in ("pi.mjs", "commands.mjs", "checkpoints.mjs", "server.mjs", "login.mjs", "memory.mjs", "pi-memory.mjs"):
+for name in ("pi.mjs", "commands.mjs", "local.mjs", "checkpoints.mjs", "server.mjs", "login.mjs", "memory.mjs", "pi-memory.mjs"):
     expected = Path("work/NativeTools") / name
     bundled = app / "NativeTools" / name
     assert bundled.is_file() and filecmp.cmp(expected, bundled, shallow=False), name

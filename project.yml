@@ -1,5 +1,14 @@
 name: PocketPi
 packages:
+  mlx-swift:
+    url: https://github.com/ml-explore/mlx-swift
+    exactVersion: 0.33.1
+  mlx-swift-lm:
+    url: https://github.com/ml-explore/mlx-swift-lm
+    exactVersion: 3.33.0
+  swift-transformers:
+    url: https://github.com/huggingface/swift-transformers
+    exactVersion: 1.4.0
   SwiftTerm:
     path: work/swiftterm
 options:
@@ -24,6 +33,14 @@ targets:
         embed: true
       - package: SwiftTerm
         product: SwiftTerm
+      - package: mlx-swift
+        product: MLX
+      - package: mlx-swift-lm
+        product: MLXLLM
+      - package: mlx-swift-lm
+        product: MLXLMCommon
+      - package: swift-transformers
+        product: Tokenizers
     entitlements:
       path: work/PocketPi.entitlements
       properties:
@@ -75,6 +92,8 @@ targets:
     sources:
       - App
       - Shared
+      - path: AppSupport/LocalModels.json
+        buildPhase: resources
       - path: AppSupport/FeaturedModels.json
         buildPhase: resources
       - path: Artwork/PocketPi.icon

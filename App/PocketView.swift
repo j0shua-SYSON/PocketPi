@@ -782,6 +782,12 @@ private struct ConversationView: View {
         .onChange(of:scenePhase,initial:true) { _,phase in
             if phase == .active { GuestPorts.shared.start() } else { GuestPorts.shared.stop() }
         }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.willResignActiveNotification)) { _ in
+            LocalLibrary.shared.interrupt()
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            LocalLibrary.shared.interrupt()
+        }
         .onReceive(NotificationCenter.default.publisher(for:.webSearchChanged)) { _ in
             webSearchEnabled = AgentControls.load().webSearch
             book.searchServiceChanged()

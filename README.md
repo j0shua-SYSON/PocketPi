@@ -65,6 +65,11 @@ Open **Folders** to choose where Pi works: a folder in PocketPi, any folder from
 
 Store API keys and tokens for your own tools in **Secrets**, for one folder or every project. Pi, its commands and the terminal can use them; they never appear in your files, chats or backups.
 
+### Run a model on your device
+Open **Models → On-Device Models**. Pick a model, review its license and download one size. Start with 4-bit. Models with **Pi tools** can work on your project. **Text only** models can explain code and suggest edits. Tap an installed model to use it, or the trash button to remove it.
+
+The list estimates what fits your device. Keep PocketPi open while downloading or generating. Long chats may need a smaller model. Downloads stay on this device and are excluded from backups.
+
 ### Git and GitHub
 **Source Control** shows changes and diffs, stages and commits, switches branches, pushes, pulls and clones. Add a `GITHUB_TOKEN` in **Secrets** to push to GitHub and to work with **Pull Requests**: open one from the current branch, see its checks and reviews, merge it, or ask Pi to fix what's failing.
 
@@ -97,7 +102,7 @@ The web view shows up to 80 recent entries and 200 chats. Drafts stay in the tab
 
 ## Privacy
 
-PocketPi has no account of its own. Your projects, chats and the Linux workstation are stored on your device. Pi sends prompts, attachments and tool results to the model provider you select, and web searches to the search service you configure. Commands Pi runs, such as installing packages, connect to the services they use. Backups go only to the iCloud Drive folder you choose. Pocket Server and the MCP server are off by default, work only on your local Wi-Fi, and require pairing or a token.
+PocketPi has no account of its own. Your projects, chats and the Linux workstation are stored on your device. For hosted models, Pi sends prompts, attachments and tool results to the selected provider. On-device models use Apple MLX for local text generation. They download weights from Hugging Face. Web searches, tools and extensions can still contact external services. Commands Pi runs, such as installing packages, connect to the services they use. Backups go only to the iCloud Drive folder you choose. Pocket Server and the MCP server are off by default, work only on your local Wi-Fi, and require pairing or a token.
 
 iOS keeps an app's saved sign-ins after the app is deleted. To remove everything PocketPi has stored, including provider sign-ins, API keys and secrets, use **Settings → Storage → Erase All PocketPi Data** before deleting the app.
 
@@ -111,7 +116,7 @@ To report a problem or suggest a feature, [open an issue](https://github.com/j0s
 
 ## Acknowledgements
 
-PocketPi is built on [Pi](https://github.com/earendil-works/pi), [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), [Alpine Linux](https://alpinelinux.org/), [Bun](https://bun.sh), [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) and [ego-lite](https://github.com/citrolabs/ego-lite).
+PocketPi is built on [Pi](https://github.com/earendil-works/pi), [ios-linuxkit](https://github.com/rcarmo/ios-linuxkit), [Alpine Linux](https://alpinelinux.org/), [Bun](https://bun.sh), [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), [MLX Swift](https://github.com/ml-explore/mlx-swift), [MLX Swift LM](https://github.com/ml-explore/mlx-swift-lm), [Swift Transformers](https://github.com/huggingface/swift-transformers) and [ego-lite](https://github.com/citrolabs/ego-lite).
 
 ## License
 
