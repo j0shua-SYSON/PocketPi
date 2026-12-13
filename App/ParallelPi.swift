@@ -12,6 +12,9 @@ import SwiftUI
         let id: String
         let model: ModelChoice
         var state = State.waiting
+        let sessionID = UUID().uuidString.lowercased()
+        var usage:ParallelUsage?
+        var check:ParallelCheck.Result?
         var output = ""
         var started: Date?
         var finished: Date?
@@ -30,6 +33,11 @@ import SwiftUI
     private(set) var problem: String?
     private(set) var merged: String?
     private(set) var cleaning = false
+    private(set) var checking:String?
+    private(set) var lastCommand = ""
+    private(set) var stoppingChecks = false
+    var availableChecks:Int { attempts.filter { $0.state == .done && $0.revision != nil }.count }
+    var canCheck:Bool { !running && !cleaning && !cleaned && !stopped && merged == nil && checking == nil && availableChecks > 0 }
     /// The attempts' worktrees (and, unless kept, their branches) have been removed.
     private(set) var cleaned = false
     /// Stop was pressed: nothing more starts or is committed.
@@ -99,11 +107,17 @@ import SwiftUI
         let lead:String = prompt.hasPrefix("-") || prompt.hasPrefix("@") ? " " : ""
         let task:String = lead + prompt + "\n\n(Work in this folder and finish the task without asking questions. End with a short summary of what you changed.)"
         let parts:[String] = ["git worktree add -q -b",Shell.quote(attempt.branch),path,Shell.quote(base),"&& cd",path,
-                              "&& pi",Self.piArguments,"--provider",Shell.quote(attempt.model.provider),
+                              "&& pi",Self.piArguments,"--session-id",attempt.sessionID,"--provider",Shell.quote(attempt.model.provider),
                               "--model",Shell.quote(attempt.model.model),Shell.quote(task)]
         let outcome = try? await book.rpc.run(parts.joined(separator:" "),in:folder,environment:Self.git,timeout:3600)
         // The attempt's chat is in the parallel sessions folder; count what it spent toward today's limit.
         let sessions:URL = book.rpc.workspace.state.appendingPathComponent("sessions")
+        let sessionID = attempt.sessionID
+        let usage = await Task.detached(priority:.utility) {
+            let directory = sessions.appendingPathComponent(UsageLedger.parallelFolder,isDirectory:true)
+            return ParallelUsage(records:UsageLedger.load(sessions:directory,since:nil,sessionID:sessionID))
+        }.value
+        update(id) { $0.usage = usage }
         await SpendingGuard.shared.refresh(sessions:sessions)
         // Stopped: nothing is committed; Stop removes the worktree and branch.
         if stopped {
@@ -127,26 +141,18 @@ import SwiftUI
             return
         }
         update(id) { $0.revision = String(revision) }
-        let range = Shell.quote(base) + " " + Shell.quote(attempt.branch)
-        let summary = ["git diff --numstat",range,"&& echo '\u{1C}' && git diff --name-status",range].joined(separator:" ")
+        let range = Shell.quote(base) + " " + Shell.quote(String(revision))
+        let diff = "git diff --no-renames --no-ext-diff --no-textconv -z "
+        let summary = diff + "--numstat " + range + " && printf '\\0' && " + diff + "--name-status " + range
         let stats = try? await book.rpc.run(summary,in:folder,environment:Self.git,timeout:60)
-        var added = 0, removed = 0, files:[ChangedFile] = []
-        if let text = stats?.output {
-            let parts = text.components(separatedBy:"\u{1C}")
-            for line in parts.first?.split(separator:"\n") ?? [] {
-                let columns = line.split(separator:"\t")
-                if columns.count >= 3 { added += Int(columns[0]) ?? 0; removed += Int(columns[1]) ?? 0 }
-            }
-            for line in (parts.count > 1 ? parts[1] : "").split(separator:"\n") {
-                let columns = line.split(separator:"\t").map(String.init)
-                if columns.count >= 2 { files.append(ChangedFile(status:columns[0],path:columns.last ?? "")) }
-            }
-        }
+        let changes = stats.flatMap { $0.succeeded ? ParallelChanges($0.output) : nil }
         update(id) { item in
             item.finished = Date()
             item.output = String((outcome?.output ?? "").suffix(6000)).trimmingCharacters(in:.whitespacesAndNewlines)
-            item.added = added; item.removed = removed; item.files = files
-            if stopped || stats?.succeeded != true {
+            item.added = changes?.added ?? 0
+            item.removed = changes?.removed ?? 0
+            item.files = changes?.files ?? []
+            if stopped || changes == nil {
                 item.state = .failed
                 item.problem = String(localized:"Couldn’t finish comparing this attempt. Its branch is available in Source Control.")
             } else if outcome?.succeeded == true { item.state = .done }
@@ -154,6 +160,43 @@ import SwiftUI
                 item.state = .failed
                 item.problem = outcome == nil ? String(localized:"The attempt couldn’t start.") : String(localized:"Pi stopped with status \(outcome?.status ?? -1).")
             }
+        }
+    }
+
+    func stopChecking() { stoppingChecks = true }
+
+    func compare(command:String,book:Notebook) async {
+        guard canCheck, book.currentFolder == folder, !book.busy, ParallelCheck.valid(command) else { return }
+        let pending = attempts.filter { $0.state == .done }
+        stoppingChecks = false
+        lastCommand = command
+        problem = nil
+        for i in attempts.indices { attempts[i].check = nil }
+        defer { checking = nil; stoppingChecks = false }
+        // Keep the guest responsive and avoid making the attempts compete for CPU.
+        for attempt in pending {
+            guard !stoppingChecks, !Task.isCancelled else { return }
+            guard book.currentFolder == folder, !book.busy, AgentControls.load().commands != "deny" else {
+                problem = String(localized:"Checks paused because the workspace or permissions changed.")
+                return
+            }
+            guard let revision = attempt.revision, let script = ParallelCheck.script(revision:revision,command:command) else {
+                problem = String(localized:"This attempt has no saved revision to check.")
+                return
+            }
+            checking = attempt.id
+            let start = Date()
+            let status:Int32, log:String
+            do {
+                let result = try await book.rpc.run(script,in:folder,environment:Self.git,timeout:300)
+                status = result.status
+                log = String(result.output.suffix(16000)).trimmingCharacters(in:.whitespacesAndNewlines)
+            } catch {
+                status = -1
+                log = error.localizedDescription
+            }
+            let elapsed = max(0,Int(Date().timeIntervalSince(start)))
+            update(attempt.id) { $0.check = ParallelCheck.Result(status:status,log:log,seconds:elapsed) }
         }
     }
 
@@ -180,7 +223,7 @@ import SwiftUI
 
     /// Squash-merges one attempt into the working tree (staged, not committed) and removes every attempt.
     func use(_ id:String,book:Notebook) async {
-        guard !cleaning, !running, !cleaned, !stopped, merged == nil, book.currentFolder == folder, !book.busy,
+        guard !cleaning, checking == nil, !running, !cleaned, !stopped, merged == nil, book.currentFolder == folder, !book.busy,
               let attempt = attempts.first(where:{ $0.id == id && $0.state == .done }), let revision = attempt.revision else { return }
         cleaning = true
         problem = nil
@@ -200,7 +243,7 @@ import SwiftUI
 
     /// Removes the attempts' worktrees and, unless `keepBranches`, their attempt/ branches.
     func cleanUp(_ book:Notebook,keepBranches:Bool = false) async {
-        guard !cleaning, !cleaned, !base.isEmpty else { return }
+        guard !cleaning, checking == nil, !cleaned, !base.isEmpty else { return }
         guard !attempts.contains(where:{ $0.state == .running || $0.state == .waiting }) else {
             problem = String(localized:"Some attempts are still stopping. Wait for them to finish, then try again.")
             return
@@ -230,16 +273,22 @@ struct ParallelView: View {
     @Environment(\.dismiss) private var dismiss
     @State var prompt: String
     @State private var chosen: [String] = []
+    @State private var modelFilter = ""
     @State private var run: ParallelRun?
     @State private var task: Task<Void,Never>?
     @State private var guardrail = SpendingGuard.shared
     /// Permissions isn't Full Access, so whatever needs approval is blocked in the attempts.
     @State private var approvalsBlocked = false
     @State private var confirmClose = false
+    @State private var command = ""
+    @State private var confirmChecks = false
+    @State private var overrideCheck:String?
     private var candidates: [ModelChoice] {
         let recent = book.recentModels.compactMap { id in book.models.first { $0.id == id } }
         let others = book.models.filter { model in !recent.contains { $0.id == model.id } }
-        return recent + others
+        let all = recent + others
+        guard !modelFilter.isEmpty else { return all }
+        return all.filter { chosen.contains($0.id) || ($0.name + " " + $0.id).localizedCaseInsensitiveContains(modelFilter) }
     }
     private var canStart: Bool {
         chosen.count >= 2 && !prompt.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && book.workspaceReady && !guardrail.blocksNewTasks
@@ -247,7 +296,7 @@ struct ParallelView: View {
     /// Closing now would leave something behind: running attempts, or worktrees and branches.
     private var closingNeedsAnswer: Bool {
         guard let run else { return false }
-        return run.running || run.cleaning || run.needsCleanUp
+        return run.running || run.cleaning || run.checking != nil || run.needsCleanUp
     }
 
     var body: some View {
@@ -274,7 +323,7 @@ struct ParallelView: View {
         }
         .onSheetDismissAttempt(while:closingNeedsAnswer) {
             // While attempts run, Stop ends them; afterwards, ask what to do with them.
-            if let run, !run.running, !run.cleaning { confirmClose = true }
+            if let run, !run.running, !run.cleaning, run.checking == nil { confirmClose = true }
         }
         .onAppear {
             approvalsBlocked = AgentControls.load().level != .full
@@ -289,7 +338,9 @@ struct ParallelView: View {
 
     @ViewBuilder private var leading: some View {
         if let run {
-            if run.cleaning { ProgressView() }
+            if run.checking != nil {
+                Button("Stop After Check") { run.stopChecking() }.disabled(run.stoppingChecks)
+            } else if run.cleaning { ProgressView() }
             else if run.running {
                 Button("Stop",role:.destructive) { stop(run) }
             } else {
@@ -314,7 +365,11 @@ struct ParallelView: View {
                 TextField("What should each model do?",text:$prompt,axis:.vertical).lineLimit(3...10)
             } header: { Text("Task") }
             Section {
-                ForEach(candidates.prefix(30)) { model in
+                if book.models.count > 8 {
+                    TextField("Find a model or provider",text:$modelFilter)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
+                ForEach(candidates) { model in
                     Button {
                         if let index = chosen.firstIndex(of:model.id) { chosen.remove(at:index) }
                         else if chosen.count < 3 { chosen.append(model.id) }
@@ -332,7 +387,7 @@ struct ParallelView: View {
                     .accessibilityAddTraits(chosen.contains(model.id) ? .isSelected : [])
                 }
             } header: { Text("Models (\(chosen.count) of 3)") } footer: {
-                Text("Each model works in its own copy of the repository, starting from your last commit, so uncommitted changes aren’t included. Every attempt is a separate Pi on this iPhone; three at once can be slow. Their spending counts toward Usage and your daily limit.")
+                Text("Each model works in its own copy of the repository, starting from your last commit, so uncommitted changes aren’t included. Every attempt runs Pi on this device; three at once can be slow. Their spending counts toward Usage and your daily limit.")
             }
         }
     }
@@ -362,6 +417,44 @@ struct ParallelView: View {
         }
     }
 
+    private func checks(_ run:ParallelRun) -> some View {
+        Section {
+            if run.checking != nil {
+                ProgressView(run.stoppingChecks ? "Finishing Current Check…" : "Running Checks…")
+                Text(verbatim:run.lastCommand).font(.callout.monospaced())
+            } else {
+                TextField("Test command",text:$command,axis:.vertical)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().font(.callout.monospaced())
+                    .lineLimit(1...4).accessibilityIdentifier("parallel-command")
+                if !ParallelCheck.fits(command) {
+                    IssueLabel(String(localized:"This command is too long. Put the steps in a script in your project."))
+                }
+                HStack {
+                    Menu("Presets",systemImage:"list.bullet") {
+                        ForEach(["bun test","npm test","make test","python3 -m unittest"],id:\.self) { item in
+                            Button { command = item } label: { Text(verbatim:item) }
+                        }
+                    }.buttonStyle(.borderless)
+                    Spacer()
+                    Button("Run Checks") { confirmChecks = true }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!ParallelCheck.valid(command) || book.busy || book.currentFolder != run.folder)
+                        .accessibilityIdentifier("run-checks")
+                        .confirmationDialog("Run on each completed attempt?",isPresented:$confirmChecks,titleVisibility:.visible) {
+                            Button("Run Checks") { let approved = command; Task { await run.compare(command:approved,book:book) } }
+                        } message: {
+                            Text(verbatim:String(localized:"This executes project code on your workstation. Only run code you trust.") + "\n\n" + command)
+                        }
+                }
+                if !run.lastCommand.isEmpty {
+                    LabeledContent("Last check") { Text(verbatim:run.lastCommand).font(.caption.monospaced()) }
+                }
+            }
+        } header: { Text("Same check for each model") } footer: {
+            Text("Runs one at a time in fresh Git worktrees. Include dependency setup if needed. Checks have four minutes each. Only the latest output is kept.")
+        }
+    }
+
     private func results(_ run:ParallelRun) -> some View {
         List {
             if let problem = run.problem { Section { IssueLabel(problem) } }
@@ -371,6 +464,12 @@ struct ParallelView: View {
                 }
             }
             Section("Task") { Text(verbatim:run.prompt).font(.callout) }
+            Section {
+                ParallelComparison(run:run).listRowInsets(EdgeInsets())
+            } header: { Text("Compare attempts") } footer: {
+                Text("Estimated model costs in USD, tokens and time spent on the task. Open a changed file to compare edits across models.")
+            }
+            if run.canCheck || run.checking != nil { checks(run) }
             ForEach(run.attempts) { attempt in
                 Section {
                     HStack {
@@ -381,50 +480,45 @@ struct ParallelView: View {
                             DiffCounts(added:attempt.added,removed:attempt.removed)
                         }
                     }
+                    if let check = attempt.check {
+                        DisclosureGroup {
+                            Text(verbatim:run.lastCommand).font(.caption.monospaced()).textSelection(.enabled)
+                            if !check.log.isEmpty { OutputText(label:"Output",text:check.log) }
+                            else { Text("No output").foregroundStyle(.secondary) }
+                        } label: {
+                            Label(check.title + " · " + String(check.seconds) + "s",systemImage:check.passed ? "checkmark.circle" : "xmark.circle")
+                                .foregroundStyle(check.passed ? Color.green : Color.red)
+                        }
+                    }
                     if let problem = attempt.problem { IssueLabel(problem,warning:true).font(.footnote) }
                     if !attempt.output.isEmpty { Text(verbatim:attempt.output).font(.footnote).lineLimit(8).textSelection(.enabled) }
-                    ForEach(attempt.files,id:\.self) { file in
-                        NavigationLink {
-                            AttemptDiffView(book:book,folder:run.folder,base:run.base,branch:attempt.branch,path:file.path)
-                        } label: {
-                            ChangedFileLabel(change:GitRepository.Change(path:file.path,original:nil,index:file.status.first ?? "M",worktree:" "),staged:true)
+                    if !run.cleaned, attempt.revision != nil {
+                            ForEach(attempt.files,id:\.self) { file in
+                            NavigationLink {
+                                    ParallelFileView(book:book,run:run,path:file.path)
+                            } label: {
+                                ChangedFileLabel(change:GitRepository.Change(path:file.path,original:nil,index:file.status.first ?? "M",worktree:" "),staged:true)
+                            }
                         }
                     }
                     if attempt.state == .done && run.merged == nil && !run.running && !run.cleaned && !run.stopped {
-                        Button("Use This Attempt",systemImage:"checkmark") { Task { await run.use(attempt.id,book:book) } }
-                            .disabled(run.cleaning)
+                        Button("Use This Attempt",systemImage:"checkmark") {
+                            if !run.lastCommand.isEmpty && attempt.check?.passed != true { overrideCheck = attempt.id }
+                            else { Task { await run.use(attempt.id,book:book) } }
+                        }
+                        .disabled(run.cleaning || run.checking != nil || book.busy || book.currentFolder != run.folder)
+                        .confirmationDialog("Use without a passing check?",isPresented:Binding(get:{ overrideCheck == attempt.id },set:{ if !$0 { overrideCheck = nil } }),titleVisibility:.visible) {
+                            Button("Use Anyway") { Task { await run.use(attempt.id,book:book) } }
+                        }
                     }
                 }
             }
             if !run.running && run.merged == nil && run.needsCleanUp {
                 Section {
-                    Button("Discard All Attempts",systemImage:"trash",role:.destructive) { Task { await run.cleanUp(book); if run.cleaned { dismiss() } } }
-                        .disabled(run.cleaning)
+                    Button("Discard All Attempts",systemImage:"trash",role:.destructive) { confirmClose = true }
+                        .disabled(run.cleaning || run.checking != nil)
                 }
             }
-        }
-    }
-}
-
-private struct AttemptDiffView: View {
-    @Bindable var book: Notebook
-    let folder: UUID?
-    let base: String
-    let branch: String
-    let path: String
-    @State private var rows: [LineDiff.Row] = []
-    @State private var loaded = false
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment:.leading,spacing:0) { ForEach(rows.prefix(3000)) { DiffRow(row:$0) } }.padding(.vertical)
-        }
-        .overlay { if !loaded { DelayedProgress("Loading Changes…") } else if rows.isEmpty { PlaceholderRow("No line changes to show.") } }
-        .navigationTitle((path as NSString).lastPathComponent).navigationBarTitleDisplayMode(.inline)
-        .task {
-            let result = try? await book.rpc.run("git diff --no-color " + Shell.quote(base) + " " + Shell.quote(branch) + " -- " + Shell.quote(path),
-                                                 in:folder,environment:["GIT_PAGER":"cat"],timeout:60)
-            rows = GitRepository.diffRows(result?.output ?? "").rows
-            loaded = true
         }
     }
 }

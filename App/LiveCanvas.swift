@@ -2,7 +2,9 @@ import SwiftUI
 
 struct LiveCanvas: View {
     let book: Notebook
+    let reportDestination:ReportDestination
     let visible: Bool
+    @State private var reporting = false
     let chat: () -> Void
     /// Puts a starter request in the chat composer.
     var ask: ((String) -> Void)? = nil
@@ -100,12 +102,13 @@ struct LiveCanvas: View {
             .onChange(of:active) { _,now in
                 if now { watch.resume() } else { watch.pause(); picking = false }
                 if !visible {
+                    reporting = false
                     fullscreen = false
                     requestFocused = false
                     handle.webView?.endEditing(true)
                 }
             }
-            .onChange(of:watch.revision) { pageError = nil; picking = false }
+            .onChange(of:watch.revision) { pageError = nil; picking = false; reporting = false }
             .onChange(of:book.composerID) { pending = nil; selection = nil; picking = false }
             // Release file handles when the scene leaves the hierarchy.
             .onDisappear { watch.pause(); picking = false }
@@ -131,7 +134,13 @@ struct LiveCanvas: View {
                 } else {
                     Button("Full Screen",systemImage:"arrow.up.left.and.arrow.down.right") { setFullscreen(true) }.disabled(!hasPage)
                 }
-                Button("Select an Element…",systemImage:"cursorarrow.rays") { startPicking() }.disabled(!hasPage || picking)
+                Button("Point at a Bug",systemImage:"pencil.tip.crop.circle") {
+                    selection = nil
+                    requestFocused = false
+                    handle.webView?.endEditing(true)
+                    reporting = true
+                }.disabled(!hasPage || picking || reporting).accessibilityIdentifier("report-canvas")
+                Button("Select an Element…",systemImage:"cursorarrow.rays") { startPicking() }.disabled(!hasPage || picking || reporting)
             }
             Section {
                 Button(errorCount > 0 ? String(localized:"Console (\(errorCount) errors)") : String(localized:"Console"),systemImage:"terminal") { showConsole = true }
@@ -169,13 +178,16 @@ struct LiveCanvas: View {
                               handle:handle,
                               active:active)
                     .id(directory)
+                    .overlay {
+                        ReportPicker(selecting:$reporting,destination:reportDestination,source:"Canvas (.pocketpi/canvas/index.html)") { handle.webView }
+                    }
                     .ignoresSafeArea(.container,edges:fullscreen ? .all : [])
             } else { emptyState }
         }
         .frame(maxWidth:.infinity,maxHeight:.infinity)
         // Status and cards float over the page; inserting them into the layout resized and re-laid-out the canvas.
-        .overlay(alignment:.top) { statusPill.padding(.top,PocketSpacing.small) }
-        .overlay(alignment:.bottom) { cards }
+        .overlay(alignment:.top) { if !reporting { statusPill.padding(.top,PocketSpacing.small) } }
+        .overlay(alignment:.bottom) { if !reporting { cards } }
         .animation(.pocketLayout(reduceMotion),value:status)
     }
 

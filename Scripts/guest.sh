@@ -28,6 +28,7 @@ if [[ ! -d work/ego-lite/.git ]]; then
   git -C work/ego-lite checkout -q --detach FETCH_HEAD
 fi
 [[ $(git -C work/ego-lite rev-parse HEAD) == "$ego_revision" ]]
+"$bun" Scripts/test-parallel.mjs
 "$bun" Browser/build.ts
 cp work/ego-lite/LICENSE work/resources/Ego-LICENSE.txt
 # Offline libraries for the Live Canvas, pinned by AppSupport/canvas-libraries/package-lock.json.

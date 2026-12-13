@@ -269,7 +269,7 @@ for bundle in bundles:
     try:
         summary = json.loads(subprocess.run(["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", bundle],
                                             capture_output=True, text=True, check=True).stdout)
-        minimum = 6 if name.endswith("-device") else (13 if family == "iPad" else 19)
+        minimum = 6 if name.endswith("-device") else (14 if family == "iPad" else 20)
         if summary.get("passedTests",0) < minimum or summary.get("failedTests", 0) or summary.get("skippedTests",0):
             failed = 1
         lines.append(f"**{name} UI tests:** {summary.get('passedTests', '?')} passed, {summary.get('failedTests', '?')} failed, "

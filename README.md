@@ -71,8 +71,15 @@ Store API keys and tokens for your own tools in **Secrets**, for one folder or e
 ### Terminal, browser and Canvas
 **Terminal** is a full Linux shell in your project, with Esc, Tab, Ctrl and arrow keys above the keyboard. **Browser** shows the page Pi is working with, and has pages of its own for your browsing. Servers you or Pi start appear in the chat; tap one to open it. **Canvas** displays interactive pages Pi builds, side by side with the chat on iPad, and can be exported as a PDF or image.
 
+In Browser or Canvas, open the **…** menu and choose **Point at a Bug**. Tap the problem, mark it with a finger or Apple Pencil and add a note. Review the screenshot or leave it out. **Add to Chat** appends the report to your draft for you to send.
+
+### Compare models
+In a Git project, choose **+ → Try in Parallel**. Pick two or three models to work from the last commit. Compare time, tokens and estimated costs side by side. Tap a changed file to see each model’s edits against the same commit.
+
+Select a preset or enter a command and tap **Run Checks** to test each completed attempt in a fresh Git worktree. Include any setup the project needs. Each check gets four minutes. Only run code you trust because it runs in your Linux workstation. **Use This Attempt** stages the chosen changes for review.
+
 ### Automation
-Open **Night Shift** to queue tasks for tonight, optionally repeating every night or week. Choose **Try in Parallel** from **+** to compare models on one task. Pocket Server also supports SSH and MCP while PocketPi is running.
+Open **Night Shift** to queue tasks for tonight, optionally repeating every night or week. Pocket Server also supports SSH and MCP while PocketPi is running.
 
 ### Desktop workspace
 On a trusted Wi-Fi network, open **Settings → Pocket Server**, turn on **Open to My Network** and enter the address and pairing code in a browser. The connection uses plain HTTP. Keep PocketPi running.

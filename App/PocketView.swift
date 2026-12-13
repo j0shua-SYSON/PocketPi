@@ -897,8 +897,22 @@ private struct ConversationView: View {
         destination = .chat; compactChatOpen = true; column = .detail
         writing = !book.configuredProviders.isEmpty
     }
+    private var reportDestination:ReportDestination {
+        ReportDestination(composer:book.composerID,folder:book.currentFolder) { id,folder,message,image in
+            guard book.composerID == id, book.currentFolder == folder, !book.changingSession else {
+                book.problem = String(localized:"The conversation changed. Select the problem again in the intended chat.")
+                return
+            }
+            if let image {
+                let provider = NSItemProvider(object:image)
+                provider.suggestedName = "Bug report.png"
+                add([provider],to:id)
+            }
+            askFromCanvas(message)
+        }
+    }
     private var canvas: some View {
-        LiveCanvas(book:book,visible:destination == .canvas,chat:{
+        LiveCanvas(book:book,reportDestination:reportDestination,visible:destination == .canvas,chat:{
             destination = .chat; compactChatOpen = true; column = .detail
         },ask:askFromCanvas)
     }
@@ -920,7 +934,7 @@ private struct ConversationView: View {
                 .allowsHitTesting(destination == .chat)
                 .accessibilityHidden(destination != .chat).disabled(destination != .chat)
             if canvasMounted || visible {
-                LiveCanvas(book:book,visible:visible,chat:{ destination = .chat; column = .detail },
+                LiveCanvas(book:book,reportDestination:reportDestination,visible:visible,chat:{ destination = .chat; column = .detail },
                            ask:askFromCanvas,embedded:!standalone,
                            close:{ withAnimation(reduceMotion ? nil : .pocketLayout(false)) { showCanvasPanel = false } },
                            expand:{ destination = .canvas; column = .detail })
@@ -943,7 +957,7 @@ private struct ConversationView: View {
         else { destination = .canvas; column = .detail }
     }
     private var browserScreen: some View {
-        BrowserView(browser:book.selectedBrowser,profile:$book.browserProfile,backToChat:{
+        BrowserView(browser:book.selectedBrowser,profile:$book.browserProfile,reportDestination:reportDestination,backToChat:{
             destination = .chat; compactChatOpen = true; column = .detail
         }).id(book.browserProfile)
     }

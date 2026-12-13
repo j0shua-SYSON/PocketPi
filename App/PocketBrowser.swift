@@ -727,7 +727,9 @@ private struct WebPage: UIViewRepresentable {
 struct BrowserView: View {
     @ObservedObject var browser: PocketBrowser
     @Binding var profile:PocketBrowser.Profile
+    let reportDestination:ReportDestination
     let backToChat:()->Void
+    @State private var reporting = false
     @FocusState private var editing:Bool
     @State private var showHistory = false
     @State private var confirmClear = false
@@ -745,6 +747,9 @@ struct BrowserView: View {
             WebPage(web:browser.web,editingAddress:editing || keyboardVisible,scrolling:{ down in
                 if !regular && !editing && !keyboardVisible && collapsed != down { collapsed = down }
             }).id(browser.webGeneration)
+              .overlay {
+                  ReportPicker(selecting:$reporting,destination:reportDestination,source:"Browser viewport") { browser.web }
+              }
             if browser.location.isEmpty && !browser.loading {
                 ContentUnavailableView(profile == .privatePage ? "Private Browsing" : "Open a Website",systemImage:profile == .privatePage ? "hand.raised" : "globe",
                     description:Text(profile == .agent ? "Pi can navigate and interact with this page during a chat." : profile == .privatePage ? "Pages you open here aren’t saved to history and leave no data behind." : "Enter a website address or search with your chosen service.")).allowsHitTesting(false)
@@ -828,9 +833,12 @@ struct BrowserView: View {
             keyboardVisible = false
             browser.keyboardChanged(visible:false)
         }
+        .onChange(of:browser.loading) { if browser.loading { reporting = false } }
+        .onChange(of:browser.webGeneration) { reporting = false }
         .onChange(of:scene) { if scene != .active { browser.saveInteraction() } }
         .onAppear { browser.visible = true; browser.web.allowsBackForwardNavigationGestures = !regular }
         .onDisappear {
+            reporting = false
             browser.hide()
             editing = false
             keyboardVisible = false
@@ -882,6 +890,11 @@ struct BrowserView: View {
             }
             Section {
                 Button("Website Address",systemImage:"link") { collapsed = false; editing = true }.keyboardShortcut("l")
+                Button("Point at a Bug",systemImage:"pencil.tip.crop.circle") {
+                    editing = false
+                    browser.web.endEditing(true)
+                    reporting = true
+                }.disabled(browser.web.url == nil || browser.loading || reporting).accessibilityIdentifier("report-browser")
                 Button("Find on Page",systemImage:"magnifyingglass") { browser.web.findInteraction?.presentFindNavigator(showingReplace:false) }.keyboardShortcut("f")
                 Button("History",systemImage:"clock") { showHistory = true }.keyboardShortcut("y").disabled(profile == .privatePage)
                 // No shortcut: Command-period stops Pi's task app-wide; the Reload/Stop button keeps Command-R.

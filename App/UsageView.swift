@@ -13,6 +13,7 @@ struct UsageRecord: Sendable {
     let cost: Double
     /// A summary Pi wrote when it compacted a chat or left a branch, rather than a reply.
     var summary: Bool = false
+    var priced: Bool = true
     var tokens: Int { input + output + cache }
 }
 
@@ -22,7 +23,7 @@ enum UsageLedger {
     /// Parallel attempts keep their chats in a subfolder, so they don't appear in the chat list but still count.
     static let parallelFolder = "parallel"
 
-    static func load(sessions:URL,since cutoff:Date?) -> [UsageRecord] {
+    static func load(sessions:URL,since cutoff:Date?,sessionID:String? = nil) -> [UsageRecord] {
         let manager = FileManager.default
         let keys:[URLResourceKey] = [.contentModificationDateKey]
         guard var files = try? manager.contentsOfDirectory(at:sessions,includingPropertiesForKeys:keys,options:.skipsHiddenFiles) else { return [] }
@@ -36,6 +37,7 @@ enum UsageLedger {
         let usageKey = Data("\"usage\"".utf8)
         var records:[UsageRecord] = []
         for file in files where file.pathExtension == "jsonl" {
+            if let sessionID, !file.lastPathComponent.hasSuffix("_" + sessionID + ".jsonl") { continue }
             // A file untouched since the cutoff can't hold newer replies.
             if let cutoff, let modified = try? file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate, modified < cutoff { continue }
             guard let data = try? Data(contentsOf:file,options:.mappedIfSafe) else { continue }
@@ -48,9 +50,11 @@ enum UsageLedger {
                 if first {
                     first = false
                     if let header = try? JSONSerialization.jsonObject(with:data[line]) as? [String:Any], header["type"] as? String == "session" {
+                        if let sessionID, header["id"] as? String != sessionID { break }
                         project = header["cwd"] as? String ?? project
                         continue
                     }
+                    if sessionID != nil { break }
                 }
                 guard !line.isEmpty, data.range(of:usageKey,in:line) != nil,
                       let entry = try? JSONSerialization.jsonObject(with:data[line]) as? [String:Any] else { continue }
@@ -68,14 +72,15 @@ enum UsageLedger {
                 guard let date else { continue }
                 if let cutoff, date < cutoff { continue }
                 func count(_ key:String) -> Int { (usage[key] as? NSNumber)?.intValue ?? 0 }
-                let cost = ((usage["cost"] as? [String:Any])?["total"] as? NSNumber)?.doubleValue ?? 0
+                let estimate = ((usage["cost"] as? [String:Any])?["total"] as? NSNumber)?.doubleValue
+                let cost = estimate ?? 0
                 // Summaries don't record which model wrote them, so they're grouped together.
                 let fallback = summary ? String(localized:"Summaries") : ""
                 let provider = source["provider"] as? String ?? entry["provider"] as? String ?? fallback
                 let model = source["model"] as? String ?? entry["model"] as? String ?? fallback
                 let cache = count("cacheRead") + count("cacheWrite")
                 records.append(UsageRecord(date:date,provider:provider,model:model,project:project,
-                                           input:count("input"),output:count("output"),cache:cache,cost:cost,summary:summary))
+                                           input:count("input"),output:count("output"),cache:cache,cost:cost,summary:summary,priced:estimate != nil))
             }
         }
         return records
