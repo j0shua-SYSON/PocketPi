@@ -132,7 +132,57 @@ private struct ConversationView: View {
     @State private var readingKey:String?
     /// Scroll tracking lives outside observation: the top row changes many times per fling, and storing it in
     /// @State re-rendered the whole chat screen on each change.
-    private final class RowTracker { var row:String?; var saved = -1 }
+    @MainActor private final class RowTracker {
+        var row:String?
+        var saved = -1
+        weak var scroll:UIScrollView?
+        private var offset:CGFloat?
+        private var width:CGFloat?
+        var canResume:Bool { offset != nil && width == scroll?.bounds.width }
+        func clearOffset() { offset = nil; width = nil }
+        func remember() {
+            guard let scroll, scroll.window != nil, scroll.bounds.width > 0 else { return }
+            offset = scroll.contentOffset.y + scroll.adjustedContentInset.top
+            width = scroll.bounds.width
+        }
+        func resume() {
+            guard let y = offset, let width else { return }
+            // Restore after the navigation bar and composer have supplied their insets.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.offset == y, let scroll = self.scroll,
+                      scroll.window != nil, abs(scroll.bounds.width-width) < 1,
+                      !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
+                let top = -scroll.adjustedContentInset.top
+                let bottom = max(top,scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+                let target = min(bottom,max(top,top + y))
+                if abs(scroll.contentOffset.y - target) > 0.5 {
+                    scroll.setContentOffset(CGPoint(x:scroll.contentOffset.x,y:target),animated:false)
+                }
+            }
+        }
+    }
+    private struct TranscriptMarker:UIViewRepresentable {
+        let tracker:RowTracker
+        final class Marker:UIView {
+            weak var tracker:RowTracker?
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                guard window != nil else { return }
+                var node = superview
+                while let parent = node {
+                    if let scroll = parent as? UIScrollView { tracker?.scroll = scroll; return }
+                    node = parent.superview
+                }
+            }
+        }
+        func makeUIView(context:Context) -> Marker {
+            let view = Marker()
+            view.tracker = tracker
+            view.isUserInteractionEnabled = false
+            return view
+        }
+        func updateUIView(_ view:Marker,context:Context) {}
+    }
     @State private var rowTracker = RowTracker()
     private var chatKey:String? { book.sessionPath.map { (book.currentFolder?.uuidString ?? "workspace") + "|" + $0 } }
     private func saveReadingPosition() {
@@ -144,8 +194,13 @@ private struct ConversationView: View {
     }
     private func restoreReadingPosition(_ proxy:ScrollViewProxy) {
         let next = chatKey
+        if readingKey == next, !followsTail, rowTracker.canResume {
+            rowTracker.resume()
+            return
+        }
         if readingKey != next {
             saveReadingPosition()
+            rowTracker.clearOffset()
             readingKey = next
             let positions = (try? JSONDecoder().decode([String:Int].self,from:storedPositions)) ?? [:]
             rowTracker.saved = next.flatMap { positions[$0] } ?? -1
@@ -986,13 +1041,16 @@ private struct ConversationView: View {
              // No stack-wide implicit animation: it cross-faded every finished reply against its streamed copy
              // and slid all visible rows whenever a line was added.
              .scrollTargetLayout().frame(minHeight:max(0,viewport.size.height-20),alignment:.top).frame(width:column,alignment:.leading).padding(.top,20).frame(width:width)
+             .background { TranscriptMarker(tracker:rowTracker).allowsHitTesting(false) }
         }.scrollPosition(id:Binding(get:{ rowTracker.row },set:{ value in
             rowTracker.row = value
             if readingKey == chatKey,destination == .chat,let value,value.hasPrefix("message."),let row = Int(value.dropFirst(8)) { rowTracker.saved = row }
          }),anchor:.top)
          .modifier(TranscriptRestoration(key:chatKey,active:destination == .chat) { restoreReadingPosition(proxy) })
+         .onAppear { if !followsTail && readingKey == chatKey { rowTracker.resume() } }
          .onDisappear { saveReadingPosition() }
-         .simultaneousGesture(TapGesture().onEnded { writing = false }).accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail,distant:$distantTail)
+         .onChange(of:followsTail) { if followsTail { rowTracker.clearOffset() } }
+         .simultaneousGesture(TapGesture().onEnded { writing = false }).accessibilityIdentifier("chat-transcript").chatScroll(followsTail:$followsTail,distant:$distantTail,active:destination == .chat) { rowTracker.remember() }
          .scrollBounceBehavior(.basedOnSize,axes:.horizontal).scrollBounceBehavior(.always,axes:.vertical).scrollDismissesKeyboard(.interactively)
     }
     private func searchableTimeline(_ viewport:GeometryProxy,_ proxy:ScrollViewProxy) -> some View {
@@ -1030,7 +1088,10 @@ private struct ConversationView: View {
             guard canFollowTail else { return }
             withAnimation(reduceMotion ? nil : .pocketLayout(false)) { proxy.scrollTo("bottom",anchor:.bottom) }
         }
-        .onChange(of:destination) { if canFollowTail { proxy.scrollTo("bottom",anchor:.bottom) } }
+        .onChange(of:destination) {
+            if canFollowTail { proxy.scrollTo("bottom",anchor:.bottom) }
+            else if destination == .chat && readingKey == chatKey { rowTracker.resume() }
+        }
         // Only when the keyboard rises; dismissing it by dragging must not yank the transcript back under the finger.
         .onChange(of:writing) { _,now in if now && canFollowTail { proxy.scrollTo("bottom",anchor:.bottom) } }
         // The size-change anchor follows the keyboard continuously. Settle
@@ -1677,7 +1738,7 @@ private struct ConversationView: View {
             // The field keeps one place in this row in both layouts, so it never loses focus when the layout changes.
             HStack(spacing:PocketSpacing.small) {
                 if compact { addMenu.transition(.opacity) }
-                ChatDraftField(text:Binding(get:{ drafts[editorID].text },set:{ if dictationOwner != nil { endDictation() }; drafts[editorID].text = $0 }),focused:$writing,identity:editorID,
+                ChatDraftField(readText:{ drafts[editorID].text },writeText:{ if dictationOwner != nil { endDictation() }; drafts[editorID].text = $0 },focused:$writing,identity:editorID,
                                prompt:composerPrompt,input:composerFocus,canSend:canSend,maximumHeight:heightClass == .compact ? 96 : typeSize.isAccessibilitySize ? 160 : 192,receive:{ add($0, to: editorID) }, complete: acceptSuggestion, selectionChanged:{ if completion.caret != $0 { completion.caret = $0 } }, submit:{ sendDraft() })
                     .padding(.horizontal,compact ? 0 : composerInset).padding(.top,compact ? 0 : PocketSpacing.tight)
                 if compact {
@@ -1786,18 +1847,24 @@ private extension View {
             safeAreaInset(edge:.bottom,spacing:0) { bar().background { ComposerFade() } }
         }
     }
-    @ViewBuilder func chatScroll(followsTail:Binding<Bool>,distant:Binding<Bool>) -> some View {
+    @ViewBuilder func chatScroll(followsTail:Binding<Bool>,distant:Binding<Bool>,active:Bool,remember:@escaping () -> Void) -> some View {
         if #available(iOS 18.0, *) {
             defaultScrollAnchor(.bottom,for:.initialOffset)
                 .defaultScrollAnchor(.top,for:.alignment)
                 .defaultScrollAnchor(followsTail.wrappedValue ? .bottom : nil,for:.sizeChanges)
                 .onScrollGeometryChange(for:Bool.self) { geometry in
-                    geometry.contentSize.height - geometry.visibleRect.maxY > 80
+                    geometry.contentSize.height + geometry.contentInsets.bottom - geometry.contentOffset.y - geometry.containerSize.height > 80
                 } action: { _,far in distant.wrappedValue = far }
                 .onScrollPhaseChange { old,new,context in
+                    guard active else { return }
                     if new == .interacting { followsTail.wrappedValue = false }
-                    if new == .idle {
-                        followsTail.wrappedValue = context.geometry.contentSize.height - context.geometry.visibleRect.maxY < 72
+                    if new == .idle && (old == .decelerating || old == .interacting) {
+                        // visibleRect includes content behind the composer. Use
+                        // the scroll limit, including its actual bottom inset.
+                        let g = context.geometry
+                        let remaining = g.contentSize.height + g.contentInsets.bottom - g.contentOffset.y - g.containerSize.height
+                        followsTail.wrappedValue = remaining < 28
+                        if !followsTail.wrappedValue { remember() }
                     }
                 }
         }

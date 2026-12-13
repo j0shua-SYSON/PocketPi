@@ -77,12 +77,36 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     // which pan began with address editing until the *next* pan starts.
     private var dismissingAddress = false
     private var keyboardDropLine:CGFloat?
+    private var pageKeyboardVisible = false
+    private var restoreRefresh:Task<Void,Never>?
+
+    func keyboardChanged(visible:Bool) {
+        pageKeyboardVisible = visible
+        restoreRefresh?.cancel()
+        restoreRefresh = nil
+        guard let view = storedWeb else { return }
+        if visible {
+            // Disabling an attached UIRefreshControl does not cancel an
+            // already tracked pull. Keep it out of this gesture entirely.
+            syncRefreshControl(view)
+        } else {
+            restoreRefresh = Task { @MainActor [weak self, weak view] in
+                guard let view else { return }
+                repeat {
+                    do { try await Task.sleep(for:.milliseconds(150)) } catch { return }
+                } while view.scrollView.isTracking || view.scrollView.isDragging || view.scrollView.isDecelerating
+                guard let self, self.storedWeb === view else { return }
+                self.restoreRefresh = nil
+                self.syncRefreshControl(view)
+            }
+        }
+    }
     @objc private func pagePan(_ gesture:UIPanGestureRecognizer) {
         guard let scroll = gesture.view as? UIScrollView, let window = scroll.window else { return }
         if gesture.state == .began {
             let top = window.keyboardLayoutGuide.layoutFrame.minY
             let docked = top > 0 && top < window.bounds.maxY - 80
-            dismissingAddress = editingLocation != nil || scroll.keyboardDismissMode == .interactive || docked
+            dismissingAddress = pageKeyboardVisible || editingLocation != nil || scroll.keyboardDismissMode == .interactive || docked
             // Keep the initial threshold while the keyboard tracks the finger.
             // On iPad the toolbar and page can be in separate responder chains.
             keyboardDropLine = dismissingAddress ? (docked ? top : scroll.convert(scroll.bounds,to:window).maxY) + 80 : nil
@@ -90,7 +114,9 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
             keyboardDropLine = nil
             let travel = gesture.translation(in:window)
             if travel.y > max(100,abs(travel.x)), gesture.location(in:window).y > line {
-                window.endEditing(false)
+                // Finish after WebKit releases the touch. A toolbar field
+                // can otherwise reclaim focus at the end of the same event.
+                DispatchQueue.main.async { [weak window] in window?.endEditing(true) }
             }
         }
     }
@@ -379,7 +405,7 @@ final class PocketBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKU
     }
     /// Pull to refresh only exists once there is a page; on a blank view it would spin forever.
     private func syncRefreshControl(_ view:WKWebView) {
-        if view.url == nil {
+        if view.url == nil || pageKeyboardVisible || restoreRefresh != nil {
             view.scrollView.refreshControl?.endRefreshing()
             view.scrollView.refreshControl = nil
         } else if view.scrollView.refreshControl == nil {
@@ -716,7 +742,7 @@ struct BrowserView: View {
     private var title:String { browser.title.isEmpty ? profile.title : browser.title }
     var body:some View {
         ZStack {
-            WebPage(web:browser.web,editingAddress:editing,scrolling:{ down in
+            WebPage(web:browser.web,editingAddress:editing || keyboardVisible,scrolling:{ down in
                 if !regular && !editing && !keyboardVisible && collapsed != down { collapsed = down }
             }).id(browser.webGeneration)
             if browser.location.isEmpty && !browser.loading {
@@ -793,11 +819,25 @@ struct BrowserView: View {
         }
         .safeAreaInset(edge:.bottom,spacing:0) { bottomBar }
         .onChange(of:editing) { browser.setAddressEditing(editing); if editing { collapsed = false } }
-        .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
-        .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
+        .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardWillShowNotification)) { _ in
+            guard browser.visible else { return }
+            keyboardVisible = true
+            browser.keyboardChanged(visible:true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for:UIResponder.keyboardDidHideNotification)) { _ in
+            keyboardVisible = false
+            browser.keyboardChanged(visible:false)
+        }
         .onChange(of:scene) { if scene != .active { browser.saveInteraction() } }
         .onAppear { browser.visible = true; browser.web.allowsBackForwardNavigationGestures = !regular }
-        .onDisappear { browser.hide(); editing = false; browser.setAddressEditing(false); browser.saveInteraction() }
+        .onDisappear {
+            browser.hide()
+            editing = false
+            keyboardVisible = false
+            browser.keyboardChanged(visible:false)
+            browser.setAddressEditing(false)
+            browser.saveInteraction()
+        }
     }
     @ViewBuilder private var bottomBar:some View {
         let showsAddress = !regular && (!keyboardVisible || editing)

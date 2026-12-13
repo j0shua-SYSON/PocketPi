@@ -10,6 +10,13 @@ extension XCTestCase {
         element.tap()
     }
 
+    func expectText(_ expected:String,in field:XCUIElement,file:StaticString = #filePath,line:UInt = #line) {
+        let visible = XCTNSPredicateExpectation(predicate:NSPredicate(format:"value == %@",expected),object:field)
+        if XCTWaiter.wait(for:[visible],timeout:6) != .completed {
+            XCTAssertEqual(field.value as? String,expected,file:file,line:line)
+        }
+    }
+
     func revealSidebar(_ app:XCUIApplication) {
         let show = app.buttons["Show Sidebar"].firstMatch
         if show.waitForExistence(timeout:2), show.isHittable { show.tap() }
@@ -700,7 +707,7 @@ final class PocketPiTests: XCTestCase {
             if !caption.isEmpty {
                 let composer = app.descendants(matching:.any)["composer"].firstMatch
                 focusComposer(app); app.textViews["composer"].firstMatch.typeText(caption)
-                XCTAssertEqual(composer.value as? String,caption)
+                expectText(caption,in:composer)
                 XCTAssertTrue(app.buttons["remove-photo"].exists)
                 let changeModel = app.buttons["photo-needs-model"].firstMatch
                 XCTAssertTrue(changeModel.waitForExistence(timeout:15),app.debugDescription)
@@ -795,10 +802,10 @@ final class PocketPiTests: XCTestCase {
         focusComposer(app)
         let short = "One\nTwo\nThree\nFour\nFive\nSix"
         app.textViews["composer"].firstMatch.typeText(short)
-        XCTAssertEqual(inline.value as? String,short)
+        expectText(short,in:inline)
         app.textViews["composer"].firstMatch.typeText("\nSeven")
         let expected = short + "\nSeven"
-        XCTAssertEqual(inline.value as? String,expected)
+        expectText(expected,in:inline)
         XCTAssertFalse(app.textViews["full-message-editor"].exists)
         app.buttons["Add to Message"].firstMatch.tap()
         app.buttons["Search the Web"].firstMatch.tap()

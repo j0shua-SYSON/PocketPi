@@ -57,7 +57,10 @@ struct KeyboardDragSurface<Surface:View>: View {
 }
 
 struct ChatDraftField:UIViewRepresentable {
-    @Binding var text:String
+    // Read the current draft directly when UIKit synchronizes. A SwiftUI
+    // Binding can still contain the value captured before the last keystroke.
+    let readText:() -> String
+    let writeText:(String) -> Void
     @Binding var focused:Bool
     /// The draft being edited. One text view serves every draft so switching chats never drops the keyboard.
     var identity:UUID? = nil
@@ -183,7 +186,7 @@ struct ChatDraftField:UIViewRepresentable {
         func textViewDidChange(_ view:UITextView) {
             (view as? TextView)?.invalidateFit()
             (view as? TextView)?.placeholder.isHidden = !view.text.isEmpty
-            editor.text = view.text
+            editor.writeText(view.text)
         }
         func textViewDidChangeSelection(_ view:UITextView) {
             let range = view.selectedRange
@@ -224,7 +227,7 @@ struct ChatDraftField:UIViewRepresentable {
         view.placeholder.textColor = .label
         view.placeholder.textAlignment = .natural
         view.addSubview(view.placeholder)
-        view.text = text
+        view.text = readText()
         input.view = view
         let coordinator = context.coordinator
         view.sendFromKeyboard = { [weak coordinator] in
@@ -256,6 +259,7 @@ struct ChatDraftField:UIViewRepresentable {
         if receive != nil, view.pasteConfiguration == nil {
             view.pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.text.identifier, UTType.image.identifier, UTType.fileURL.identifier])
         }
+        let text = readText()
         if context.coordinator.identity != identity {
             // Another chat's draft: replace the text without tearing down the view or the keyboard.
             context.coordinator.identity = identity

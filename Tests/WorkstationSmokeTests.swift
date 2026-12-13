@@ -34,7 +34,7 @@ final class WorkstationSmokeTests:XCTestCase {
         XCTAssertTrue(response.waitForExistence(timeout:120),app.debugDescription)
         focusComposer(app)
         editor.typeText("Draft for A")
-        XCTAssertEqual(editor.value as? String,"Draft for A")
+        expectText("Draft for A",in:editor)
         waitForTap(newChat,timeout:30)
         XCTAssertTrue(app.staticTexts["What would you like to build?"].firstMatch.waitForExistence(timeout:45))
         focusComposer(app)
@@ -60,6 +60,6 @@ final class WorkstationSmokeTests:XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for:[ready],timeout:60),.completed,app.debugDescription)
         openSection("Chat",in:app)
         XCTAssertTrue(editor.waitForExistence(timeout:10),app.debugDescription)
-        XCTAssertEqual(editor.value as? String,"Draft for A")
+        expectText("Draft for A",in:editor)
     }
 }
