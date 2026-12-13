@@ -14,9 +14,39 @@ final class ShareController:UIViewController {
         done.setTitle("Cancel",for:.normal); done.addAction(UIAction { [weak self] _ in
             self?.task?.cancel(); self?.extensionContext?.completeRequest(returningItems:nil)
         },for:.touchUpInside)
-        let stack = UIStackView(arrangedSubviews:[spinner,status,done]); stack.axis = .vertical; stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(stack)
-        NSLayoutConstraint.activate([stack.centerYAnchor.constraint(equalTo:view.centerYAnchor),stack.leadingAnchor.constraint(equalTo:view.layoutMarginsGuide.leadingAnchor),stack.trailingAnchor.constraint(equalTo:view.layoutMarginsGuide.trailingAnchor)])
+        done.titleLabel?.font = .preferredFont(forTextStyle:.headline)
+        done.titleLabel?.adjustsFontForContentSizeCategory = true
+        let scroll = UIScrollView()
+        let stack = UIStackView(arrangedSubviews:[spinner,status])
+        stack.axis = .vertical
+        stack.spacing = 12
+        for item in [scroll,done] as [UIView] {
+            item.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(item)
+        }
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        let margins = view.layoutMarginsGuide
+        let content = scroll.contentLayoutGuide
+        let frame = scroll.frameLayoutGuide
+        let fit = content.heightAnchor.constraint(equalTo:frame.heightAnchor)
+        fit.priority = .defaultLow
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo:margins.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo:margins.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo:margins.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo:done.topAnchor,constant:-8),
+            done.leadingAnchor.constraint(equalTo:margins.leadingAnchor),
+            done.trailingAnchor.constraint(equalTo:margins.trailingAnchor),
+            done.bottomAnchor.constraint(equalTo:margins.bottomAnchor),
+            done.heightAnchor.constraint(greaterThanOrEqualToConstant:44),
+            content.widthAnchor.constraint(equalTo:frame.widthAnchor),
+            content.heightAnchor.constraint(greaterThanOrEqualTo:frame.heightAnchor),fit,
+            stack.leadingAnchor.constraint(equalTo:content.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo:content.trailingAnchor),
+            stack.centerYAnchor.constraint(equalTo:content.centerYAnchor),
+            stack.topAnchor.constraint(greaterThanOrEqualTo:content.topAnchor,constant:12)
+        ])
         spinner.startAnimating()
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
         task = Task {
@@ -26,6 +56,7 @@ final class ShareController:UIViewController {
             } catch {
                 if Task.isCancelled { return }
                 spinner.stopAnimating(); status.text = error.localizedDescription; done.setTitle("Done",for:.normal)
+                UIAccessibility.post(notification:.layoutChanged,argument:status)
             }
         }
     }

@@ -49,7 +49,7 @@ struct PermissionSettings: View {
                 policy("Shell Commands",symbol:"terminal",key:\.commands)
                 policy("File Changes",symbol:"doc.badge.gearshape",key:\.fileChanges)
                 policy("Browser Clicks and Form Input",symbol:"cursorarrow.click",key:\.browserChanges)
-                policy("iPhone Data and Shortcuts",symbol:"iphone",key:\.phone)
+                policy("Device Data and Shortcuts",symbol:"ipad.and.iphone",key:\.phone)
             } header: { Text("Each Kind of Action") } footer: {
                 Text("Ask First shows each action for your approval before Pi runs it. Never Allow blocks it and tells Pi why. Reading and searching files is always allowed. Changes apply to the next action, without restarting Pi.")
             }
@@ -69,7 +69,7 @@ struct PermissionSettings: View {
             Section {
                 NavigationLink { DeviceBridgeSettings() } label: { Label("Device Files",systemImage:"folder.badge.gearshape") }
             } footer: {
-                Text("Device Files sets what Pi’s iOS device tool can do with text files in PocketPi and your connected folders: read them, or also save them. Saving also follows File Changes. Photos are under iPhone Data and Shortcuts. Sites can have their own browser setting in the browser’s page menu on Pi’s Page, unless Browser Clicks and Form Input is set to Never Allow.")
+                Text("Device Files sets what Pi’s iOS device tool can do with text files in PocketPi and your connected folders: read them, or also save them. Saving also follows File Changes. Photos are under Device Data and Shortcuts. Sites can have their own browser setting in the browser’s page menu on Pi’s Page, unless Browser Clicks and Form Input is set to Never Allow.")
             }
         }
         .navigationTitle("Permissions").navigationBarTitleDisplayMode(.inline)

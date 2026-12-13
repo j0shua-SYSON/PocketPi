@@ -25,10 +25,10 @@ Your files, chats and workstation stay on your device. Pi sends prompts, attachm
 - Rewind a conversation to an earlier message and take it in a new direction.
 
 **Beyond the chat**
-- **Night Shift** works through a queue of tasks overnight while your phone charges and PocketPi stays open, each on its own Git branch in a Git project, ready to review in the morning.
+- **Night Shift** works through a queue of tasks overnight while your device charges and PocketPi stays open, each on its own Git branch in a Git project, ready to review in the morning.
 - **Parallel Pi** gives the same task to two or three models at once, each on its own copy of a Git project, so you can keep the best result.
 - **Pocket Server** lets a laptop or tablet on your Wi-Fi chat with Pi in a browser or connect over SSH.
-- **MCP server** lets AI tools on your computer, such as Claude Code and Cursor, use your phone's calendar, reminders, contacts, photos, location, notifications and files, and hand tasks to Pi.
+- **MCP server** lets AI tools on your computer, such as Claude Code and Cursor, use your device’s calendar, reminders, contacts, photos, location, notifications and files, and hand tasks to Pi.
 - Pi can use your calendar, reminders, contacts, photos, location, notifications and Shortcuts when you ask it to.
 
 **You stay in control**
@@ -38,7 +38,7 @@ Your files, chats and workstation stay on your device. Pi sends prompts, attachm
 
 ## Requirements
 
-iPhone or iPad with iOS or iPadOS 17 or later, and an account with a model provider or a model server of your own.
+An iPhone or iPad running iOS or iPadOS 17 or later. For chat, connect a provider or your own model server, or download a model on a supported device.
 
 ## Installation
 
@@ -49,14 +49,14 @@ PocketPi is distributed as an app package for direct installation.
 
 ## Getting started
 
-1. Open PocketPi and tap **Connect a Provider**. Sign in to a provider, enter an API key, or add your own model server.
-2. Choose a model.
+1. Tap **Get Started** and choose **Connect a Provider** or **On-Device Models**. You can also restore a backup or explore the workspace first.
+2. Review **Permissions**, then open PocketPi and choose a model. You can return to the guide in **Settings → Setup Guide**.
 3. Ask Pi for something, such as "Create a small web page that shows today's weather," and follow along as it works. Results are saved in **Files → On My iPhone (or iPad) → PocketPi**.
 
 ## Guide
 
 ### Chats
-Swipe from the left edge on iPhone, or use the sidebar on iPad, to see your chats; pin the ones you use most. Search finds words inside chats as well as titles. Press **⌘K** on a keyboard (or choose **Go To…**) to jump to any chat, folder, model, snippet or action.
+Swipe from the left edge on iPhone or open the sidebar on iPad. Pin the chats you use most. Search finds words inside chats as well as titles. Press **⌘K** on a keyboard (or choose **Go To…**) to jump to any chat, folder, model, snippet or action.
 
 Tap **+** beside the message field to attach a photo, file, scanned document or sketch, to search the web (once a search service is set up), or to insert a saved **Snippet**. Tap the microphone in an empty message field to dictate, and the speaker under a reply to hear it read aloud. Touch and hold one of your messages and choose **Rewind to Here…** to undo Pi's file changes since then and continue from that point.
 

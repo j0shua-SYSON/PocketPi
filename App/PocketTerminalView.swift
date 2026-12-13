@@ -17,7 +17,6 @@ struct TerminalScreen: View {
     @State private var query = ""
     @State private var searching = false
     @State private var matchFound = true
-    @FocusState private var findFocused:Bool
     @State private var confirmEnd = false
     @State private var externalLink:URL?
     @AppStorage("terminalFontSize") private var fontSize = 14.0
@@ -36,23 +35,12 @@ struct TerminalScreen: View {
         .overlay(alignment:.top) {
             VStack(spacing:0) {
                 if searching {
-                    // Same find bar as Chat: a focused field, inline result, and full-size targets.
-                    HStack(spacing:PocketSpacing.tight) {
-                        HStack(spacing:6) {
-                            Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                            TextField("Find in Terminal",text:$query).focused($findFocused).submitLabel(.search)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                                .onSubmit { matchFound = session.display.findNext(query); findFocused = true }
-                            if !matchFound && !query.isEmpty { Text("No matches").font(.footnote).foregroundStyle(.secondary).fixedSize() }
-                        }.padding(.horizontal,10).frame(minHeight:36).background(PocketFill.inset,in:Capsule())
-                        Button("Previous Match",systemImage:"chevron.up") { matchFound = session.display.findPrevious(query) }
-                            .labelStyle(.iconOnly).frame(width:40,height:44).disabled(query.isEmpty)
-                        Button("Next Match",systemImage:"chevron.down") { matchFound = session.display.findNext(query) }
-                            .labelStyle(.iconOnly).frame(width:40,height:44).disabled(query.isEmpty)
-                        Button("Done") { searching = false; query = ""; matchFound = true }.fontWeight(.semibold).frame(minHeight:44)
-                    }.padding(.horizontal,12).padding(.vertical,2).background(.bar)
-                     .onAppear { findFocused = true }
-                     .onChange(of:query) { matchFound = true }
+                    WorkspaceFindBar(query:$query,prompt:"Find in Terminal",
+                                     status:!matchFound && !query.isEmpty ? String(localized:"No matches") : nil,
+                                     canStep:!query.isEmpty,step:{ direction in
+                        matchFound = direction > 0 ? session.display.findNext(query) : session.display.findPrevious(query)
+                    }) { searching = false; query = ""; matchFound = true }
+                    .onChange(of:query) { matchFound = true }
                      .transition(reduceMotion ? .opacity : .move(edge:.top).combined(with:.opacity))
                 }
                 if case .stopped(let message) = session.phase {
@@ -105,7 +93,7 @@ struct TerminalScreen: View {
                                 // terminal under a running program. A full-screen program keeps its screen.
                                 session.display.clearScrollback()
                                 if !session.programRunning { session.send([0x0c][...]) }
-                            }.keyboardShortcut("k")
+                            }.keyboardShortcut("k",modifiers:[.command,.shift])
                         }
                         Section {
                             Button("Larger Text",systemImage:"textformat.size.larger") { fontSize = min(26,fontSize+1) }.keyboardShortcut("+").disabled(fontSize >= 26)

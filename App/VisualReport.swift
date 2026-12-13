@@ -119,7 +119,7 @@ struct ReportPicker:View {
         }
         .frame(maxWidth:.infinity,maxHeight:.infinity)
         .allowsHitTesting(selecting || report != nil)
-        .sheet(item:$report,onDismiss:deliver) { item in
+        .workspaceSheet(item:$report,onDismiss:deliver) { item in
             ReportEditor(report:item) { message,image in
                 pending = Delivery(destination:item.destination,message:message,image:image)
                 report = nil
@@ -183,33 +183,55 @@ private struct ReportEditor:View {
     @State private var marked = false
     @State private var confirmDiscard = false
     @State private var ink = ReportInk()
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var details = false
+
+    private var preview:some View {
+        ReportPreview(report:report,ink:ink,marked:$marked)
+            .aspectRatio(report.image.size,contentMode:.fit)
+            .opacity(include ? 1 : 0.4).allowsHitTesting(include)
+            .clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))
+            .overlay { RoundedRectangle(cornerRadius:12).stroke(.secondary.opacity(0.35)) }
+            .accessibilityLabel("Mark the screenshot with a finger or Apple Pencil")
+            .accessibilityIdentifier("report-preview")
+            .frame(maxWidth:.infinity,maxHeight:.infinity)
+    }
+
+    private var inspector:some View {
+        VStack(spacing:14) {
+            HStack {
+                Toggle("Include screenshot",isOn:$include).toggleStyle(.switch).fixedSize(horizontal:false,vertical:true)
+                Spacer(minLength:8)
+                Button("Undo",systemImage:"arrow.uturn.backward") { ink.canvas?.undoManager?.undo() }
+                    .labelStyle(.iconOnly).frame(width:44,height:44).disabled(!include || !marked)
+            }
+            DisclosureGroup("Element details",isExpanded:$details) {
+                ScrollView { Text(verbatim:report.details).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }
+                    .frame(maxHeight:105)
+            }.font(.subheadline)
+            TextField("What went wrong?",text:$note,axis:.vertical)
+                .lineLimit(1...4).focused($typing).accessibilityIdentifier("report-note")
+                .padding(12).background(.quaternary,in:RoundedRectangle(cornerRadius:16))
+            if !typing {
+                Text(include ? "Draw on the image. Check for private information before you send the draft." : "Only the note and element details will be added to the draft.")
+                    .font(.footnote).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }
+    }
+
     var body:some View {
         NavigationStack {
-            VStack(spacing:12) {
-                ReportPreview(report:report,ink:ink,marked:$marked)
-                    .aspectRatio(report.image.size,contentMode:.fit)
-                    .opacity(include ? 1 : 0.4).allowsHitTesting(include)
-                    .clipShape(RoundedRectangle(cornerRadius:12,style:.continuous))
-                    .overlay { RoundedRectangle(cornerRadius:12).stroke(.secondary.opacity(0.35)) }
-                    .accessibilityLabel("Mark the screenshot with a finger or Apple Pencil")
-                    .accessibilityIdentifier("report-preview")
-                    .frame(maxWidth:.infinity,maxHeight:.infinity)
-                HStack {
-                    Toggle("Include screenshot",isOn:$include).toggleStyle(.switch).fixedSize(horizontal:false,vertical:true)
-                    Spacer(minLength:8)
-                    Button("Undo",systemImage:"arrow.uturn.backward") { ink.canvas?.undoManager?.undo() }
-                        .labelStyle(.iconOnly).frame(width:44,height:44).disabled(!include || !marked)
-                }
-                DisclosureGroup("Element details") {
-                    ScrollView { Text(verbatim:report.details).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }
-                        .frame(maxHeight:105)
-                }.font(.subheadline)
-                TextField("What went wrong?",text:$note,axis:.vertical)
-                    .lineLimit(1...4).focused($typing).accessibilityIdentifier("report-note")
-                    .padding(12).background(.quaternary,in:RoundedRectangle(cornerRadius:16))
-                if !typing {
-                    Text(include ? "Draw on the image. Check for private information before you send the draft." : "Only the note and element details will be added to the draft.")
-                        .font(.footnote).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
+            GeometryReader { geometry in
+                let wide = WorkspaceLayout.columns(width:geometry.size.width,height:geometry.size.height,
+                                                    minimum:740,largeText:typeSize.isAccessibilitySize)
+                let layout = wide ? AnyLayout(HStackLayout(alignment:.top,spacing:24)) : AnyLayout(VStackLayout(spacing:12))
+                layout {
+                    preview
+                    ScrollView { inspector }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .scrollDismissesKeyboard(.interactively)
+                        .frame(maxWidth:wide ? 320 : .infinity,
+                               maxHeight:wide ? .infinity : min(geometry.size.height * 0.56,details || typeSize.isAccessibilitySize ? 360 : 238))
                 }
             }
             .padding(.horizontal).padding(.bottom,12)

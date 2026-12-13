@@ -112,9 +112,9 @@ struct AgentControls:Codable,Equatable {
         }
         var detail:String {
             switch self {
-            case .full: String(localized:"Pi runs commands, changes files, uses its browser page and your iPhone’s data and Shortcuts without asking.")
-            case .ask: String(localized:"Pi asks before it runs a command, changes a file, clicks or types in its browser page, or uses your iPhone’s data.")
-            case .readOnly: String(localized:"Pi can read and search files, but can’t run commands, change files, click or type in its browser page, or use your iPhone’s data.")
+            case .full: String(localized:"Pi runs commands, changes files, uses its browser page and your device’s data and Shortcuts without asking.")
+            case .ask: String(localized:"Pi asks before it runs a command, changes a file, clicks or types in its browser page, or uses your device’s data.")
+            case .readOnly: String(localized:"Pi can read and search files, but can’t run commands, change files, click or type in its browser page, or use your device’s data.")
             case .custom: String(localized:"Set each kind of action below.")
             }
         }

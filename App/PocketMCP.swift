@@ -2,7 +2,7 @@ import SwiftUI
 import Security
 
 /// Pocket Server's MCP endpoint (http://<iPhone>:8765/mcp): AI tools on a computer on the same Wi-Fi, such as
-/// Claude Code or Cursor, can use this iPhone's calendar, reminders, contacts, photos, location and
+/// Claude Code or Cursor, can use this device's calendar, reminders, contacts, photos, location and
 /// notifications, files in PocketPi Files, and Pi itself. Streamable HTTP with JSON responses; every request
 /// needs the bearer token shown in Pocket Server.
 @MainActor @Observable final class PocketMCP {
@@ -49,8 +49,8 @@ import Security
             let result:[String:Any] = [
                 "protocolVersion":version,
                 "capabilities":["tools":["listChanged":false]],
-                "serverInfo":["name":"pocketpi","title":"PocketPi on iPhone","version":release],
-                "instructions":"Tools on the user's iPhone, through the PocketPi app: calendar, reminders, contacts, recent photos, location and notifications; files in PocketPi Files; and Pi, the coding agent on the phone, when allowed. Dates are ISO 8601; a time without a zone is the phone's local time. Ask before adding events or reminders the user didn't request.",
+                "serverInfo":["name":"pocketpi","title":"PocketPi","version":release],
+                "instructions":"Tools on the user's device, through the PocketPi app: calendar, reminders, contacts, recent photos, location and notifications; files in PocketPi Files; and Pi, the coding agent on the device, when allowed. Dates are ISO 8601; a time without a zone is the device's local time. Ask before adding events or reminders the user didn't request.",
             ]
             return Self.success(id,result)
         case "ping":
@@ -95,16 +95,16 @@ import Security
         ["name":name,"title":title,"description":description,"inputSchema":input,
          "annotations":["readOnlyHint":readOnly,"openWorldHint":false]]
     }
-    private static let iso:[String:Any] = ["type":"string","description":"ISO 8601 date or time; without a zone it's the phone's local time"]
+    private static let iso:[String:Any] = ["type":"string","description":"ISO 8601 date or time; without a zone it's the device's local time"]
     private static let string:[String:Any] = ["type":"string"]
     private static let flag:[String:Any] = ["type":"boolean"]
 
     func tools() -> [[String:Any]] {
         var list:[[String:Any]] = []
         if phone {
-            list.append(Self.tool("calendar_events","Calendar Events","Events on the iPhone's calendars from a start date.",
+            list.append(Self.tool("calendar_events","Calendar Events","Events on the device's calendars from a start date.",
                                   Self.schema(["from":Self.iso,"days":["type":"integer","minimum":1,"maximum":62,"description":"How many days to list (default 7)"]]),readOnly:true))
-            list.append(Self.tool("calendar_create","Add Calendar Event","Adds an event to the iPhone's default calendar.",
+            list.append(Self.tool("calendar_create","Add Calendar Event","Adds an event to the device's default calendar.",
                                   Self.schema(["title":Self.string,"start":Self.iso,"end":Self.iso,"allDay":Self.flag,
                                                "notes":Self.string,"location":Self.string],required:["title","start"]),readOnly:false))
             list.append(Self.tool("reminders","Reminders","Incomplete reminders, optionally from one list.",
@@ -115,15 +115,15 @@ import Security
                                   Self.schema(["id":Self.string],required:["id"]),readOnly:false))
             list.append(Self.tool("contacts_search","Search Contacts","Finds contacts by name, with their phone numbers and email addresses.",
                                   Self.schema(["query":Self.string],required:["query"]),readOnly:true))
-            list.append(Self.tool("recent_photos","Recent Photos","The most recent photos from the iPhone's library, as small images.",
+            list.append(Self.tool("recent_photos","Recent Photos","The most recent photos from the device's library, as small images.",
                                   Self.schema(["count":["type":"integer","minimum":1,"maximum":6],"from":Self.iso]),readOnly:true))
-            list.append(Self.tool("location","Current Location","The iPhone's current approximate location and place name.",Self.schema([:]),readOnly:true))
-            list.append(Self.tool("notify","Notify the iPhone","Shows a notification on the iPhone now, at a time, or after some seconds.",
+            list.append(Self.tool("location","Current Location","The device's current approximate location and place name.",Self.schema([:]),readOnly:true))
+            list.append(Self.tool("notify","Notify the device","Shows a notification on the device now, at a time, or after some seconds.",
                                   Self.schema(["title":Self.string,"body":Self.string,"at":Self.iso,
                                                "seconds":["type":"integer","minimum":1,"maximum":2592000]],required:["body"]),readOnly:false))
         }
         if readFiles {
-            list.append(Self.tool("list_files","List PocketPi Files","Lists a folder in PocketPi Files on the iPhone. Paths are relative to PocketPi Files.",
+            list.append(Self.tool("list_files","List PocketPi Files","Lists a folder in PocketPi Files on the device. Paths are relative to PocketPi Files.",
                                   Self.schema(["path":["type":"string","description":"Folder path; empty for the top level"]]),readOnly:true))
             list.append(Self.tool("read_file","Read a File","Reads a UTF-8 text file from PocketPi Files (up to 1 MB).",
                                   Self.schema(["path":Self.string],required:["path"]),readOnly:true))
@@ -133,7 +133,7 @@ import Security
                                   Self.schema(["path":Self.string,"content":Self.string],required:["path","content"]),readOnly:false))
         }
         if tasks {
-            list.append(Self.tool("ask_pi","Ask Pi on the iPhone","Sends a message to Pi, the coding agent in PocketPi, in its current chat and working folder, and waits up to 50 seconds for the reply. If Pi is still working, call pi_status later.",
+            list.append(Self.tool("ask_pi","Ask Pi on the device","Sends a message to Pi, the coding agent in PocketPi, in its current chat and working folder, and waits up to 50 seconds for the reply. If Pi is still working, call pi_status later.",
                                   Self.schema(["prompt":Self.string],required:["prompt"]),readOnly:false))
             list.append(Self.tool("pi_status","Pi's Status","Whether Pi is working, its current chat and folder, and its latest reply.",Self.schema([:]),readOnly:true))
         }
@@ -146,7 +146,7 @@ import Security
 
     private func call(_ name:String,_ args:[String:Any],book:Notebook?) async throws -> [[String:Any]] {
         if let action = Self.phoneActions[name] {
-            guard phone else { throw PocketError(String(localized:"iPhone data is turned off for MCP in PocketPi.")) }
+            guard phone else { throw PocketError(String(localized:"Device data is turned off for MCP in PocketPi.")) }
             var input = args
             input["action"] = action
             if action == "notify" && input["at"] == nil && input["seconds"] == nil { input["seconds"] = 1 }
@@ -276,7 +276,7 @@ struct PocketMCPSection: View {
                     Button("Token Only") { copy(token) }
                 }
                 Button("New Token",systemImage:"arrow.clockwise") { token = mcp.newToken(); reveal = false }
-                Toggle("iPhone Data",isOn:$mcp.phone)
+                Toggle("Device Data",isOn:$mcp.phone)
                 Toggle("Read PocketPi Files",isOn:$mcp.readFiles)
                 Toggle("Change PocketPi Files",isOn:$mcp.writeFiles)
                 Toggle("Send Tasks to Pi",isOn:$mcp.tasks)
@@ -289,7 +289,7 @@ struct PocketMCPSection: View {
                 }
             }
         } header: { Text("MCP for Desktop Agents") } footer: {
-            Text("Lets AI tools on your computer, such as Claude Code or Cursor, use this iPhone’s calendar, reminders, contacts, photos, location and notifications, PocketPi Files, and Pi. They need the token; a new token disconnects them. iPhone Data uses the same iOS permissions as Pi.")
+            Text("Lets AI tools on your computer, such as Claude Code or Cursor, use this device’s calendar, reminders, contacts, photos, location and notifications, PocketPi Files, and Pi. They need the token; a new token disconnects them. Device Data uses the same iOS permissions as Pi.")
         }
         .task(id:mcp.enabled) { if mcp.enabled { token = mcp.token } }
         .haptic(.success,trigger:copied)

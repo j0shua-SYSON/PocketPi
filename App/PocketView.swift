@@ -39,30 +39,48 @@ private struct PiMark: View {
     }
 }
 
-/// Find in Chat. It owns its focus: on iPhone the chat is hosted apart from the screen's state, and focus state
-/// only reaches fields in the same hosting controller.
-private struct FindInChatBar: View {
+/// Keep focus in the hosting controller that owns the field, including the compact drawer.
+struct WorkspaceFindBar: View {
     @Binding var query:String
+    var prompt:LocalizedStringKey = "Find in Chat"
     let status:String?
     let canStep:Bool
     let step:(Int) -> Void
     let done:() -> Void
     @FocusState private var focused:Bool
-    var body: some View {
-        HStack(spacing:PocketSpacing.tight) {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var available:CGFloat = 0
+
+    var body:some View {
+        let compact = typeSize.isAccessibilitySize || (available > 0 && available < 430)
+        let layout = compact ? AnyLayout(VStackLayout(spacing:0)) : AnyLayout(HStackLayout(spacing:PocketSpacing.tight))
+        layout {
             HStack(spacing:6) {
                 Image(systemName:"magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                TextField("Find in Chat",text:$query).focused($focused).submitLabel(.search).onSubmit { step(1) }
+                TextField(prompt,text:$query).focused($focused).submitLabel(.search)
+                    .onSubmit { step(1); focused = true }
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
-                if let status {
-                    Text(verbatim:status).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                if !compact,let status { count(status) }
+            }.padding(.horizontal,12).frame(minHeight:44).background(PocketFill.inset,in:Capsule())
+            HStack(spacing:4) {
+                if compact {
+                    if let status { count(status) }
+                    Spacer(minLength:0)
                 }
-            }.padding(.horizontal,10).frame(minHeight:36).background(PocketFill.inset,in:Capsule())
-            Button("Previous Match",systemImage:"chevron.up") { step(-1) }.labelStyle(.iconOnly).frame(width:40,height:44).disabled(!canStep)
-            Button("Next Match",systemImage:"chevron.down") { step(1) }.labelStyle(.iconOnly).frame(width:40,height:44).disabled(!canStep)
-            Button("Done",action:done).fontWeight(.semibold).frame(minHeight:44)
-        }.padding(.horizontal,12).padding(.vertical,2).background(.bar)
-         .onAppear { focused = true }
+                Button { step(-1) } label: { Image(systemName:"chevron.up").pocketIconTarget() }
+                    .accessibilityLabel("Previous Match").disabled(!canStep)
+                Button { step(1) } label: { Image(systemName:"chevron.down").pocketIconTarget() }
+                    .accessibilityLabel("Next Match").disabled(!canStep)
+                Button("Done",action:done).fontWeight(.semibold).frame(minHeight:44)
+            }
+        }
+        .padding(.horizontal,12).padding(.vertical,2).background(.bar)
+        .onGeometryChange(for:CGFloat.self) { $0.size.width } action: { available = $0 }
+        .onAppear { focused = true }
+    }
+
+    private func count(_ value:String) -> some View {
+        Text(verbatim:value).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
     }
 }
 
@@ -229,6 +247,8 @@ private struct ConversationView: View {
     @State private var expandedActivities = Set<Int>()
     @AppStorage("duringTurn") private var duringTurn = "steer"
     @State private var column: NavigationSplitViewColumn = .detail
+    @State private var folderPath = NavigationPath()
+    @State private var instructionDrafts = InstructionDrafts()
     /// iPhone: whether the chat is showing rather than the chat list. Launch always starts on the chat.
     @State private var compactChatOpen = true
     @Namespace private var messageRotor
@@ -281,11 +301,15 @@ private struct ConversationView: View {
         guard let path = item.path else { return item.photoURL }
         return WorkspacePath.url(path,folders:book.folders)
     }
-    private var usesSplitNavigation:Bool { UIDevice.current.userInterfaceIdiom == .pad && widthClass == .regular }
+    // Keep one navigation hierarchy for the lifetime of the iPad window. Replacing
+    // it with a TabView at compact widths discarded pushed views and web content.
+    private var usesSplitNavigation:Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var showingCompactSidebar:Bool { usesSplitNavigation && widthClass == .compact && column == .sidebar }
     private var activeFolder: String { book.folders.first(where: { $0.id == book.currentFolder })?.name ?? "PocketPi" }
-    private var usePopover: Bool { usesSplitNavigation && !typeSize.isAccessibilitySize }
+    private var usePopover: Bool { usesSplitNavigation && widthClass == .regular && !typeSize.isAccessibilitySize }
     private var pickerStyle:ComposerPresentation { usePopover ? .popover : .sheet }
-    private var pickerWidth: CGFloat { 392 }
+    @State private var windowWidth:CGFloat = 0
+    private var pickerWidth:CGFloat { WorkspaceLayout.pickerWidth(window:windowWidth > 0 ? windowWidth : 820) }
     private var blockingReason: String? {
         if book.changingSession || book.history.awaitingStartup { return "Opening chat…" }
         if book.history.error != nil { return "Load the chat to send a message" }
@@ -354,7 +378,7 @@ private struct ConversationView: View {
     private var inkAccent:Color { .accentColor }
     var body: some View {
         sheets
-        .background(RuntimePresenter(book:book,dialog:book.dialog,issue:book.currentIssue,chatVisible:destination == .chat && (usesSplitNavigation || compactChatOpen)).frame(width:0,height:0))
+        .background(RuntimePresenter(book:book,dialog:book.dialog,issue:book.currentIssue,chatVisible:destination == .chat && !showingCompactSidebar && (usesSplitNavigation || compactChatOpen)).frame(width:0,height:0))
         .confirmationDialog("Replace your current draft?",isPresented:Binding(get:{retryReplacement != nil},set:{ if !$0 { retryReplacement = nil } }),titleVisibility:.visible,presenting:retryReplacement) { prompt in
             Button("Replace Draft",role:.destructive) { editAgain(prompt) }
             Button("Keep Editing",role:.cancel) {}
@@ -371,7 +395,7 @@ private struct ConversationView: View {
             ProviderManagement(book:book) { _ in showProviders = false }
         }
         .sheet(isPresented:$showSettings) { PiSettingsView(book:book) }
-        .sheet(isPresented:$showParallel,onDismiss:restoreFocus) { ParallelView(book:book,prompt:draft) }
+        .workspaceSheet(isPresented:$showParallel,onDismiss:restoreFocus) { ParallelView(book:book,prompt:draft) }
         .sheet(isPresented:$showSnippets,onDismiss:restoreFocus) { SnippetsView(draft:draft) { insertSnippet($0) } }
         .sheet(item:$toolSheet) { sheet in
             NavigationStack {
@@ -392,7 +416,7 @@ private struct ConversationView: View {
         }
         .sheet(isPresented:$searchSetup) { NavigationStack { SearchSettingsView(hasUnsavedChanges:$searchSettingsDirty).toolbar { if !searchSettingsDirty { ToolbarItem(placement:.topBarTrailing) { SheetClose { searchSetup = false } } } } } }
         .sheet(isPresented:$showPackages) { NavigationStack { PackageGallery(book:book,close:{ showPackages = false }) } }
-        .sheet(item:$photoRequest, onDismiss: restoreFocus) { request in
+        .workspaceSheet(item:$photoRequest, onDismiss: restoreFocus) { request in
             let receive: ([NSItemProvider]) -> Void = { providers in
                 photoRequest = nil
                 add(providers, to: request.id)
@@ -644,7 +668,7 @@ private struct ConversationView: View {
         if let report = book.fileChanges.first, !book.busy {
             items.append(PaletteEntry(id:"review",kind:.action,title:String(localized:"Review Files Changed"),symbol:"doc.badge.clock",keywords:"diff revert undo") { reviewingChanges = report })
         }
-        if usesSplitNavigation {
+        if usesSplitNavigation && canvasPanelFits {
             items.append(PaletteEntry(id:"canvas-panel",kind:.action,title:showsCanvasPanel && destination == .chat ? String(localized:"Hide Canvas Beside Chat") : String(localized:"Show Canvas Beside Chat"),
                                       symbol:"sidebar.right",keywords:"panel split") {
                 let hide = destination == .chat && showsCanvasPanel
@@ -795,7 +819,10 @@ private struct ConversationView: View {
         .onChange(of:destination) {
             if destination != .chat { writing = false; endDictation() } else { unreadReply = false }
             // Leaving Folders without choosing one cancels "return to Chat after changing folder".
-            if destination != .folders { returnAfterFolderChange = false }
+            if destination != .folders {
+                returnAfterFolderChange = false
+                if !folderPath.isEmpty { folderPath = NavigationPath() }
+            }
         }
     }
     private var chatFocusNavigation:some View {
@@ -834,9 +861,12 @@ private struct ConversationView: View {
     private var navigationWithState:some View {
         let folderIDs:[UUID] = book.folders.map(\.id)
         return chatFocusNavigation
+            .onGeometryChange(for:CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
             .onChange(of:book.transcriptIdentity) { finding = false; transcriptQuery = ""; matches = []; matchIndex = 0; expandedActivities.removeAll(); disclosures.reset(); searchDisclosures.reset() }
+            .onChange(of:showingCompactSidebar) { if showingCompactSidebar { writing = false; endDictation() } }
             .onChange(of:folderIDs) { terminals.keepFolders(Set(folderIDs)) }
             .onChange(of:book.currentFolder) {
+                if !folderPath.isEmpty { folderPath = NavigationPath() }
                 if returnAfterFolderChange { returnAfterFolderChange = false; destination = .chat; compactChatOpen = true; column = .detail }
             }
     }
@@ -846,15 +876,19 @@ private struct ConversationView: View {
                 NavigationSplitView(columnVisibility:splitVisibility,preferredCompactColumn:$column) {
                     sidebar.navigationSplitViewColumnWidth(min:238,ideal:typeSize.isAccessibilitySize ? 350 : 292,max:typeSize.isAccessibilitySize ? 440 : 356)
                 } detail: {
-                    ZStack {
-                        // Chat stays mounted so returning to it keeps its scroll position and open disclosures.
-                        chatWithCanvas
-                        if destination == .browser { browserScreen }
-                        if destination == .terminal { terminal }
-                        if destination == .folders { FolderView(book:book,terminals:terminals) }
-                    }.navigationTitle(destination == .chat ? chatTitle : String(localized:destination.title))
-                     .navigationBarTitleDisplayMode(.inline)
-                     .toolbar { if destination == .chat { chatActions } }
+                    // The split view's implicit stack would leave pushed screens in
+                    // front of a newly selected detail. Own the path across all routes.
+                    NavigationStack(path:$folderPath) {
+                        ZStack {
+                            // Chat stays mounted so returning to it keeps its scroll position and open disclosures.
+                            chatWithCanvas
+                            if destination == .browser { browserScreen }
+                            if destination == .terminal { terminal }
+                            if destination == .folders { FolderView(instructionDrafts:instructionDrafts,book:book,terminals:terminals) }
+                        }.navigationTitle(destination == .chat ? chatTitle : String(localized:destination.title))
+                         .navigationBarTitleDisplayMode(.inline)
+                         .toolbar { if destination == .chat { chatActions } }
+                    }
                 }.navigationSplitViewStyle(.balanced)
             } else {
                 // iPhone: the chat is the main screen and the chat list is a drawer under it. Each side is hosted
@@ -888,7 +922,7 @@ private struct ConversationView: View {
                         .tabItem { Label("Browser",systemImage:Destination.browser.symbol) }.tag(Destination.browser)
                     NavigationStack { terminal.navigationTitle("Terminal").navigationBarTitleDisplayMode(.inline) }
                         .tabItem { Label("Terminal",systemImage:Destination.terminal.symbol) }.tag(Destination.terminal)
-                    NavigationStack { FolderView(book:book,terminals:terminals) }
+                    NavigationStack(path:$folderPath) { FolderView(instructionDrafts:instructionDrafts,book:book,terminals:terminals) }
                         .tabItem { Label("Folders",systemImage:Destination.folders.symbol) }.tag(Destination.folders)
                     NavigationStack { canvas.navigationTitle("Canvas").navigationBarTitleDisplayMode(.inline) }
                         .tabItem { Label("Canvas",systemImage:Destination.canvas.symbol) }.tag(Destination.canvas)
@@ -923,7 +957,7 @@ private struct ConversationView: View {
         },ask:askFromCanvas)
     }
     /// The panel needs 320 points and the chat beside it at least 360.
-    private var canvasPanelFits:Bool { chatWidth >= 680 }
+    private var canvasPanelFits:Bool { chatWidth >= 680 && !typeSize.isAccessibilitySize }
     /// Keep the split width while other sections cover the chat.
     private var showsCanvasPanel:Bool { usesSplitNavigation && showCanvasPanel && canvasPanelFits }
     /// On iPad the canvas can sit beside the chat, so the page updates in view while Pi works on it.
@@ -978,8 +1012,12 @@ private struct ConversationView: View {
         .large
     }
     private var sidebar: some View {
-        SessionSidebar(book:book,destination:Binding(get:{ destination },set:{ destination = $0; column = .detail }),open:openChat,newChat:newChat,settings:{ showSettings = true },
-                       showsDestinations:usesSplitNavigation,drawerOpen:!compactChatOpen)
+        SessionSidebar(book:book,destination:Binding(get:{ destination },set:{ target in
+            if !folderPath.isEmpty { folderPath = NavigationPath() }
+            destination = target
+            column = .detail
+        }),open:openChat,newChat:newChat,settings:{ showSettings = true },
+                       showsDestinations:usesSplitNavigation,drawerOpen:!compactChatOpen,collapsed:widthClass == .compact)
     }
     @ViewBuilder private var chatContents:some View {
         // A folder that is only reconnecting at launch keeps the cached chat on screen; only a folder that needs
@@ -1078,7 +1116,7 @@ private struct ConversationView: View {
         .safeAreaInset(edge:.top) {
             if finding {
                 VStack(spacing:0) {
-                    FindInChatBar(query:$transcriptQuery,status:findStatus,canStep:matches.count >= 2,step:moveMatch) {
+                    WorkspaceFindBar(query:$transcriptQuery,status:findStatus,canStep:matches.count >= 2,step:moveMatch) {
                         finding = false; transcriptQuery = ""; matches = []; searchDisclosures.reset()
                     }
                     if matches.indices.contains(matchIndex) {
@@ -1404,7 +1442,7 @@ private struct ConversationView: View {
         })
     }
     @ToolbarContentBuilder private var chatActions:some ToolbarContent {
-        if usesSplitNavigation {
+        if usesSplitNavigation && widthClass != .compact {
             ToolbarItem(placement:.topBarTrailing) {
                 Button(showsCanvasPanel ? "Hide Canvas" : "Show Canvas",systemImage:"sidebar.right") {
                     // Too narrow for a panel (Split View, Slide Over): open the full canvas instead.
@@ -1796,9 +1834,9 @@ private struct ConversationView: View {
                 WebSearchPanel(open:{ link in
                     do { try book.openSource(link); commandPresentation = nil; destination = .browser }
                     catch { book.problem = error.localizedDescription }
-                },insert:{ link in composerFocus.insertLink(link,fallback:draftBinding) },popover:usePopover)
+                },insert:{ link in composerFocus.insertLink(link,fallback:draftBinding) })
             } else {
-                CommandsView(commands:book.commands, loaded:book.commandsLoaded, popover:usePopover) { command in
+                CommandsView(commands:book.commands, loaded:book.commandsLoaded) { command in
                     composerFocus.insert("/" + command.name + " ", fallback: draftBinding, prefix: true); commandPresentation = nil
                 }
             }
@@ -1935,8 +1973,8 @@ private struct ComposerPicker<Panel:View>:ViewModifier {
         case .popover:
             content.popover(isPresented:visible(.popover),attachmentAnchor:.rect(.bounds)) {
                 // Flexible rather than fixed, so the popover can shrink above an on-screen keyboard instead of clipping.
-                panel().frame(minWidth:width,idealWidth:width,maxWidth:width,minHeight:220,idealHeight:height,maxHeight:height)
-                    .presentationCompactAdaptation(.popover).onDisappear(perform:onDismiss)
+                panel().frame(minWidth:280,idealWidth:width,maxWidth:width,minHeight:180,idealHeight:height,maxHeight:height)
+                    .presentationCompactAdaptation(.sheet).onDisappear(perform:onDismiss)
             }
         case .sheet:
             content.sheet(isPresented:visible(.sheet),onDismiss:{

@@ -179,7 +179,6 @@ enum WebSearch {
 struct WebSearchPanel:View {
     let open: (URL) -> Void
     let insert:(URL) -> Void
-    var popover = false
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var submission: UUID?
@@ -242,7 +241,7 @@ struct WebSearchPanel:View {
             .navigationTitle("Web Search").navigationBarTitleDisplayMode(.inline)
             .pickerSearch("Search the web",text:$query).onSubmit(of:.search) { start(next:false) }
             .navigationDestination(isPresented:$settings) { SearchSettingsView(hasUnsavedChanges:$dirty) }
-            .toolbar { if !popover { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } } }
+            .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
             .task(id:submission) {
                 guard submission != nil else { return }
                 do {

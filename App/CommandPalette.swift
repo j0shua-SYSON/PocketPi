@@ -52,6 +52,7 @@ struct CommandPalette: View {
     let choose: (PaletteEntry) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var highlighted:String?
 
     private struct Shelf: Identifiable {
         let kind: PaletteEntry.Kind
@@ -85,26 +86,43 @@ struct CommandPalette: View {
         let text = query.trimmingCharacters(in:.whitespacesAndNewlines)
         return PaletteEntry.Kind.allCases.compactMap { shelf($0,text) }
     }
-    private var best: PaletteEntry? { sections.first?.items.first }
-
     var body: some View {
+        let groups = sections
+        let rows = groups.flatMap(\.items)
+        let current = rows.first { $0.id == highlighted } ?? rows.first
         NavigationStack {
-            List {
-                ForEach(sections) { group in
-                    Section(group.kind.title) {
-                        ForEach(group.items) { entry in row(entry,highlighted:!query.isEmpty && entry.id == best?.id) }
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(groups) { group in
+                        Section(group.kind.title) {
+                            ForEach(group.items) { entry in
+                                row(entry,highlighted:(!query.isEmpty || highlighted != nil) && entry.id == current?.id)
+                                    .id(entry.id)
+                            }
+                        }
                     }
                 }
-            }
-            .listSectionSpacing(.compact)
-            .overlay {
-                if sections.isEmpty { ContentUnavailableView.search(text:query) }
+                .listSectionSpacing(.compact)
+                .overlay {
+                    if groups.isEmpty { ContentUnavailableView.search(text:query) }
+                }
+                .onChange(of:highlighted) { if let highlighted { proxy.scrollTo(highlighted,anchor:.center) } }
+                .onChange(of:query) { highlighted = nil }
+                .onKeyPress(.downArrow) { move(1,rows) }
+                .onKeyPress(.upArrow) { move(-1,rows) }
             }
             .searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"Search actions, chats, folders and models")
-            .onSubmit(of:.search) { if let best { pick(best) } }
+            .onSubmit(of:.search) { if let current { pick(current) } }
             .navigationTitle("Go To").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
         }
+    }
+
+    private func move(_ delta:Int,_ rows:[PaletteEntry]) -> KeyPress.Result {
+        guard !rows.isEmpty else { return .ignored }
+        let index = rows.firstIndex { $0.id == highlighted } ?? (delta > 0 ? (query.isEmpty ? -1 : 0) : rows.count)
+        highlighted = rows[min(rows.count-1,max(0,index+delta))].id
+        return .handled
     }
 
     private func row(_ entry:PaletteEntry,highlighted:Bool) -> some View {
@@ -112,8 +130,8 @@ struct CommandPalette: View {
             HStack(spacing:PocketSpacing.control) {
                 Image(systemName:entry.symbol).foregroundStyle(.tint).frame(width:28)
                 VStack(alignment:.leading,spacing:2) {
-                    Text(verbatim:entry.title).foregroundStyle(Color.primary).lineLimit(1)
-                    if !entry.detail.isEmpty { Text(verbatim:entry.detail).font(.caption).foregroundStyle(Color.secondary).lineLimit(1) }
+                    Text(verbatim:entry.title).foregroundStyle(Color.primary).adaptiveLines(2)
+                    if !entry.detail.isEmpty { Text(verbatim:entry.detail).font(.caption).foregroundStyle(Color.secondary).adaptiveLines(2) }
                 }
                 Spacer(minLength:0)
                 if entry.current { Image(systemName:"checkmark").foregroundStyle(.tint).accessibilityHidden(true) }

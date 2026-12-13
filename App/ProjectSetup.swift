@@ -29,7 +29,9 @@ struct ProjectSetupView: View {
     @Bindable var book: Notebook
     let script: URL
     @Environment(\.dismiss) private var dismiss
-    @State private var source = ""
+    @State private var source:String?
+    @State private var reviewedDigest:String?
+    @State private var reviewedFolder:UUID?
     @State private var output = ""
     @State private var running = false
     @State private var result: Int32?
@@ -37,46 +39,88 @@ struct ProjectSetupView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    Text(verbatim:source.isEmpty ? String(localized:"The script is empty.") : source)
-                        .font(.footnote.monospaced()).textSelection(.enabled)
-                        .frame(maxWidth:.infinity,alignment:.leading)
-                } header: { Text(verbatim:ProjectSetup.relativePath).textCase(nil) } footer: {
-                    Text("This runs with sh in the project folder, with the same access as Pi. Read it before running a script from someone else.")
-                }
-                if running || !output.isEmpty || result != nil || problem != nil {
-                    Section {
-                        if let problem { IssueLabel(problem) }
-                        if let result {
-                            Label(result == 0 ? "Setup finished." : "Setup stopped with exit status \(result).",
-                                  systemImage:result == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .foregroundStyle(result == 0 ? Color.green : Color.orange)
-                        }
-                        if !output.isEmpty {
-                            Text(verbatim:output).font(.footnote.monospaced()).textSelection(.enabled)
-                                .frame(maxWidth:.infinity,alignment:.leading)
-                        }
-                    } header: {
-                        HStack { Text("Output"); Spacer(); if running { ProgressView().controlSize(.small) } }
-                    }
-                }
+                scriptSection
+                outputSection
             }
             .navigationTitle("Project Setup").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement:.cancellationAction) {
-                    if result == nil { Button("Cancel") { dismiss() }.disabled(running) } else { SheetClose { dismiss() }.disabled(running) }
-                }
-                ToolbarItem(placement:.confirmationAction) {
-                    if running { ProgressView() } else { Button(result == nil ? "Run" : "Run Again") { Task { await run() } } }
-                }
+                ToolbarItem(placement:.cancellationAction) { closeAction }
+                ToolbarItem(placement:.confirmationAction) { runAction }
             }
             .interactiveDismissDisabled(running)
             .haptic(.success,trigger:result) { _,new in new == 0 }
             .haptic(.error,trigger:result) { _,new in new != nil && new != 0 }
-            .task { source = (try? String(contentsOf:script,encoding:.utf8)) ?? "" }
+            .task { if source == nil { readScript() } }
+        }
+    }
+    @ViewBuilder private var closeAction:some View {
+        if result == nil {
+            Button("Cancel") { dismiss() }.disabled(running)
+        } else {
+            SheetClose { dismiss() }
+        }
+    }
+
+    @ViewBuilder private var runAction:some View {
+        if running {
+            ProgressView()
+        } else {
+            Button {
+                Task { await run() }
+            } label: {
+                if result == nil { Text("Run") } else { Text("Run Again") }
+            }.disabled(reviewedDigest == nil || source?.isEmpty != false)
+        }
+    }
+
+    private var scriptSection:some View {
+        Section {
+            if let source {
+                Text(verbatim:source.isEmpty ? String(localized:"The script is empty.") : source)
+                    .font(.footnote.monospaced()).textSelection(.enabled)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+            } else if problem == nil { ProgressView() }
+        } header: { Text(verbatim:ProjectSetup.relativePath).textCase(nil) } footer: {
+            Text("This runs with sh in the project folder, with the same access as Pi. Read it before running a script from someone else.")
+        }
+    }
+
+    @ViewBuilder private var outputSection:some View {
+        if running || !output.isEmpty || result != nil || problem != nil {
+            Section {
+                if let problem { IssueLabel(problem) }
+                if let result {
+                    Label(result == 0 ? "Setup finished." : "Setup stopped with exit status \(result).",
+                          systemImage:result == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(result == 0 ? Color.green : Color.orange)
+                }
+                if !output.isEmpty {
+                    Text(verbatim:output).font(.footnote.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                }
+            } header: {
+                HStack { Text("Output"); Spacer(); if running { ProgressView().controlSize(.small) } }
+            }
+        }
+    }
+
+    private func readScript() {
+        do {
+            let data = try Data(contentsOf:script)
+            guard let text = String(data:data,encoding:.utf8) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
+            source = text
+            reviewedDigest = SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined()
+            reviewedFolder = book.currentFolder
+        } catch {
+            problem = error.localizedDescription
         }
     }
     private func run() async {
+        guard !running,let reviewedDigest,reviewedFolder == book.currentFolder,
+              reviewedDigest == ProjectSetup.digest(script) else {
+            problem = String(localized:"The project or script changed. Reopen Project Setup to review it.")
+            return
+        }
         running = true; output = ""; result = nil; problem = nil
         defer { running = false }
         let folder = book.currentFolder
@@ -89,7 +133,7 @@ struct ProjectSetupView: View {
             }
             output = outcome.output
             result = outcome.status
-            if outcome.succeeded { ProjectSetup.markRun(script,folder:folder) }
+            if outcome.succeeded, reviewedDigest == ProjectSetup.digest(script) { ProjectSetup.markRun(script,folder:folder) }
         } catch { problem = error.localizedDescription }
     }
 }

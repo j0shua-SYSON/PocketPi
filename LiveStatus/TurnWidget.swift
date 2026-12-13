@@ -18,12 +18,12 @@ struct TurnWidget: Widget {
         ActivityConfiguration(for: TurnActivity.self) { context in
             VStack(alignment:.leading,spacing:8) {
                 HStack {
-                    Label(context.state.status,systemImage:context.state.symbol ?? "terminal").font(.headline)
+                    Label(context.state.status,systemImage:context.state.symbol ?? "terminal").font(.headline).lineLimit(1).layoutPriority(1)
                     Spacer()
                     Text(context.attributes.started,style:.timer).font(.caption.monospacedDigit())
                 }
                 if let detail = context.state.detail { Text(detail).font(.subheadline).lineLimit(1).privacySensitive() }
-                if let recent = context.state.recent?.first { Text(recent).font(.caption).foregroundStyle(.secondary) }
+                if let recent = context.state.recent?.first { Text(recent).font(.caption).foregroundStyle(.secondary).lineLimit(1).privacySensitive() }
                 HStack {
                     if context.isStale { Text("Last update").font(.caption) }
                     else { Text("\(context.state.completed ?? 0) of \(context.state.steps) actions finished").font(.caption.monospacedDigit()) }

@@ -10,6 +10,7 @@ struct SessionSidebar: View {
     /// Whether the iPhone drawer is showing. Closing it ends a search, so its keyboard and text don't linger, and
     /// closes the reader opened from it.
     var drawerOpen = true
+    let collapsed:Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var search = ""
     /// Chats whose messages contain the search, with an excerpt.
@@ -66,7 +67,11 @@ struct SessionSidebar: View {
     }
     /// iPad sidebar selection. Rows carry tags, so taps and arrow keys both go through here.
     private var selection:Binding<String?> {
-        Binding(get:{ destination == .chat ? book.openingSession?.id ?? book.sessionPath ?? "section.Chat" : "section." + destination.rawValue },set:{ value in
+        Binding(get:{
+            // In a collapsed split view the current row must still be tappable to reopen it.
+            if collapsed { return nil }
+            return destination == .chat ? book.openingSession?.id ?? book.sessionPath ?? "section.Chat" : "section." + destination.rawValue
+        },set:{ value in
             if let value, value.hasPrefix("section."),let tab = Destination(rawValue:String(value.dropFirst(8))) {
                 if destination != tab { taps += 1 }
                 destination = tab

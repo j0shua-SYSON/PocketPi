@@ -38,7 +38,7 @@ struct PocketServerView: View {
             Section {
                 Toggle("Open to My Network",isOn:$server.enabled).accessibilityIdentifier("pocket-server")
             } footer: {
-                Text("Lets your other devices on the same Wi-Fi use this iPhone’s workstation: chat with Pi from a browser, connect with SSH and open servers Pi starts. It works while PocketPi is running and only on Wi-Fi.")
+                Text("Lets your other devices on the same Wi-Fi use this device’s workstation: chat with Pi from a browser, connect with SSH and open servers Pi starts. It works while PocketPi is running and only on Wi-Fi.")
             }
             if let problem = server.problem { Section { IssueLabel(problem) } }
             if server.enabled, let link = server.pairingLink, let web = server.webAddress {
@@ -127,7 +127,7 @@ struct PocketServerView: View {
                 Button("Add Public Key…",systemImage:"key") { keyText = ""; addingKey = true }
             }
         } header: { Text("SSH") } footer: {
-            Text("Signs in with your computer’s public key only; passwords are turned off. SSH listens only on this iPhone’s Wi-Fi address and stops when Open to My Network is off. Copy a key with: cat ~/.ssh/id_ed25519.pub")
+            Text("Signs in with your computer’s public key only; passwords are turned off. SSH listens only on this device’s Wi-Fi address and stops when Open to My Network is off. Copy a key with: cat ~/.ssh/id_ed25519.pub")
         }
     }
 
@@ -146,7 +146,7 @@ struct PocketServerView: View {
                 } else {
                     VStack(alignment:.leading,spacing:2) {
                         Text(verbatim:item.title).font(.callout.monospaced())
-                        Text("Only on this iPhone. Start it on 0.0.0.0 (for example --host 0.0.0.0) to open it from other devices.")
+                        Text("Only on this device. Start it on 0.0.0.0 (for example --host 0.0.0.0) to open it from other devices.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

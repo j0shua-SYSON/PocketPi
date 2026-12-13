@@ -120,7 +120,7 @@ struct DeviceBridgeSettings: View {
                 Picker("Device Access",selection:$access) {
                     ForEach(DeviceBridge.Access.allCases,id:\.rawValue) { mode in Text(mode.title).tag(mode.rawValue) }
                 }.pickerStyle(.inline)
-            } footer: { Text("This is for Pi’s iOS device tool. Read Only lets it check the iOS version, list your connected folders and read text files in PocketPi and those folders. Read and Write also lets it create files and update files it has read, following File Changes in Permissions. Photos are under iPhone Data and Shortcuts in Permissions. Changes take effect immediately.") }
+            } footer: { Text("This is for Pi’s iOS device tool. Read Only lets it check the iOS version, list your connected folders and read text files in PocketPi and those folders. Read and Write also lets it create files and update files it has read, following File Changes in Permissions. Photos are under Device Data and Shortcuts in Permissions. Changes take effect immediately.") }
         }.navigationTitle("Device Files").navigationBarTitleDisplayMode(.inline)
     }
 }

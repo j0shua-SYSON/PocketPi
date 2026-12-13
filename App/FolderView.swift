@@ -1,7 +1,14 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// A value path lets the window unwind the entire folder hierarchy when the
+/// user changes sections, including view-based pushes above Source Control.
+enum FolderRoute: Hashable {
+    case instructions(URL), sourceControl, secrets
+}
+
 struct FolderView: View {
+    let instructionDrafts: InstructionDrafts
     @Bindable var book:Notebook
     @ObservedObject var terminals:WindowTerminals
     @State private var picking = false
@@ -57,20 +64,26 @@ struct FolderView: View {
             Section {
                 Button { browsing = true } label: { actionLabel("Browse Files",symbol:"doc.text.magnifyingglass") }
                     .disabled(currentRoot == nil)
-                NavigationLink {
-                    if let root = currentRoot { InstructionsEditor(directory:root) }
-                } label: { actionLabel("Folder Instructions",symbol:"doc.badge.gearshape") }
-                    .disabled(currentRoot == nil)
+                NavigationLink(value:currentRoot.map(FolderRoute.instructions)) {
+                    actionLabel("Folder Instructions",symbol:"doc.badge.gearshape")
+                }.disabled(currentRoot == nil).accessibilityIdentifier("folder-instructions")
                 if let root = currentRoot, let script = ProjectSetup.script(in:root) {
                     Button { setupScript = script } label: {
                         actionLabel(ProjectSetup.isCurrent(script,folder:book.currentFolder) ? "Run Setup Script Again" : "Run Setup Script",symbol:"wrench.and.screwdriver")
                     }.accessibilityIdentifier("run-setup")
                 }
-                NavigationLink { SourceControlView(book:book) } label: { actionLabel("Source Control",symbol:"arrow.triangle.branch") }
+                NavigationLink(value:FolderRoute.sourceControl) { actionLabel("Source Control",symbol:"arrow.triangle.branch") }
                     .disabled(currentRoot == nil).accessibilityIdentifier("source-control")
-                NavigationLink { SecretsView(book:book) } label: { actionLabel("Secrets",symbol:"key.horizontal") }
+                NavigationLink(value:FolderRoute.secrets) { actionLabel("Secrets",symbol:"key.horizontal") }
                     .accessibilityIdentifier("folder-secrets")
             } header: { Text(currentName) }
+        }
+        .navigationDestination(for:FolderRoute.self) { route in
+            switch route {
+            case .instructions(let root): InstructionsEditor(directory:root,drafts:instructionDrafts)
+            case .sourceControl: SourceControlView(book:book)
+            case .secrets: SecretsView(book:book)
+            }
         }
         .refreshable {
             book.rpc.retryFolders()

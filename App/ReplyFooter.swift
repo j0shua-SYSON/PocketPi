@@ -26,6 +26,14 @@ struct ReplyFooter:View {
 
     var body:some View {
         // Every action is a centred 44 pt target; the row shifts left so the first glyph lines up with the text.
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading,spacing:0))
+                                                  : AnyLayout(HStackLayout(spacing:0))
+        layout {
+            buttons
+            sources
+        }.font(.body).foregroundStyle(.secondary).padding(.leading,-12)
+    }
+    private var buttons:some View {
         HStack(spacing:0) {
             CopyAction(title:String(localized:"Copy reply")) {
                 let content = NSMutableAttributedString(attributedString:ReplyMarkdown.render(reply.text,traits:UITraitCollection.current))
@@ -50,24 +58,26 @@ struct ReplyFooter:View {
                 Button(action:regenerate) { Image(systemName:"arrow.triangle.branch").pocketIconTarget() }
                     .buttonStyle(PocketPress()).accessibilityLabel("Retry in New Branch")
             }
-            if !reply.sources.isEmpty {
-                Button { showSources = true } label: {
-                    HStack(spacing:PocketSpacing.tight) {
-                        Image(systemName:"globe")
-                        Text("\(reply.sources.count) sources").font(.subheadline)
-                    }.padding(.horizontal,6).frame(minHeight:44).contentShape(Rectangle())
-                }.buttonStyle(PocketPress()).accessibilityIdentifier("reply-sources")
-                 .popover(isPresented:$showSources,attachmentAnchor:.rect(.bounds),arrowEdge:.bottom) {
-                     NavigationStack {
-                         List(reply.sources) { hit in
-                             SourceButton(hit:hit) { url in showSources = false; openLink(url) }
-                         }.navigationTitle("Search Sources").navigationBarTitleDisplayMode(.inline)
-                          .toolbar { if widthClass != .regular { ToolbarItem(placement:.topBarTrailing) { SheetClose { showSources = false } } } }
-                     }.frame(idealWidth:widthClass == .regular ? 380 : nil,idealHeight:widthClass == .regular ? 370 : nil)
-                      .presentationCompactAdaptation(.sheet).presentationDetents(textSize.isAccessibilitySize ? [.large] : [.medium,.large])
-                 }
-            }
-        }.font(.body).foregroundStyle(.secondary).padding(.leading,-12)
+        }
+    }
+    @ViewBuilder private var sources:some View {
+        if !reply.sources.isEmpty {
+            Button { showSources = true } label: {
+                HStack(spacing:PocketSpacing.tight) {
+                    Image(systemName:"globe")
+                    Text("\(reply.sources.count) sources").font(.subheadline)
+                }.padding(.horizontal,6).frame(minHeight:44).contentShape(Rectangle())
+            }.buttonStyle(PocketPress()).accessibilityIdentifier("reply-sources")
+             .popover(isPresented:$showSources,attachmentAnchor:.rect(.bounds),arrowEdge:.bottom) {
+                 NavigationStack {
+                     List(reply.sources) { hit in
+                         SourceButton(hit:hit) { url in showSources = false; openLink(url) }
+                     }.navigationTitle("Search Sources").navigationBarTitleDisplayMode(.inline)
+                      .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { showSources = false } } }
+                 }.frame(idealWidth:widthClass == .regular ? 380 : nil,idealHeight:widthClass == .regular ? 370 : nil)
+                  .presentationCompactAdaptation(.sheet).presentationDetents(textSize.isAccessibilitySize ? [.large] : [.medium,.large])
+             }
+        }
     }
 }
 

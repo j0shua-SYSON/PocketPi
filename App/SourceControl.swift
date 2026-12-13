@@ -153,7 +153,11 @@ struct SourceControlView: View {
     enum Phase: Equatable { case loading, noGit, notRepository, ready, failed(String) }
     @State private var state = Phase.loading
     @State private var repository = GitRepository()
-    @State private var message = ""
+    private var message:String { book.commitDrafts[folder] ?? "" }
+    private var messageBinding:Binding<String> {
+        let id = folder
+        return Binding(get:{ book.commitDrafts[id] ?? "" },set:{ book.commitDrafts[id] = $0.isEmpty ? nil : $0 })
+    }
     @State private var working: String?
     @State private var output: String?
     @State private var outputTitle = ""
@@ -231,14 +235,16 @@ struct SourceControlView: View {
 
     @ViewBuilder private var ready: some View {
         Section {
-            TextField(staged.isEmpty ? "Stage changes to commit" : "Commit message",text:$message,axis:.vertical)
+            TextField(staged.isEmpty ? "Stage changes to commit" : "Commit message",text:messageBinding,axis:.vertical)
                 .lineLimit(1...6).focused($writingMessage).disabled(staged.isEmpty)
                 .accessibilityIdentifier("commit-message")
             Button {
                 if repository.userName.isEmpty || repository.userEmail.isEmpty { identity = true; return }
-                let text = message
+                let text = message, id = folder
                 Task {
-                    if await run(String(localized:"Committing"),"git commit -m " + Shell.quote(text)) { message = "" }
+                    guard folder == id else { return }
+                    if await run(String(localized:"Committing"),"git commit -m " + Shell.quote(text)),
+                       book.commitDrafts[id] == text { book.commitDrafts[id] = nil }
                 }
             } label: { Label(staged.isEmpty ? "Commit" : "Commit \(staged.count) \(staged.count == 1 ? String(localized:"File") : String(localized:"Files"))",systemImage:"checkmark.circle") }
                 .disabled(staged.isEmpty || message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || working != nil)

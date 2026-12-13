@@ -377,7 +377,7 @@ struct WorkspaceDirectory: View {
         }
         .searchable(text:$query,prompt:Text(String(localized:"Search \(url == root ? rootName : url.lastPathComponent)")))
         .quickLookPreview($preview)
-        .sheet(isPresented:Binding(get:{ editing != nil },set:{ if !$0 { editing = nil } })) {
+        .workspaceSheet(isPresented:Binding(get:{ editing != nil },set:{ if !$0 { editing = nil } })) {
             if let editing {
                 NavigationStack { CodeEditor(url:editing,piPath:piPath(for:editing),ask:ask) }
             }
@@ -390,7 +390,7 @@ struct WorkspaceDirectory: View {
     private var sources:some View {
         Section {
             Button(action:openFiles) {
-                sourceLabel(String(localized:"Browse Files App…"),detail:String(localized:"iCloud Drive, On My iPhone and other locations"),symbol:"folder")
+                sourceLabel(String(localized:"Browse Files App…"),detail:String(localized:"iCloud Drive, local files and other locations"),symbol:"folder")
             }.buttonStyle(.plain).accessibilityIdentifier("browse-in-files")
             if let copyFiles {
                 Button(action:copyFiles) {

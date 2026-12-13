@@ -339,7 +339,7 @@ struct WorkstationLaunch: View {
             if let notebook {
                 PocketView().environment(notebook)
                     .fullScreenCover(isPresented:$showWelcome) {
-                        WelcomeSetup(book:notebook) {
+                        WelcomeSetup(book:notebook,firstLaunch:true) {
                             UserDefaults.standard.removeObject(forKey:"welcomePending")
                             UserDefaults.standard.set(true,forKey:"completedWelcome")
                             showWelcome = false
@@ -380,7 +380,7 @@ struct WorkstationLaunch: View {
                 let existing = configured || ["Linux-1.8.0-v1","Linux-1.0.2-v3"].contains {
                     FileManager.default.fileExists(atPath:workspace.support.appendingPathComponent($0).path)
                 }
-                showWelcome = !UserDefaults.standard.bool(forKey:"completedWelcome") && (!existing || UserDefaults.standard.bool(forKey:"welcomePending") && !configured)
+                showWelcome = !UserDefaults.standard.bool(forKey:"completedWelcome") && (!existing || UserDefaults.standard.bool(forKey:"welcomePending"))
                 if showWelcome { UserDefaults.standard.set(true,forKey:"welcomePending") }
                 notebook = Notebook(); WorkstationBackups.shared.refresh()
             } catch { issue = error.localizedDescription }

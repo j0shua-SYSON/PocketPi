@@ -337,3 +337,38 @@ struct ErrorDetails:View {
         }
     }
 }
+
+/// Use the current window, including a Stage Manager window or split view.
+/// Size class alone does not guarantee space for a second readable column.
+enum WorkspaceLayout {
+    static func columns(width:CGFloat, height:CGFloat, minimum:CGFloat, largeText:Bool) -> Bool {
+        !largeText && width >= minimum && height >= 320
+    }
+    // Account for the sidebar toggle, Chat, history, reload and the page menu.
+    static func browserToolbar(width:CGFloat,largeText:Bool) -> Bool {
+        !largeText && (width == 0 || width >= 590)
+    }
+    static func pickerWidth(window:CGFloat) -> CGFloat {
+        min(480,max(280,min(window - 52,max(380,window * 0.39))))
+    }
+}
+
+extension View {
+    /// Keep the presenter stable across resizes. The content adapts to its own bounds.
+    @ViewBuilder func workspaceSheet<Panel:View>(isPresented:Binding<Bool>,onDismiss:(()->Void)? = nil,
+                                                @ViewBuilder content:@escaping ()->Panel) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            fullScreenCover(isPresented:isPresented,onDismiss:onDismiss,content:content)
+        } else {
+            sheet(isPresented:isPresented,onDismiss:onDismiss,content:content)
+        }
+    }
+    @ViewBuilder func workspaceSheet<Item:Identifiable,Panel:View>(item:Binding<Item?>,onDismiss:(()->Void)? = nil,
+                                                                 @ViewBuilder content:@escaping (Item)->Panel) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            fullScreenCover(item:item,onDismiss:onDismiss,content:content)
+        } else {
+            sheet(item:item,onDismiss:onDismiss,content:content)
+        }
+    }
+}

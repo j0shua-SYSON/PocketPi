@@ -86,7 +86,7 @@ struct ContinueExport: Transferable {
             }
             let folderLine = included
                 ? "2. Open a terminal in the `Project` folder included here (or your own copy of the project)."
-                : "2. Open a terminal in your copy of the project. This chat ran in `\(cwd)` on the phone."
+                : "2. Open a terminal in your copy of the project. This chat ran in `\(cwd)` on the original device."
             let readme = """
             # Continue “\(title)” with Pi
 

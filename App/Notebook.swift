@@ -323,6 +323,7 @@ final class Notebook {
     var customProviderIDs = Set<String>()
     var providerStatus:[String:String] = [:]
     private var pendingProviderReload = false
+    private var pendingLocalReload = false
     var canEditProviders:Bool { !busy && !changingSession && signingIn == nil && packageOperation == nil }
     var configuredProviders: [String] = []
     private(set) var installedPackages: [String] = []
@@ -368,6 +369,8 @@ final class Notebook {
     var folderError:String?
     var folders: [MountedFolder] = Folders.savedEntries()
     var unavailableFolder:MountedFolder? { folders.first { $0.id == currentFolder && ($0.needsAccess || $0.connecting) } }
+    // Transient text, scoped to this workstation window and project. Never export it with settings.
+    var commitDrafts:[UUID?:String] = [:]
     var currentFolder: UUID?
     private var effortRequest:(id:String,previous:String,level:String)?
     /// The thinking effort new chats start with: the last level chosen in the picker.
@@ -829,6 +832,7 @@ final class Notebook {
     }
     func localModelsChanged() {
         refreshProviders()
+        pendingLocalReload = true
         pendingProviderReload = true
         applyProviderChanges()
     }
@@ -836,6 +840,7 @@ final class Notebook {
     func applyProviderChanges() {
         guard pendingProviderReload, canChangeConfiguration else { return }
         pendingProviderReload = false
+        pendingLocalReload = false
         ready = false
         canConfigure = false
         resetModelState()
@@ -870,6 +875,7 @@ final class Notebook {
         guard settingsClosed, settingsNeedRestart, canChangeConfiguration else { return }
         settingsNeedRestart = false
         pendingProviderReload = false
+        pendingLocalReload = false
         ready = false; canConfigure = false; resetModelState()
         phase = .settings
         rpc.reload(continuing:sessionPath,in:currentFolder)
@@ -1298,6 +1304,8 @@ final class Notebook {
             pending.removeAll { $0.accepted && $0.error == nil && $0.queue == nil }
             agentRunning = false; stopping = false; busy = pending.contains { $0.error == nil }; stream.reset(); liveThinking = ""; turnStatus = nil
             applyClosedSettings()
+            // A model can finish downloading while a remote turn is still running.
+            if pendingLocalReload { applyProviderChanges() }
             if ready { send("get_state"); send("get_session_stats") }
         case "queue_update":
             var steering = item["steering"] as? [String] ?? [], follow = item["followUp"] as? [String] ?? []

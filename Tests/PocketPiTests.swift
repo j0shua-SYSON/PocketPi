@@ -954,6 +954,45 @@ final class PocketPiTests: XCTestCase {
         }
     }
 
+    func testSetupGuideReturnsFromPermissions() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-completedWelcome","NO","-welcomePending","YES"]
+        app.launch()
+        let next = app.buttons["welcome-continue"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout:30),app.debugDescription)
+        if !next.isHittable { app.swipeUp() }
+        waitForTap(next)
+        let permissions = app.buttons["welcome-permissions"].firstMatch
+        XCTAssertTrue(permissions.waitForExistence(timeout:10),app.debugDescription)
+        if !permissions.isHittable { app.swipeUp() }
+        waitForTap(permissions)
+        XCTAssertTrue(app.buttons["permission-level-ask"].firstMatch.waitForExistence(timeout:10),app.debugDescription)
+        waitForTap(app.buttons["close-sheet"].firstMatch)
+        waitForTap(app.buttons["welcome-close"].firstMatch)
+        XCTAssertTrue(next.waitForNonExistence(timeout:10),app.debugDescription)
+    }
+
+    func testFolderDetailsYieldToSectionChanges() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["POCKETPI_TEST_SOFTWARE_KEYBOARD"] = "1"
+        app.launchArguments += ["-currentFolder","workspace"]
+        app.launch()
+        if UIDevice.current.userInterfaceIdiom == .pad { rotateChat(app,to:.landscapeLeft) }
+        let add = app.buttons["add-secret"].firstMatch
+        for target in ["Chat","Browser"] {
+            openSection("Folders",in:app)
+            waitForTap(app.buttons["folder-secrets"].firstMatch)
+            XCTAssertTrue(add.waitForExistence(timeout:15),app.debugDescription)
+            openSection(target,in:app)
+            XCTAssertTrue(add.waitForNonExistence(timeout:10),app.debugDescription)
+            let field = target == "Chat" ? app.textViews["composer"].firstMatch : app.textFields["Website Address"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout:15),app.debugDescription)
+        }
+        openSection("Chat",in:app)
+    }
+
     func testWorkingFolderFromFiles() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -3,7 +3,6 @@ import SwiftUI
 struct CommandsView: View {
     let commands: [PiCommand]
     let loaded: Bool
-    let popover: Bool
     let choose: (PiCommand) -> Void
     @State private var search = ""
     @State private var highlighted: String?
@@ -16,25 +15,28 @@ struct CommandsView: View {
     var body: some View {
         NavigationStack {
             let rows = matches
-            List {
-                ForEach(groups, id: \.self) { group in
-                    let entries = rows.filter { $0.group == group }
-                    if !entries.isEmpty {
-                        Section(group.title) {
-                            ForEach(entries) { command in
-                                Button { choose(command) } label: {
-                                    // The whole row is the target, not just the text.
-                                    VStack(alignment: .leading, spacing:PocketSpacing.tight) {
-                                        Text(verbatim:command.title).foregroundStyle(Color.primary)
-                                        Text(verbatim:"/" + command.name).font(.caption.monospaced()).foregroundStyle(Color.secondary)
-                                        if !command.detail.isEmpty { Text(verbatim:command.detail).font(.footnote).foregroundStyle(Color.secondary).adaptiveLines(2) }
-                                    }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-                                }.buttonStyle(.plain).accessibilityIdentifier("pi-command-" + command.name)
-                                 .listRowBackground(highlighted == command.id ? Color.accentColor.opacity(0.12) : nil)
+            ScrollViewReader { proxy in
+                List {
+                    ForEach(groups, id: \.self) { group in
+                        let entries = rows.filter { $0.group == group }
+                        if !entries.isEmpty {
+                            Section(group.title) {
+                                ForEach(entries) { command in
+                                    Button { choose(command) } label: {
+                                        // The whole row is the target, not just the text.
+                                        VStack(alignment: .leading, spacing:PocketSpacing.tight) {
+                                            Text(verbatim:command.title).foregroundStyle(Color.primary)
+                                            Text(verbatim:"/" + command.name).font(.caption.monospaced()).foregroundStyle(Color.secondary)
+                                            if !command.detail.isEmpty { Text(verbatim:command.detail).font(.footnote).foregroundStyle(Color.secondary).adaptiveLines(2) }
+                                        }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                                    }.buttonStyle(.plain).accessibilityIdentifier("pi-command-" + command.name).id(command.id)
+                                     .listRowBackground(highlighted == command.id ? Color.accentColor.opacity(0.12) : nil)
+                                }
                             }
                         }
                     }
                 }
+                .onChange(of:highlighted) { if let highlighted { proxy.scrollTo(highlighted,anchor:.center) } }
             }
             .overlay {
                 if !loaded { DelayedProgress("Loading commands…") }
@@ -47,7 +49,7 @@ struct CommandsView: View {
             .onChange(of: search) { highlighted = nil }
             .onKeyPress(.downArrow) { move(1, rows: rows) }
             .onKeyPress(.upArrow) { move(-1, rows: rows) }
-            .toolbar { if !popover { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } } }
+            .toolbar { ToolbarItem(placement:.topBarTrailing) { SheetClose { dismiss() } } }
         }
     }
     private func move(_ offset: Int, rows: [PiCommand]) -> KeyPress.Result {

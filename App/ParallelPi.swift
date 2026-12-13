@@ -351,44 +351,62 @@ struct ParallelView: View {
         }
     }
 
+    @Environment(\.dynamicTypeSize) private var textSize
+
     private var setup: some View {
-        Form {
-            if guardrail.blocksNewTasks {
-                Section { IssueLabel(guardrail.message + " " + String(localized:"Raise it in Settings → Usage to keep going.")) }
-            }
-            if approvalsBlocked {
-                Section {
-                    IssueLabel(String(localized:"Attempts can’t ask for your approval, so any command, file change or other action that needs it will be blocked. To let them work, choose Full Access in Settings → Permissions."),warning:true)
+        GeometryReader { geometry in
+            if WorkspaceLayout.columns(width:geometry.size.width,height:geometry.size.height,
+                                       minimum:820,largeText:textSize.isAccessibilitySize) {
+                HStack(spacing:0) {
+                    Form { promptSection }.scrollDismissesKeyboard(.interactively)
+                    Divider()
+                    List { modelsSection }.listStyle(.insetGrouped).scrollDismissesKeyboard(.interactively)
                 }
+            } else {
+                Form { promptSection; modelsSection }.scrollDismissesKeyboard(.interactively)
             }
+        }
+    }
+
+    @ViewBuilder private var promptSection:some View {
+        if guardrail.blocksNewTasks {
+            Section { IssueLabel(guardrail.message + " " + String(localized:"Raise it in Settings → Usage to keep going.")) }
+        }
+        if approvalsBlocked {
             Section {
-                TextField("What should each model do?",text:$prompt,axis:.vertical).lineLimit(3...10)
-            } header: { Text("Task") }
-            Section {
-                if book.models.count > 8 {
-                    TextField("Find a model or provider",text:$modelFilter)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                }
-                ForEach(candidates) { model in
-                    Button {
-                        if let index = chosen.firstIndex(of:model.id) { chosen.remove(at:index) }
-                        else if chosen.count < 3 { chosen.append(model.id) }
-                    } label: {
-                        HStack {
-                            VStack(alignment:.leading,spacing:2) {
-                                Text(verbatim:model.name).foregroundStyle(Color.primary)
-                                Text(verbatim:book.providers.name(model.provider)).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if chosen.contains(model.id) { Image(systemName:"checkmark").fontWeight(.semibold).foregroundStyle(.tint) }
-                        }.contentShape(Rectangle())
-                    }
-                    .disabled(!chosen.contains(model.id) && chosen.count >= 3)
-                    .accessibilityAddTraits(chosen.contains(model.id) ? .isSelected : [])
-                }
-            } header: { Text("Models (\(chosen.count) of 3)") } footer: {
-                Text("Each model works in its own copy of the repository, starting from your last commit, so uncommitted changes aren’t included. Every attempt runs Pi on this device; three at once can be slow. Their spending counts toward Usage and your daily limit.")
+                IssueLabel(String(localized:"Attempts can’t ask for your approval, so any command, file change or other action that needs it will be blocked. To let them work, choose Full Access in Settings → Permissions."),warning:true)
             }
+        }
+        Section {
+            TextField("What should each model do?",text:$prompt,axis:.vertical).lineLimit(3...10)
+        } header: { Text("Task") }
+    }
+
+    @ViewBuilder private var modelsSection:some View {
+        Section {
+            if book.models.count > 8 {
+                TextField("Find a model or provider",text:$modelFilter)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            }
+            ForEach(candidates) { model in
+                Button {
+                    if let index = chosen.firstIndex(of:model.id) { chosen.remove(at:index) }
+                    else if chosen.count < 3 { chosen.append(model.id) }
+                } label: {
+                    HStack {
+                        VStack(alignment:.leading,spacing:2) {
+                            Text(verbatim:model.name).foregroundStyle(Color.primary)
+                            Text(verbatim:book.providers.name(model.provider)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if chosen.contains(model.id) { Image(systemName:"checkmark").fontWeight(.semibold).foregroundStyle(.tint) }
+                    }.contentShape(Rectangle())
+                }
+                .disabled(!chosen.contains(model.id) && chosen.count >= 3)
+                .accessibilityAddTraits(chosen.contains(model.id) ? .isSelected : [])
+            }
+        } header: { Text("Models (\(chosen.count) of 3)") } footer: {
+            Text("Each model works in its own copy of the repository, starting from your last commit, so uncommitted changes aren’t included. Every attempt runs Pi on this device; three at once can be slow. Their spending counts toward Usage and your daily limit.")
         }
     }
 
@@ -456,68 +474,85 @@ struct ParallelView: View {
     }
 
     private func results(_ run:ParallelRun) -> some View {
-        List {
-            if let problem = run.problem { Section { IssueLabel(problem) } }
-            if let merged = run.merged, let attempt = run.attempts.first(where:{ $0.id == merged }) {
-                Section {
-                    StatusLabel(String(localized:"\(attempt.model.name)’s changes are in your working tree, ready to review and commit in Source Control."),status:.success)
+        GeometryReader { geometry in
+            if WorkspaceLayout.columns(width:geometry.size.width,height:geometry.size.height,
+                                       minimum:904,largeText:textSize.isAccessibilitySize) {
+                HStack(spacing:0) {
+                    List { overview(run) }.listStyle(.insetGrouped)
+                        .frame(width:min(600,geometry.size.width * 0.55))
+                    Divider()
+                    List { attempts(run) }.listStyle(.insetGrouped)
                 }
+            } else {
+                List { overview(run); attempts(run) }
             }
-            Section("Task") { Text(verbatim:run.prompt).font(.callout) }
+        }
+    }
+
+    @ViewBuilder private func overview(_ run:ParallelRun) -> some View {
+        if let problem = run.problem { Section { IssueLabel(problem) } }
+        if let merged = run.merged, let attempt = run.attempts.first(where:{ $0.id == merged }) {
             Section {
-                ParallelComparison(run:run).listRowInsets(EdgeInsets())
-            } header: { Text("Compare attempts") } footer: {
-                Text("Estimated model costs in USD, tokens and time spent on the task. Open a changed file to compare edits across models.")
+                StatusLabel(String(localized:"\(attempt.model.name)’s changes are in your working tree, ready to review and commit in Source Control."),status:.success)
             }
-            if run.canCheck || run.checking != nil { checks(run) }
-            ForEach(run.attempts) { attempt in
-                Section {
-                    HStack {
-                        StatusIcon(attempt.state == .done ? .success : attempt.state == .failed ? .warning : .running)
-                        Text(verbatim:attempt.model.name).font(.headline)
-                        Spacer()
-                        if attempt.state == .done || attempt.state == .failed {
-                            DiffCounts(added:attempt.added,removed:attempt.removed)
-                        }
+        }
+        Section("Task") { Text(verbatim:run.prompt).font(.callout) }
+        Section {
+            ParallelComparison(run:run).listRowInsets(EdgeInsets())
+        } header: { Text("Compare attempts") } footer: {
+            Text("Estimated model costs in USD, tokens and time spent on the task. Open a changed file to compare edits across models.")
+        }
+        if run.canCheck || run.checking != nil { checks(run) }
+    }
+
+    @ViewBuilder private func attempts(_ run:ParallelRun) -> some View {
+        ForEach(run.attempts) { attempt in
+            Section {
+                HStack {
+                    StatusIcon(attempt.state == .done ? .success : attempt.state == .failed ? .warning : .running)
+                    Text(verbatim:attempt.model.name).font(.headline)
+                    Spacer()
+                    if attempt.state == .done || attempt.state == .failed {
+                        DiffCounts(added:attempt.added,removed:attempt.removed)
                     }
-                    if let check = attempt.check {
-                        DisclosureGroup {
-                            Text(verbatim:run.lastCommand).font(.caption.monospaced()).textSelection(.enabled)
-                            if !check.log.isEmpty { OutputText(label:"Output",text:check.log) }
-                            else { Text("No output").foregroundStyle(.secondary) }
+                }
+                if let check = attempt.check {
+                    DisclosureGroup {
+                        Text(verbatim:run.lastCommand).font(.caption.monospaced()).textSelection(.enabled)
+                        if !check.log.isEmpty { OutputText(label:"Output",text:check.log) }
+                        else { Text("No output").foregroundStyle(.secondary) }
+                    } label: {
+                        Label(check.title + " · " + String(check.seconds) + "s",systemImage:check.passed ? "checkmark.circle" : "xmark.circle")
+                            .foregroundStyle(check.passed ? Color.green : Color.red)
+                    }
+                }
+                if let problem = attempt.problem { IssueLabel(problem,warning:true).font(.footnote) }
+                if !attempt.output.isEmpty { Text(verbatim:attempt.output).font(.footnote).lineLimit(8).textSelection(.enabled) }
+                if !run.cleaned, attempt.revision != nil {
+                        ForEach(attempt.files,id:\.self) { file in
+                        NavigationLink {
+                                ParallelFileView(book:book,run:run,path:file.path)
                         } label: {
-                            Label(check.title + " · " + String(check.seconds) + "s",systemImage:check.passed ? "checkmark.circle" : "xmark.circle")
-                                .foregroundStyle(check.passed ? Color.green : Color.red)
+                            ChangedFileLabel(change:GitRepository.Change(path:file.path,original:nil,index:file.status.first ?? "M",worktree:" "),staged:true)
                         }
                     }
-                    if let problem = attempt.problem { IssueLabel(problem,warning:true).font(.footnote) }
-                    if !attempt.output.isEmpty { Text(verbatim:attempt.output).font(.footnote).lineLimit(8).textSelection(.enabled) }
-                    if !run.cleaned, attempt.revision != nil {
-                            ForEach(attempt.files,id:\.self) { file in
-                            NavigationLink {
-                                    ParallelFileView(book:book,run:run,path:file.path)
-                            } label: {
-                                ChangedFileLabel(change:GitRepository.Change(path:file.path,original:nil,index:file.status.first ?? "M",worktree:" "),staged:true)
-                            }
-                        }
+                }
+                if attempt.state == .done && run.merged == nil && !run.running && !run.cleaned && !run.stopped {
+                    Button("Use This Attempt",systemImage:"checkmark") {
+                        if !run.lastCommand.isEmpty && attempt.check?.passed != true { overrideCheck = attempt.id }
+                        else { Task { await run.use(attempt.id,book:book) } }
                     }
-                    if attempt.state == .done && run.merged == nil && !run.running && !run.cleaned && !run.stopped {
-                        Button("Use This Attempt",systemImage:"checkmark") {
-                            if !run.lastCommand.isEmpty && attempt.check?.passed != true { overrideCheck = attempt.id }
-                            else { Task { await run.use(attempt.id,book:book) } }
-                        }
-                        .disabled(run.cleaning || run.checking != nil || book.busy || book.currentFolder != run.folder)
-                        .confirmationDialog("Use without a passing check?",isPresented:Binding(get:{ overrideCheck == attempt.id },set:{ if !$0 { overrideCheck = nil } }),titleVisibility:.visible) {
-                            Button("Use Anyway") { Task { await run.use(attempt.id,book:book) } }
-                        }
+                    .disabled(run.cleaning || run.checking != nil || book.busy || book.currentFolder != run.folder)
+                    .confirmationDialog("Use without a passing check?",isPresented:Binding(get:{ overrideCheck == attempt.id },set:{ if !$0 { overrideCheck = nil } }),titleVisibility:.visible) {
+                        Button("Use Anyway") { Task { await run.use(attempt.id,book:book) } }
                     }
                 }
             }
-            if !run.running && run.merged == nil && run.needsCleanUp {
-                Section {
-                    Button("Discard All Attempts",systemImage:"trash",role:.destructive) { confirmClose = true }
-                        .disabled(run.cleaning || run.checking != nil)
-                }
+        }
+        if !run.running && run.merged == nil && run.needsCleanUp {
+            Section {
+                Button("Discard All Attempts",systemImage:"trash",role:.destructive) { confirmClose = true }
+                    .disabled(run.cleaning || run.checking != nil)
             }
         }
     }

@@ -124,7 +124,7 @@ struct PiSettingsView: View {
              .alert("Couldn’t save settings",isPresented:Binding(get:{ saveError != nil },set:{ if !$0 { saveError = nil } })) {
                  Button("OK",role:.cancel) {}
              } message: { Text(saveError ?? "") }
-             .sheet(isPresented:$welcome) { WelcomeSetup(book:book) { welcome = false } }
+             .workspaceSheet(isPresented:$welcome,onDismiss:{ controls = AgentControls.load() }) { WelcomeSetup(book:book) { welcome = false } }
              .onAppear { if !loaded { load() } }
         }.onAppear { book.beginSettings() }.onDisappear { book.finishSettings(); book.applyProviderChanges() }
     }

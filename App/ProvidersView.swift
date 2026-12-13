@@ -524,6 +524,7 @@ private struct AddProviderView: View {
 }
 
 private struct ProviderEditor: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Bindable var book:Notebook
     let preset:ProviderPreset?
     let existing:Bool
@@ -762,8 +763,9 @@ private struct ProviderEditor: View {
                         IssueLabel(String(localized:"Pi adds /v1 itself for Anthropic Messages, so leave it off the base URL. PocketPi removes it when you save."),warning:true)
                         Button("Remove /v1") { draft.baseURL = trimmed }
                     }
-                    HStack {
-                        Text("API Key").fixedSize()
+                    let keyLayout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment:.leading)) : AnyLayout(HStackLayout())
+                    keyLayout {
+                        Text("API Key").fixedSize(horizontal:false,vertical:true)
                         Group {
                             if reveal { TextField("New API key",text:binding("key")) }
                             else { SecureField("New API key",text:binding("key")) }

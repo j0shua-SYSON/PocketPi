@@ -2,7 +2,7 @@ import SwiftUI
 import Network
 import Darwin
 
-/// Pocket Server: other devices on the same Wi-Fi can use this iPhone's workstation. A browser pairs with a
+/// Pocket Server: other devices on the same Wi-Fi can use this device's workstation. A browser pairs with a
 /// code and drives Pi through a web version of the chat; a computer can SSH into the Linux workstation; and
 /// servers started in the workstation can be opened from other devices. Off by default, Wi-Fi only, and it
 /// only works while PocketPi is running.
@@ -61,7 +61,7 @@ import Darwin
         writing.removeAll(); waiting.removeAll(); lastSent = ""
     }
 
-    /// This iPhone's Wi-Fi address.
+    /// This device's Wi-Fi address.
     static func wifiAddress() -> String? {
         var pointer: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&pointer) == 0, let first = pointer else { return nil }
@@ -84,7 +84,7 @@ import Darwin
     private func start() {
         problem = nil
         address = Self.wifiAddress()
-        guard address != nil else { problem = String(localized:"Connect this iPhone to Wi-Fi to use Pocket Server."); enabled = false; return }
+        guard address != nil else { problem = String(localized:"Connect this device to Wi-Fi to use Pocket Server."); enabled = false; return }
         do {
             let parameters = NWParameters.tcp
             parameters.requiredInterfaceType = .wifi
@@ -320,7 +320,7 @@ import Darwin
         workspaceAccess && book.canStartSession && !book.selectingModel && book.canChangeConfiguration && book.dialog == nil
     }
     // Validate again at the instant the request runs. A different browser or
-    // the phone may have changed the conversation since the last snapshot.
+    // the device may have changed the conversation since the last snapshot.
     func desktopAction(_ path:String,_ input:[String:String],_ book:Notebook) -> String? {
         let changed = "The active chat or turn changed. Review it and try again."
         guard input["session"] == book.composerID.uuidString else { return changed }
@@ -375,7 +375,7 @@ import Darwin
             respondJSON(connection,["error":"Missing or wrong token. Copy it from PocketPi, Settings, Pocket Server."],status:"401 Unauthorized")
             return
         }
-        // Browsers send an Origin; only this iPhone's own address and localhost are accepted (no DNS rebinding).
+        // Browsers send an Origin; only this device's own address and localhost are accepted (no DNS rebinding).
         if let origin = request.headers["origin"] {
             let allowed: Set<String> = [address ?? "","localhost","127.0.0.1"]
             guard let host = URL(string:origin)?.host, allowed.contains(host) else { respond(connection,status:"403 Forbidden",type:"text/plain",body:Data("Origin not allowed".utf8)); return }
@@ -587,7 +587,7 @@ import Darwin
         guard service != nil || ssh == .starting else { return }
         stopSSH()
         if current == nil {
-            ssh = .failed(String(localized:"SSH stopped because this iPhone left Wi-Fi. Turn it on again when it’s back on Wi-Fi."))
+            ssh = .failed(String(localized:"SSH stopped because this device left Wi-Fi. Turn it on again when it’s back on Wi-Fi."))
         } else {
             await startSSH()
         }

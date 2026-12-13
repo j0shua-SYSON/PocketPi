@@ -1,8 +1,15 @@
 import SwiftUI
 import WebKit
 
+/// Window-local, in-memory drafts. Preserve the original for conflict detection
+/// if the file was changed while the user was working in another section.
+@MainActor final class InstructionDrafts {
+    var values:[URL:(original:String,text:String)] = [:]
+}
+
 struct InstructionsEditor:View {
     let directory:URL
+    var drafts:InstructionDrafts? = nil
     var filename = "AGENTS.md"
     var heading = "Instructions"
     var hint = "Pi reads these instructions when it starts a chat in this workspace."
@@ -25,7 +32,17 @@ struct InstructionsEditor:View {
         .navigationTitle(heading).navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(dirty)
         .onSheetDismissAttempt(while:dirty) { confirmDiscard = true }
+        .onChange(of:text) {
+            guard let original else { return }
+            drafts?.values[file] = dirty ? (original,text) : nil
+        }
         .task {
+            guard original == nil else { return }
+            if let draft = drafts?.values[file] {
+                original = draft.original
+                text = draft.text
+                return
+            }
             do {
                 text = FileManager.default.fileExists(atPath:file.path) ? try String(contentsOf:file,encoding:.utf8) : ""
                 original = text
@@ -44,13 +61,14 @@ struct InstructionsEditor:View {
                         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
                         try Data(text.utf8).write(to:file,options:.atomic)
                         original = text
+                        drafts?.values[file] = nil
                         dismiss()
                     } catch { issue = error.localizedDescription }
                 }.keyboardShortcut("s").disabled(!dirty)
             }
         }
         .confirmationDialog("Discard your changes?",isPresented:$confirmDiscard,titleVisibility:.visible) {
-            Button("Discard Changes",role:.destructive) { text = original ?? ""; dismiss() }
+            Button("Discard Changes",role:.destructive) { drafts?.values[file] = nil; text = original ?? ""; dismiss() }
             Button("Keep Editing",role:.cancel) {}
         }
     }

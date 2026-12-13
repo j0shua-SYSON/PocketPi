@@ -742,7 +742,12 @@ struct BrowserView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scene
     @Environment(\.openURL) private var openURL
-    private var regular:Bool { width == .regular && UIDevice.current.userInterfaceIdiom == .pad }
+    @Environment(\.dynamicTypeSize) private var textSize
+    @State private var detailWidth:CGFloat = 0
+    private var regular:Bool {
+        width == .regular && UIDevice.current.userInterfaceIdiom == .pad &&
+        WorkspaceLayout.browserToolbar(width:detailWidth,largeText:textSize.isAccessibilitySize)
+    }
     private var title:String { browser.title.isEmpty ? profile.title : browser.title }
     var body:some View {
         ZStack {
@@ -756,6 +761,11 @@ struct BrowserView: View {
                 ContentUnavailableView(profile == .privatePage ? "Private Browsing" : "Open a Website",systemImage:profile == .privatePage ? "hand.raised" : "globe",
                     description:Text(profile == .agent ? "Pi can navigate and interact with this page during a chat." : profile == .privatePage ? "Pages you open here aren’t saved to history and leave no data behind." : "Enter a website address or search with your chosen service.")).allowsHitTesting(false)
             }
+        }
+        .onGeometryChange(for:CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
+        .onChange(of:regular) {
+            collapsed = false
+            browser.web.allowsBackForwardNavigationGestures = !regular
         }
         .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         // Tapping the title switches between Pi’s Page, My Page and Private Page.
@@ -875,8 +885,15 @@ struct BrowserView: View {
                         }.buttonStyle(.plain).accessibilityHint("Shows the address bar")
                     } else {
                         KeyboardDragSurface(enabled:editing) {
-                        HStack(spacing:0) { historyButton(back:true); historyButton(back:false); addressField.padding(.horizontal,PocketSpacing.tight); reload }
-                    }
+                            HStack(spacing:0) {
+                                if !editing { historyButton(back:true); historyButton(back:false) }
+                                addressField.padding(.horizontal,PocketSpacing.tight)
+                                if editing {
+                                    Button { editing = false } label: { Image(systemName:"keyboard.chevron.compact.down").pocketIconTarget() }
+                                        .accessibilityLabel("Dismiss Keyboard")
+                                } else { reload }
+                            }
+                        }
                     }
                 }
             }
